@@ -41,14 +41,11 @@ test('shapeArabicForPdf shapes and orders Arabic RTL text cleanly without losing
   assert.ok(shaped.includes('2025'));
 });
 
-test('getDefaultCurriculumForClassName includes التربية الفنية and التربية الرياضية for every class', () => {
+test('getDefaultCurriculumForClassName includes التربية الفنية and التربية الرياضية for every scientific class', () => {
   const classes = [
     'الرابع العلمي',
-    'الرابع الأدبي',
     'الخامس العلمي',
-    'الخامس الأدبي',
     'السادس العلمي',
-    'السادس الأدبي',
   ];
   for (const cls of classes) {
     const subs = getDefaultCurriculumForClassName(cls);
@@ -174,12 +171,15 @@ test('PDF generators output genuine %PDF- vector documents with Arabic fonts and
   const rosterPdf = await generateGroupRosterPdf(roster);
   assert.equal(rosterPdf.subarray(0, 5).toString('utf8'), '%PDF-');
   assert.equal(countPdfPages(rosterPdf), 1);
+  // A4 Portrait MediaBox [0 0 595.28 841.89]
+  assert.ok(rosterPdf.toString('latin1').includes('/MediaBox [0 0 595.28 841.89]'), 'Expected A4 Portrait MediaBox for group roster PDF');
 
   const rosterDocx = await generateGroupRosterDocx(roster);
   // Genuine OOXML .docx starts with ZIP magic bytes PK\x03\x04
   assert.equal(rosterDocx[0], 0x50);
   assert.equal(rosterDocx[1], 0x4b);
   assert.ok(rosterDocx.includes(Buffer.from('word/document.xml')));
+  assert.ok(!rosterDocx.includes(Buffer.from('w:orient="landscape"')), 'Group roster DOCX must be Portrait, not Landscape');
 
   const qrUrl = await QRCode.toDataURL(JSON.stringify({ v: 1, sId: 1, code: '2026101', yId: 1 }), { width: 220 });
   const twentyCards = Array.from({ length: 20 }, (_, i) => ({

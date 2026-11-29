@@ -74,13 +74,13 @@ export function Navbar({ settings, admin, currentView, onNavigate }: NavbarProps
         </nav>
 
         {/* Zone 3: Primary CTA + Mobile menu toggle */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => handleLink(admin ? 'admin' : 'login')}
-            className="hidden sm:inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C59B27]"
+            className="group hidden sm:inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C59B27]"
           >
-            <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
+            <ShieldCheck className="w-4 h-4 text-[#C59B27] transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6" />
             <span>{admin ? 'لوحة الإدارة' : 'دخول الإدارة'}</span>
           </button>
 

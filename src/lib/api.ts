@@ -1,4 +1,36 @@
+import { resolveFilenameFromContentDisposition } from './controlGrouping.ts';
+
 const TOKEN_KEY = 'al_muntadhar_admin_token';
+
+// In-memory Firebase ID token only (never written to localStorage or sessionStorage)
+let inMemoryFirebaseIdToken: string | null = null;
+const firebaseTokenListeners = new Set<(token: string | null) => void>();
+
+export function getFirebaseIdToken(): string | null {
+  return inMemoryFirebaseIdToken;
+}
+
+export function setFirebaseIdToken(token: string | null): void {
+  const next = token && token.trim() ? token.trim() : null;
+  const changed = next !== inMemoryFirebaseIdToken;
+  inMemoryFirebaseIdToken = next;
+  if (changed) {
+    for (const listener of firebaseTokenListeners) {
+      try {
+        listener(next);
+      } catch {
+        // ignore listener error
+      }
+    }
+  }
+}
+
+export function subscribeFirebaseIdToken(listener: (token: string | null) => void): () => void {
+  firebaseTokenListeners.add(listener);
+  return () => {
+    firebaseTokenListeners.delete(listener);
+  };
+}
 
 export function getAdminSessionToken(): string | null {
   try {
@@ -20,14 +52,29 @@ export function setAdminSessionToken(token: string | null): void {
   }
 }
 
+export class ApiError extends Error {
+  status: number;
+  data: any;
+
+  constructor(message: string, status: number, data?: any) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
   const token = getAdminSessionToken();
+  const fbToken = url.startsWith('/api/admin/') ? getFirebaseIdToken() : null;
+
   const res = await fetch(url, {
     credentials: 'same-origin',
     ...options,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(fbToken ? { 'X-Firebase-Id-Token': fbToken } : {}),
       ...(options?.headers ?? {}),
     },
   });
@@ -37,7 +84,7 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
     setAdminSessionToken(null);
   }
   if (!res.ok) {
-    throw new Error(data?.error || `تعذر إتمام الطلب (رمز ${res.status})`);
+    throw new ApiError(data?.error || `تعذر إتمام الطلب (رمز ${res.status})`, res.status, data);
   }
   return data as T;
 }
@@ -65,11 +112,15 @@ export async function downloadBinaryFile(
 
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || `تعذر تنزيل الملف (رمز ${res.status})`);
+      throw new ApiError(errData?.error || `تعذر تنزيل الملف (رمز ${res.status})`, res.status, errData);
     }
 
     const contentType = res.headers.get('content-type') || '';
-    if (contentType.includes('application/json')) {
+    if (
+      contentType.includes('application/json') &&
+      !fallbackFilename.endsWith('.almuntadhar.enc') &&
+      !fallbackFilename.endsWith('.json')
+    ) {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData?.error || 'استجابة غير متوقعة أثناء تنزيل الملف.');
     }
@@ -78,20 +129,29 @@ export async function downloadBinaryFile(
     if (blob.size === 0) {
       throw new Error('تم استلام ملف فارغ من الخادم.');
     }
-    let filename = fallbackFilename;
     const disp = res.headers.get('content-disposition');
-    if (disp) {
-      const utf8Match = /filename\*=UTF-8''([^;\n]+)/i.exec(disp);
-      const plainMatch = /filename="?([^";\n]+)"?/i.exec(disp);
-      if (utf8Match?.[1]) {
-        try {
-          filename = decodeURIComponent(utf8Match[1].trim());
-        } catch {
-          filename = utf8Match[1].trim();
-        }
-      } else if (plainMatch?.[1]) {
-        filename = plainMatch[1].trim();
-      }
+    const filename = resolveFilenameFromContentDisposition(disp, fallbackFilename);
+
+    const bridge = (window as unknown as {
+      AndroidDownloadBridge?: { saveBase64File?: (d: string, f: string, m: string) => void };
+    }).AndroidDownloadBridge;
+    if (bridge?.saveBase64File) {
+      await new Promise<void>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          try {
+            if (typeof reader.result === 'string') {
+              bridge.saveBase64File!(reader.result, filename, blob.type || contentType || 'application/octet-stream');
+            }
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        };
+        reader.onerror = () => reject(new Error('تعذر تحويل الملف للحفظ على الجهاز.'));
+        reader.readAsDataURL(blob);
+      });
+      return;
     }
 
     const objectUrl = URL.createObjectURL(blob);

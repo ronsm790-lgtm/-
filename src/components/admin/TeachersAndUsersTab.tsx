@@ -5,7 +5,7 @@ import {
   GraduationCap,
   Pencil,
   Plus,
-  Shield,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserPlus,
@@ -21,6 +21,7 @@ import type {
   Subject,
   TeacherAssignment,
 } from '../../types/school.ts';
+import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface TeachersAndUsersTabProps {
   currentAdmin: AdminUser;
@@ -382,10 +383,8 @@ export function TeachersAndUsersTab({
       {/* ===================================================================== */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-              <GraduationCap className="w-5 h-5" />
-            </div>
+          <div className="flex items-center gap-3">
+            <SectionIconBadge icon={GraduationCap} tone="navy" />
             <div>
               <h3 className="font-display text-base font-bold text-[#0B1F3A]">
                 إدارة حسابات المدرسين وتوزيع المواد والصفوف
@@ -718,8 +717,8 @@ export function TeachersAndUsersTab({
       {/* SUPERVISORS RBAC SECTION                                              */}
       {/* ===================================================================== */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-        <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-          <Shield className="w-5 h-5 text-[#C59B27]" />
+        <div className="flex items-center gap-3 border-b border-slate-100 pb-3">
+          <SectionIconBadge icon={ShieldCheck} tone="gold" />
           <div>
             <h3 className="font-display text-base font-bold text-[#0B1F3A]">
               المشرفون الإداريون والصلاحيات

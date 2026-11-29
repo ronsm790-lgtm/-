@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Award,
-  Calendar,
+  BookOpenCheck,
+  CalendarRange,
   CheckCircle2,
+  FileCheck2,
+  GitBranch,
+  Layers,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -15,6 +19,7 @@ import type {
   Section,
   Subject,
 } from '../../types/school.ts';
+import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface StructureTabProps {
   classes: SchoolClass[];
@@ -340,10 +345,8 @@ export function StructureTab({
       {/* ===================================================================== */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-              <Calendar className="w-5 h-5" />
-            </div>
+          <div className="flex items-center gap-3">
+            <SectionIconBadge icon={CalendarRange} tone="navy" />
             <div>
               <h3 className="font-display text-base font-bold text-[#0B1F3A]">
                 إدارة الأعوام الدراسية وضوابط التأهيل الوزاري (السادس)
@@ -715,7 +718,10 @@ export function StructureTab({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Classes */}
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h3 className="font-display text-base font-bold text-[#0B1F3A]">إدارة الصفوف الدراسية</h3>
+          <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+            <SectionIconBadge icon={Layers} tone="blue" size="sm" />
+            <h3 className="font-display text-base font-bold text-[#0B1F3A]">إدارة الصفوف الدراسية</h3>
+          </div>
           {canManage && (
             <form onSubmit={addClass} className="flex flex-wrap gap-2">
               <input
@@ -780,7 +786,10 @@ export function StructureTab({
 
         {/* Sections */}
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h3 className="font-display text-base font-bold text-[#0B1F3A]">إدارة الشعب (للعام النشط)</h3>
+          <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+            <SectionIconBadge icon={GitBranch} tone="teal" size="sm" />
+            <h3 className="font-display text-base font-bold text-[#0B1F3A]">إدارة الشعب (للعام النشط)</h3>
+          </div>
           {canManage && (
             <form onSubmit={addSection} className="flex flex-wrap gap-2">
               <select
@@ -843,14 +852,17 @@ export function StructureTab({
 
         {/* Class-Scoped Subjects */}
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                إدارة المواد الدراسية (مخصصة لكل صف)
-              </h3>
-              <p className="text-xs text-slate-500">
-                اختر الصف لعرض مواده وإضافة مواد خاصة به دون تداخل مع بقية الصفوف.
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2.5">
+              <SectionIconBadge icon={BookOpenCheck} tone="indigo" size="sm" />
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                  إدارة المواد الدراسية (مخصصة لكل صف)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  اختر الصف لعرض مواده وإضافة مواد خاصة به دون تداخل مع بقية الصفوف.
+                </p>
+              </div>
             </div>
             <select
               aria-label="اختيار الصف لإدارة مواده"
@@ -942,9 +954,12 @@ export function StructureTab({
 
         {/* Independent Assessments / Exams */}
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-            إدارة الامتحانات (للعام النشط)
-          </h3>
+          <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+            <SectionIconBadge icon={FileCheck2} tone="gold" size="sm" />
+            <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+              إدارة الامتحانات (للعام النشط)
+            </h3>
+          </div>
           {canManage && (
             <form onSubmit={addExam} className="flex flex-wrap gap-2">
               <input

@@ -111,6 +111,11 @@ export interface AcademicYear {
   exemptionGeneralMinAvg: number;
   exemptionMinSubject: number;
   exemptionIndividualMin: number;
+  attendanceLessonsPerDay: number;
+  attendanceLessonsToDay: number;
+  attendanceWarning1Days: number;
+  attendanceWarning2Days: number;
+  attendanceWarning3Days: number;
   createdAt: string;
 }
 
@@ -462,6 +467,8 @@ export interface AllPublishedReportCard {
   iraqiSummary: IraqiCardSummary;
 }
 
+export type PublicSyncMode = 'all_updates' | 'published_only' | 'disabled';
+
 export interface SchoolSettings {
   schoolName: string;
   republicHeader: string;
@@ -475,6 +482,7 @@ export interface SchoolSettings {
   ministrySealUrl: string;
   primaryColor: string;
   accentColor: string;
+  publicSyncMode?: PublicSyncMode;
 }
 
 export interface Announcement {
@@ -521,3 +529,166 @@ export interface ImportPreviewResponse<T> {
   invalidCount: number;
   rows: ImportRowPreview<T>[];
 }
+
+export type AttendanceLessonStatus = 'present' | 'absent' | 'leave';
+export type AttendancePublishStatus = 'draft' | 'published';
+export type AttendanceWarningLevel = 'none' | 'warning1' | 'warning2' | 'warning3';
+
+export interface AttendanceConfig {
+  academicYearId: number;
+  lessonsPerDay: number;
+  absentLessonsToFullDay: number;
+  warning1Days: number;
+  warning2Days: number;
+  warning3Days: number;
+}
+
+export interface AttendanceLessonEntry {
+  lessonNumber: number;
+  status: AttendanceLessonStatus;
+  reason: string;
+  publishStatus?: AttendancePublishStatus;
+}
+
+export interface AttendanceRawRow {
+  id?: number;
+  academicYearId: number;
+  studentId: number;
+  date: string;
+  lessonNumber: number;
+  status: 'absent' | 'leave';
+  reason: string;
+  notes: string;
+  publishStatus: AttendancePublishStatus;
+  updatedBy?: string;
+  updatedAt?: string;
+  publishedAt?: string | null;
+}
+
+export interface AttendanceDayDetail {
+  date: string;
+  dayName: string;
+  lessons: AttendanceLessonEntry[];
+  absentLessonCount: number;
+  leaveLessonCount: number;
+  countedAsFullDay: boolean;
+  partialAbsentLessons: number;
+  dayType: 'full_absent' | 'partial_absent' | 'leave' | 'mixed';
+  reasonsText: string;
+  notes: string;
+  publishStatus: 'published' | 'draft' | 'mixed';
+}
+
+export interface AttendanceDirectRow {
+  id?: number;
+  academicYearId: number;
+  studentId: number;
+  fullAbsentDays: number;
+  absentLessons: number;
+  leaveDays: number;
+  notes: string;
+  publishStatus: AttendancePublishStatus;
+  updatedBy?: string;
+  updatedAt?: string;
+  publishedAt?: string | null;
+}
+
+export interface StudentAttendanceSummary {
+  studentId: number;
+  fullName: string;
+  inquiryCode: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  dailyFullAbsentDays: number;
+  dailyPartialAbsentLessons: number;
+  directFullAbsentDays: number;
+  directAbsentLessons: number;
+  directLeaveDays: number;
+  directNotes: string;
+  directPublishStatus: AttendancePublishStatus | 'none';
+  hasDirectRecord: boolean;
+  fullAbsentDays: number;
+  partialAbsentLessonsTotal: number;
+  convertedDaysFromLessons: number;
+  effectiveAbsentDays: number;
+  remainingAbsentLessons: number;
+  totalRawAbsentLessons: number;
+  leaveDaysCount: number;
+  totalLeaveLessons: number;
+  warningLevel: AttendanceWarningLevel;
+  warningLabel: string;
+  publishStatus: 'published' | 'draft' | 'mixed' | 'none';
+  publishedDaysCount: number;
+  draftDaysCount: number;
+  days: AttendanceDayDetail[];
+}
+
+export interface PublicAttendanceReport {
+  schoolName: string;
+  republicHeader: string;
+  ministryHeader: string;
+  directorate: string;
+  academicYear: string;
+  footerText: string;
+  emblemUrl: string;
+  student: {
+    fullName: string;
+    inquiryCode: string;
+    className: string;
+    sectionName: string;
+  };
+  config: AttendanceConfig;
+  summary: StudentAttendanceSummary;
+}
+
+export interface AttendanceImportNormalizedRow {
+  studentId: number;
+  inquiryCode: string;
+  fullName: string;
+  date: string;
+  dayName: string;
+  lessons: Array<{
+    lessonNumber: number;
+    status: AttendanceLessonStatus;
+    reason: string;
+  }>;
+  notes: string;
+}
+
+export interface DirectAttendanceImportNormalizedRow {
+  studentId: number;
+  inquiryCode: string;
+  fullName: string;
+  fullAbsentDays: number;
+  absentLessons: number;
+  leaveDays: number;
+  notes: string;
+}
+
+export type SyncEventCategory =
+  | 'grades'
+  | 'attendance'
+  | 'students'
+  | 'structure'
+  | 'announcements'
+  | 'settings';
+
+export interface SyncEvent {
+  id: number;
+  academicYearId: number;
+  category: SyncEventCategory;
+  action: string;
+  actorUsername: string;
+  actorName: string;
+  actorRole: AdminRole | 'public';
+  isPublished: boolean;
+  classId: number | null;
+  examId: number | null;
+  subjectId: number | null;
+  summary: string;
+  createdAt: string;
+}
+
+

@@ -1,14 +1,23 @@
 import {
+  Activity,
   AlertTriangle,
+  BookOpenCheck,
+  CheckCircle2,
   ClipboardCheck,
+  Clock3,
+  FileCheck2,
   FileText,
+  GitBranch,
   GraduationCap,
   Info,
+  Layers,
   QrCode,
   RefreshCw,
   Users,
+  UsersRound,
 } from 'lucide-react';
 import type { AdminUser, AuditLog } from '../../types/school.ts';
+import { SectionIconBadge, type IconBadgeTone } from './SectionIconBadge.tsx';
 
 interface OverviewStats {
   totalStudents: number;
@@ -131,14 +140,19 @@ export function OverviewTab({
     );
   }
 
-  const statItems = [
-    { label: 'إجمالي الطلاب', value: stats.totalStudents },
-    { label: 'الصفوف الدراسية', value: stats.totalClasses },
-    { label: 'الشعب الفعالة', value: stats.totalSections },
-    { label: 'المواد الدراسية', value: stats.totalSubjects },
-    { label: 'الامتحانات المعتمدة', value: stats.totalExams },
-    { label: 'الدرجات المنشورة', value: stats.publishedGrades },
-    { label: 'الدرجات غير المنشورة', value: stats.unpublishedGrades },
+  const statItems: Array<{
+    label: string;
+    value: number;
+    icon: typeof UsersRound;
+    tone: IconBadgeTone;
+  }> = [
+    { label: 'إجمالي الطلاب', value: stats.totalStudents, icon: UsersRound, tone: 'blue' },
+    { label: 'الصفوف الدراسية', value: stats.totalClasses, icon: Layers, tone: 'indigo' },
+    { label: 'الشعب الفعالة', value: stats.totalSections, icon: GitBranch, tone: 'teal' },
+    { label: 'المواد الدراسية', value: stats.totalSubjects, icon: BookOpenCheck, tone: 'violet' },
+    { label: 'الامتحانات المعتمدة', value: stats.totalExams, icon: FileCheck2, tone: 'gold' },
+    { label: 'الدرجات المنشورة', value: stats.publishedGrades, icon: CheckCircle2, tone: 'emerald' },
+    { label: 'الدرجات غير المنشورة', value: stats.unpublishedGrades, icon: Clock3, tone: 'rose' },
   ];
 
   const quickActions = [
@@ -147,32 +161,37 @@ export function OverviewTab({
       title: 'رفع واعتماد الدرجات',
       desc: 'إدخال يدوي مرن أو رفع Excel مع النشر',
       icon: ClipboardCheck,
+      iconBg: 'bg-blue-600/10 text-[#1E4E8C] group-hover:bg-[#1E4E8C] group-hover:text-white',
     },
     {
       key: 'group_results',
       title: 'قوائم النتائج الجماعية',
-      desc: 'تصدير كشوف الصفوف بصيغة Word و PDF',
+      desc: 'تصدير كشوف الصفوف بصيغة Word و PDF و PNG',
       icon: FileText,
+      iconBg: 'bg-emerald-600/10 text-emerald-800 group-hover:bg-emerald-700 group-hover:text-white',
     },
     {
       key: 'control',
       title: 'قسم الكونترول والباركود',
-      desc: 'بطاقات QR (4×6) والماسح الضوئي للدرجات',
+      desc: 'بطاقات QR وماسح الكاميرا بملء الشاشة والنشر',
       icon: QrCode,
+      iconBg: 'bg-amber-500/15 text-[#9B7514] group-hover:bg-[#C59B27] group-hover:text-[#0B1F3A]',
     },
     {
       key: 'students',
-      title: 'إدارة شؤون الطلبة',
-      desc: 'إضافة وتعديل وحذف ومعاينة السجلات',
+      title: 'الطلبة والغياب والإنذارات',
+      desc: 'سجلات الطلبة، الهويات، والغياب اليومي',
       icon: Users,
+      iconBg: 'bg-indigo-600/10 text-indigo-800 group-hover:bg-indigo-700 group-hover:text-white',
     },
     ...(isOwner
       ? [
           {
-            key: 'teachers',
-            title: 'المدرسون والمشرفون',
-            desc: 'تعيين المدرسين، توزيع المواد، التفعيل والتعطيل',
+            key: 'structure:teachers',
+            title: 'الهيكل والكادر التدريسي',
+            desc: 'تعيين المدرسين، توزيع المواد، الصفوف والشعب',
             icon: GraduationCap,
+            iconBg: 'bg-[#0B1F3A]/10 text-[#0B1F3A] group-hover:bg-[#0B1F3A] group-hover:text-[#C59B27]',
           },
         ]
       : []),
@@ -185,9 +204,12 @@ export function OverviewTab({
         {statItems.map((item) => (
           <div
             key={item.label}
-            className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-2"
+            className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-2.5 hover:border-[#1E4E8C]/40 transition-colors"
           >
-            <span className="text-xs font-semibold text-slate-500">{item.label}</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500">{item.label}</span>
+              <SectionIconBadge icon={item.icon} tone={item.tone} size="sm" />
+            </div>
             <span className="font-display text-2xl font-extrabold text-[#0B1F3A] tabular-nums">
               {item.value}
             </span>
@@ -205,12 +227,16 @@ export function OverviewTab({
                 key={act.key}
                 type="button"
                 onClick={() => onNavigate(act.key)}
-                className="bg-white hover:bg-slate-50 border border-slate-200 hover:border-[#1E4E8C] rounded-xl p-4 text-right transition-colors cursor-pointer flex flex-col gap-2"
+                className="group bg-white hover:bg-slate-50/90 border border-slate-200 hover:border-[#1E4E8C] rounded-xl p-4 text-right transition-all duration-200 hover:shadow-sm cursor-pointer flex flex-col gap-2.5"
               >
-                <div className="w-8 h-8 rounded-lg bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center">
-                  <Icon className="w-4 h-4" />
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all duration-200 group-hover:scale-110 group-hover:-rotate-3 ${act.iconBg}`}
+                >
+                  <Icon className="w-5 h-5" />
                 </div>
-                <div className="font-display text-sm font-bold text-[#0B1F3A]">{act.title}</div>
+                <div className="font-display text-sm font-bold text-[#0B1F3A] group-hover:text-[#1E4E8C] transition-colors">
+                  {act.title}
+                </div>
                 <div className="text-xs text-slate-500 leading-relaxed">{act.desc}</div>
               </button>
             );
@@ -245,6 +271,7 @@ export function OverviewTab({
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
+            <SectionIconBadge icon={Activity} tone="navy" size="sm" />
             <h3 className="font-display text-base font-bold text-[#0B1F3A]">
               سجل العمليات الإدارية الأخيرة
             </h3>

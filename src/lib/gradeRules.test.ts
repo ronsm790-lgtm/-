@@ -100,6 +100,8 @@ test('validateScoreInput rejects negative, non-numeric, and over-max scores', ()
   assert.equal(validateScoreInput(94.5, 100).valid, true);
   assert.equal(validateScoreInput(94.5, 100).score, 94.5);
   assert.equal(validateScoreInput('', 100).score, null);
+  assert.equal(validateScoreInput('٩٥', 100).score, 95);
+  assert.equal(validateScoreInput('٨٧,٥', 100).score, 87.5);
 });
 
 test('roundIraqiHalfUp rounds .5 halves upward in student favor', () => {
@@ -1020,8 +1022,8 @@ test('validateExemptionImportRows and جرائم حزب البعث alias parsing
 
 test('isSubjectExcludedForClass excludes Computer (الحاسوب) exclusively from Sixth grade ministerial classes', () => {
   assert.equal(isSubjectExcludedForClass('الحاسوب', 'السادس العلمي', true), true);
-  assert.equal(isSubjectExcludedForClass('الحاسوب', 'السادس الأدبي', true), true);
-  assert.equal(isSubjectExcludedForClass('حاسوب', 'السادس الابتدائي', false), true);
+  assert.equal(isSubjectExcludedForClass('الحاسوب', 'السادس العلمي', false), true);
+  assert.equal(isSubjectExcludedForClass('حاسوب', 'السادس', false), true);
   assert.equal(isSubjectExcludedForClass('الحاسوب', 'الخامس العلمي', false), false);
   assert.equal(isSubjectExcludedForClass('الحاسوب', 'الرابع العلمي', false), false);
   assert.equal(isSubjectExcludedForClass('الرياضيات', 'السادس العلمي', true), false);

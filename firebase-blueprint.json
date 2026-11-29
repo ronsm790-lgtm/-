@@ -53,6 +53,49 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["schoolName", "academicYear"]
+    },
+    "CloudBackup": {
+      "title": "CloudBackup",
+      "description": "Verified encrypted school database snapshot stored in Firestore cloud vault.",
+      "type": "object",
+      "properties": {
+        "backupId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "filename": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "checksum": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "recordCount": { "type": "number" },
+        "sizeBytes": { "type": "number" },
+        "academicYear": { "type": "string", "maxLength": 50 },
+        "encryptedPayload": { "type": "string", "maxLength": 800000 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backupId", "filename", "checksum", "recordCount", "sizeBytes", "encryptedPayload", "authorUid"]
+    },
+    "RecoveryLog": {
+      "title": "RecoveryLog",
+      "description": "Immutable disaster recovery and restoration audit entry.",
+      "type": "object",
+      "properties": {
+        "backupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "outcome": { "type": "string", "enum": ["restored", "rejected", "failed"] },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backupId", "outcome", "summary", "actorUid"]
+    },
+    "SchoolMeta": {
+      "title": "SchoolMeta",
+      "description": "Authoritative cloud sync revision and latest verified backup pointer.",
+      "type": "object",
+      "properties": {
+        "latestBackupId": { "type": "string", "maxLength": 128 },
+        "latestChecksum": { "type": "string", "maxLength": 128 },
+        "recordCount": { "type": "number" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["latestBackupId", "latestChecksum", "recordCount", "updatedByUid"]
     }
   },
   "firestore": {
@@ -71,6 +114,18 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/SchoolConfig" },
       "description": "Public school institutional metadata."
+    },
+    "/cloudBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/CloudBackup" },
+      "description": "Verified encrypted school database snapshots restricted to verified school admins."
+    },
+    "/recoveryLogs/{logId}": {
+      "schema": { "$ref": "#/entities/RecoveryLog" },
+      "description": "Disaster recovery audit records restricted to verified school admins."
+    },
+    "/schoolMeta/{metaId}": {
+      "schema": { "$ref": "#/entities/SchoolMeta" },
+      "description": "Authoritative cloud state pointer restricted to verified school admins."
     }
   }
 }

@@ -10,6 +10,9 @@ import type {
   AdminRole,
   AdminUser,
   Announcement,
+  AttendanceConfig,
+  AttendanceDirectRow,
+  AttendanceRawRow,
   AuditLog,
   Exam,
   ExemptionDecision,
@@ -20,6 +23,7 @@ import type {
   MinisterialDecision,
   OverallExemption,
   PublicObjectionNoticeItem,
+  PublicSyncMode,
   PublishLink,
   SchoolClass,
   SchoolSettings,
@@ -27,27 +31,221 @@ import type {
   Student,
   Subject,
   SubjectExemption,
+  SyncEvent,
+  SyncEventCategory,
   TeacherAssignment,
 } from '../src/types/school.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const BACKUPS_DIR = path.resolve(process.cwd(), 'backups');
+const DATA_DIR = path.resolve(process.env.SCHOOL_DATA_DIR || path.join(process.cwd(), 'data'));
+const BACKUPS_DIR = path.resolve(process.env.SCHOOL_BACKUPS_DIR || path.join(process.cwd(), 'backups'));
 const DB_PATH = path.join(DATA_DIR, 'school.db');
+const GUARD_PATH = path.join(DATA_DIR, 'db-guard.json');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(BACKUPS_DIR, { recursive: true });
 
+export interface DbGuardState {
+  status: 'healthy' | 'warning' | 'corrupted';
+  integrityCheck: string;
+  anomalyDetected: boolean;
+  anomalyMessage: string | null;
+  expectedMinStudents: number;
+  currentStudents: number;
+  lastHealthyAt: string | null;
+  dataDir: string;
+  backupsDir: string;
+}
+
 let dbInstance: Database.Database | null = null;
+let lastGuardState: DbGuardState = {
+  status: 'healthy',
+  integrityCheck: 'ok',
+  anomalyDetected: false,
+  anomalyMessage: null,
+  expectedMinStudents: 0,
+  currentStudents: 0,
+  lastHealthyAt: null,
+  dataDir: DATA_DIR,
+  backupsDir: BACKUPS_DIR,
+};
+
+function readGuardFile(): { expectedMinStudents?: number; lastHealthyAt?: string } {
+  try {
+    if (fs.existsSync(GUARD_PATH)) {
+      return JSON.parse(fs.readFileSync(GUARD_PATH, 'utf8'));
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function writeGuardFile(expectedMinStudents: number): void {
+  try {
+    fs.writeFileSync(
+      GUARD_PATH,
+      JSON.stringify(
+        {
+          expectedMinStudents,
+          lastHealthyAt: new Date().toISOString(),
+        },
+        null,
+        2
+      )
+    );
+  } catch {
+    // ignore
+  }
+}
+
+export function getDatabaseGuardState(): DbGuardState {
+  return { ...lastGuardState };
+}
+
+export function refreshDatabaseGuardState(db: Database.Database): DbGuardState {
+  const integrityRow = db.prepare('PRAGMA integrity_check(1)').get() as
+    | { integrity_check?: string }
+    | undefined;
+  const integrityCheck = String(integrityRow?.integrity_check || 'unknown');
+  const stuRow = db.prepare('SELECT COUNT(*) as c FROM students').get() as { c: number } | undefined;
+  const currentStudents = Number(stuRow?.c || 0);
+  const prev = readGuardFile();
+  const prevMin = Number(prev.expectedMinStudents || 0);
+
+  if (integrityCheck.toLowerCase() !== 'ok') {
+    lastGuardState = {
+      status: 'corrupted',
+      integrityCheck,
+      anomalyDetected: true,
+      anomalyMessage: `فشل فحص سلامة قاعدة البيانات (${integrityCheck}). يرجى عدم استبدال القاعدة التالفة بقاعدة فارغة واستخدام أداة الاستعادة الآمنة.`,
+      expectedMinStudents: prevMin,
+      currentStudents,
+      lastHealthyAt: prev.lastHealthyAt || null,
+      dataDir: DATA_DIR,
+      backupsDir: BACKUPS_DIR,
+    };
+    return lastGuardState;
+  }
+
+  if (prevMin > 0 && currentStudents === 0) {
+    lastGuardState = {
+      status: 'warning',
+      integrityCheck,
+      anomalyDetected: true,
+      anomalyMessage: `تنبيه حماية البيانات: كانت القاعدة تحتوي على ${prevMin} طالباً على الأقل وأصبحت الآن فارغة. تم تفعيل وضع الحماية لمنع الكتابة التلقائية فوق النسخ السحابية.`,
+      expectedMinStudents: prevMin,
+      currentStudents,
+      lastHealthyAt: prev.lastHealthyAt || null,
+      dataDir: DATA_DIR,
+      backupsDir: BACKUPS_DIR,
+    };
+    return lastGuardState;
+  }
+
+  const nextExpected = Math.max(prevMin, currentStudents > 0 ? Math.min(prevMin || currentStudents, currentStudents) : 0);
+  if (currentStudents > 0) {
+    writeGuardFile(Math.max(1, nextExpected));
+  }
+  lastGuardState = {
+    status: 'healthy',
+    integrityCheck,
+    anomalyDetected: false,
+    anomalyMessage: null,
+    expectedMinStudents: nextExpected,
+    currentStudents,
+    lastHealthyAt: new Date().toISOString(),
+    dataDir: DATA_DIR,
+    backupsDir: BACKUPS_DIR,
+  };
+  return lastGuardState;
+}
 
 export function getDb(): Database.Database {
   if (!dbInstance) {
-    dbInstance = new Database(DB_PATH);
-    dbInstance.pragma('foreign_keys = ON');
-    dbInstance.pragma('journal_mode = WAL');
-    initializeSchema(dbInstance);
-    seedInitialData(dbInstance);
+    const fileExistedBeforeOpen = fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 0;
+    const db = new Database(DB_PATH);
+    try {
+      if (fileExistedBeforeOpen) {
+        const integrity = db.prepare('PRAGMA integrity_check(1)').get() as
+          | { integrity_check?: string }
+          | undefined;
+        let integrityMsg = String(integrity?.integrity_check || '');
+        if (integrityMsg.toLowerCase() !== 'ok') {
+          // If the mismatch is purely in a secondary/unique index, preserve a pre-repair copy and run REINDEX safely
+          const isIndexOnly =
+            integrityMsg.toLowerCase().includes('index') &&
+            !integrityMsg.toLowerCase().includes('malformed');
+          if (isIndexOnly) {
+            try {
+              const safetyPath = path.join(
+                BACKUPS_DIR,
+                `pre-reindex-${new Date().toISOString().replace(/[:.]/g, '-')}.db`
+              );
+              fs.copyFileSync(DB_PATH, safetyPath);
+              db.exec('REINDEX;');
+              const recheck = db.prepare('PRAGMA integrity_check(1)').get() as
+                | { integrity_check?: string }
+                | undefined;
+              integrityMsg = String(recheck?.integrity_check || '');
+            } catch {
+              // fall through to corruption protection
+            }
+          }
+
+          if (integrityMsg.toLowerCase() !== 'ok') {
+            lastGuardState = {
+              status: 'corrupted',
+              integrityCheck: integrityMsg || 'failed',
+              anomalyDetected: true,
+              anomalyMessage:
+                'تم اكتشاف تلف محتمل في ملف قاعدة البيانات الحالي. لم يتم استبداله بقاعدة فارغة حفاظاً على البيانات.',
+              expectedMinStudents: Number(readGuardFile().expectedMinStudents || 0),
+              currentStudents: 0,
+              lastHealthyAt: readGuardFile().lastHealthyAt || null,
+              dataDir: DATA_DIR,
+              backupsDir: BACKUPS_DIR,
+            };
+            throw new Error(lastGuardState.anomalyMessage || 'Database integrity check failed');
+          }
+        }
+      }
+      db.pragma('foreign_keys = ON');
+      db.pragma('journal_mode = WAL');
+      initializeSchema(db);
+      seedInitialData(db);
+      const literaryCleanup = removeLiteraryClassesMigration(db);
+      if (literaryCleanup.removedStudents > 0) {
+        const prev = readGuardFile();
+        const prevMin = Number(prev.expectedMinStudents || 0);
+        if (prevMin > 0) {
+          const stuRow = db.prepare('SELECT COUNT(*) as c FROM students').get() as { c: number } | undefined;
+          const currentStu = Number(stuRow?.c || 0);
+          writeGuardFile(Math.min(Math.max(1, currentStu), Math.max(1, prevMin - literaryCleanup.removedStudents)));
+        }
+      }
+      dbInstance = db;
+      refreshDatabaseGuardState(dbInstance);
+    } catch (err) {
+      try {
+        db.close();
+      } catch {
+        // ignore close error
+      }
+      throw err;
+    }
   }
   return dbInstance;
+}
+
+export function closeDbHandle(): void {
+  if (dbInstance) {
+    dbInstance.close();
+    dbInstance = null;
+  }
+}
+
+export function getDataDir(): string {
+  return DATA_DIR;
 }
 
 export function getDbPath(): string {
@@ -82,6 +280,11 @@ function initializeSchema(db: Database.Database): void {
       exemption_general_min_avg REAL NOT NULL DEFAULT 75,
       exemption_min_subject REAL NOT NULL DEFAULT 75,
       exemption_individual_min REAL NOT NULL DEFAULT 90,
+      attendance_lessons_per_day INTEGER NOT NULL DEFAULT 6,
+      attendance_lessons_to_day INTEGER NOT NULL DEFAULT 4,
+      attendance_warning1_days INTEGER NOT NULL DEFAULT 5,
+      attendance_warning2_days INTEGER NOT NULL DEFAULT 10,
+      attendance_warning3_days INTEGER NOT NULL DEFAULT 15,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -262,6 +465,47 @@ function initializeSchema(db: Database.Database): void {
       FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS student_attendance (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      academic_year_id INTEGER NOT NULL,
+      student_id INTEGER NOT NULL,
+      attendance_date TEXT NOT NULL,
+      lesson_number INTEGER NOT NULL CHECK (lesson_number BETWEEN 1 AND 10),
+      status TEXT NOT NULL CHECK (status IN ('absent','leave')),
+      reason TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      publish_status TEXT NOT NULL DEFAULT 'draft' CHECK (publish_status IN ('draft','published')),
+      updated_by TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      published_at TEXT NULL,
+      UNIQUE(academic_year_id, student_id, attendance_date, lesson_number),
+      FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+      FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_student_attendance_scope
+      ON student_attendance (academic_year_id, attendance_date, student_id, publish_status);
+
+    CREATE TABLE IF NOT EXISTS student_attendance_direct (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      academic_year_id INTEGER NOT NULL,
+      student_id INTEGER NOT NULL,
+      full_absent_days INTEGER NOT NULL DEFAULT 0 CHECK (full_absent_days >= 0),
+      absent_lessons INTEGER NOT NULL DEFAULT 0 CHECK (absent_lessons >= 0),
+      leave_days INTEGER NOT NULL DEFAULT 0 CHECK (leave_days >= 0),
+      notes TEXT NOT NULL DEFAULT '',
+      publish_status TEXT NOT NULL DEFAULT 'draft' CHECK (publish_status IN ('draft','published')),
+      updated_by TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      published_at TEXT NULL,
+      UNIQUE(academic_year_id, student_id),
+      FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+      FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_student_attendance_direct_scope
+      ON student_attendance_direct (academic_year_id, student_id, publish_status);
+
     CREATE TABLE IF NOT EXISTS admins (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL UNIQUE,
@@ -368,6 +612,21 @@ function initializeSchema(db: Database.Database): void {
   }
   if (!tableHasColumn(db, 'academic_years', 'exemption_individual_min')) {
     db.exec('ALTER TABLE academic_years ADD COLUMN exemption_individual_min REAL NOT NULL DEFAULT 90');
+  }
+  if (!tableHasColumn(db, 'academic_years', 'attendance_lessons_per_day')) {
+    db.exec('ALTER TABLE academic_years ADD COLUMN attendance_lessons_per_day INTEGER NOT NULL DEFAULT 6');
+  }
+  if (!tableHasColumn(db, 'academic_years', 'attendance_lessons_to_day')) {
+    db.exec('ALTER TABLE academic_years ADD COLUMN attendance_lessons_to_day INTEGER NOT NULL DEFAULT 4');
+  }
+  if (!tableHasColumn(db, 'academic_years', 'attendance_warning1_days')) {
+    db.exec('ALTER TABLE academic_years ADD COLUMN attendance_warning1_days INTEGER NOT NULL DEFAULT 5');
+  }
+  if (!tableHasColumn(db, 'academic_years', 'attendance_warning2_days')) {
+    db.exec('ALTER TABLE academic_years ADD COLUMN attendance_warning2_days INTEGER NOT NULL DEFAULT 10');
+  }
+  if (!tableHasColumn(db, 'academic_years', 'attendance_warning3_days')) {
+    db.exec('ALTER TABLE academic_years ADD COLUMN attendance_warning3_days INTEGER NOT NULL DEFAULT 15');
   }
 
   // Idempotent migration: admins.google_email
@@ -516,14 +775,242 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_announcements_status ON announcements(status, publish_date);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_teacher_assignments_admin ON teacher_assignments(admin_id, academic_year_id);
+    CREATE TABLE IF NOT EXISTS sync_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      academic_year_id INTEGER NOT NULL DEFAULT 1,
+      category TEXT NOT NULL CHECK (category IN ('grades','attendance','students','structure','announcements','settings')),
+      action TEXT NOT NULL,
+      actor_username TEXT NOT NULL,
+      actor_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL DEFAULT 'owner',
+      is_published INTEGER NOT NULL DEFAULT 0,
+      class_id INTEGER NULL,
+      exam_id INTEGER NULL,
+      subject_id INTEGER NULL,
+      summary TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_events_lookup ON sync_events(academic_year_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_sync_events_created ON sync_events(id DESC);
+
     CREATE INDEX IF NOT EXISTS idx_publish_links_slug ON publish_links(slug);
     CREATE INDEX IF NOT EXISTS idx_subjects_class ON subjects(academic_year_id, class_id);
+
+    CREATE TABLE IF NOT EXISTS backup_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      backup_id TEXT NOT NULL UNIQUE,
+      filename TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      record_count INTEGER NOT NULL DEFAULT 0,
+      counts_json TEXT NOT NULL DEFAULT '{}',
+      sha256_checksum TEXT NOT NULL DEFAULT '',
+      integrity_status TEXT NOT NULL DEFAULT 'pending' CHECK (integrity_status IN ('verified','corrupted','pending','failed')),
+      cloud_targets_json TEXT NOT NULL DEFAULT '[]',
+      error_message TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_backup_records_created ON backup_records(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS recovery_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      backup_id TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'local',
+      pre_restore_snapshot TEXT NOT NULL DEFAULT '',
+      outcome TEXT NOT NULL CHECK (outcome IN ('restored','rejected','failed')),
+      record_count INTEGER NOT NULL DEFAULT 0,
+      sha256_checksum TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      actor_username TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_recovery_history_created ON recovery_history(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS integration_configs (
+      service_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'incomplete' CHECK (status IN ('connected','incomplete','auth_required','failed','unavailable','not_implemented')),
+      config_json TEXT NOT NULL DEFAULT '{}',
+      last_tested_at TEXT NULL,
+      last_success_at TEXT NULL,
+      last_error TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username_or_email TEXT NOT NULL,
+      auth_method TEXT NOT NULL CHECK (auth_method IN ('password','google')),
+      success INTEGER NOT NULL DEFAULT 0,
+      ip_address TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_login_attempts_created ON login_attempts(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS google_access_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE,
+      firebase_uid TEXT NOT NULL DEFAULT '',
+      display_name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','revoked')),
+      assigned_role TEXT NOT NULL DEFAULT 'supervisor' CHECK (assigned_role IN ('owner','supervisor','teacher')),
+      linked_admin_id INTEGER NULL,
+      requested_at TEXT NOT NULL DEFAULT (datetime('now')),
+      reviewed_by TEXT NULL,
+      reviewed_at TEXT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      key TEXT PRIMARY KEY,
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      status_code INTEGER NOT NULL,
+      response_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS mutation_journal (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_type TEXT NOT NULL,
+      action TEXT NOT NULL,
+      entity_id TEXT NOT NULL DEFAULT '',
+      actor_username TEXT NOT NULL DEFAULT 'system',
+      summary TEXT NOT NULL DEFAULT '',
+      checkpoint_backup_id TEXT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_mutation_journal_checkpoint ON mutation_journal(checkpoint_backup_id, id DESC);
+
+    CREATE TABLE IF NOT EXISTS cloud_backup_objects (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      backup_id TEXT NOT NULL,
+      provider TEXT NOT NULL CHECK (provider IN ('google_drive','s3_storage','firestore')),
+      remote_id TEXT NOT NULL,
+      remote_name TEXT NOT NULL,
+      folder_id TEXT NOT NULL DEFAULT '',
+      folder_name TEXT NOT NULL DEFAULT '',
+      account_email TEXT NOT NULL DEFAULT '',
+      sha256_checksum TEXT NOT NULL DEFAULT '',
+      md5_checksum TEXT NOT NULL DEFAULT '',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      record_count INTEGER NOT NULL DEFAULT 0,
+      verified INTEGER NOT NULL DEFAULT 1,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(provider, remote_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cloud_backup_objects_provider ON cloud_backup_objects(provider, created_at DESC);
   `);
+}
+
+export function isLiteraryClassName(className: string): boolean {
+  return /أدبي|الأدبي|ادبي|الادبي/.test(String(className || '').trim());
+}
+
+export function removeLiteraryClassesMigration(db: Database.Database): {
+  removedClasses: number;
+  removedStudents: number;
+} {
+  const allClasses = db
+    .prepare('SELECT id, name FROM classes ORDER BY id ASC')
+    .all() as Array<{ id: number; name: string }>;
+  const literaryClasses = allClasses.filter((c) => isLiteraryClassName(c.name));
+  if (literaryClasses.length === 0) {
+    return { removedClasses: 0, removedStudents: 0 };
+  }
+
+  const classIds = literaryClasses.map((c) => c.id);
+  const clsPlaceholders = classIds.map(() => '?').join(', ');
+
+  let removedStudents = 0;
+
+  db.pragma('foreign_keys = OFF');
+  try {
+    const cleanupTx = db.transaction(() => {
+      const sectionRows = db
+        .prepare(`SELECT id FROM sections WHERE class_id IN (${clsPlaceholders})`)
+        .all(...classIds) as Array<{ id: number }>;
+      const sectionIds = sectionRows.map((r) => r.id);
+
+      const subjectRows = db
+        .prepare(`SELECT id FROM subjects WHERE class_id IN (${clsPlaceholders})`)
+        .all(...classIds) as Array<{ id: number }>;
+      const subjectIds = subjectRows.map((r) => r.id);
+
+      let studentIds: number[] = [];
+      if (sectionIds.length > 0) {
+        const secPlaceholders = sectionIds.map(() => '?').join(', ');
+        const stuRows = db
+          .prepare(
+            `SELECT id FROM students WHERE class_id IN (${clsPlaceholders}) OR section_id IN (${secPlaceholders})`
+          )
+          .all(...classIds, ...sectionIds) as Array<{ id: number }>;
+        studentIds = stuRows.map((r) => r.id);
+      } else {
+        const stuRows = db
+          .prepare(`SELECT id FROM students WHERE class_id IN (${clsPlaceholders})`)
+          .all(...classIds) as Array<{ id: number }>;
+        studentIds = stuRows.map((r) => r.id);
+      }
+
+      if (studentIds.length > 0) {
+        const stuPlaceholders = studentIds.map(() => '?').join(', ');
+        db.prepare(`DELETE FROM grades WHERE student_id IN (${stuPlaceholders})`).run(...studentIds);
+        db.prepare(`DELETE FROM student_attendance WHERE student_id IN (${stuPlaceholders})`).run(...studentIds);
+        db.prepare(`DELETE FROM student_attendance_direct WHERE student_id IN (${stuPlaceholders})`).run(...studentIds);
+        db.prepare(`DELETE FROM exemptions_subject WHERE student_id IN (${stuPlaceholders})`).run(...studentIds);
+        db.prepare(`DELETE FROM exemptions_overall WHERE student_id IN (${stuPlaceholders})`).run(...studentIds);
+        db.prepare(`DELETE FROM grade6_subject_qualifications WHERE student_id IN (${stuPlaceholders})`).run(...studentIds);
+        db.prepare(`DELETE FROM grade6_overall_qualifications WHERE student_id IN (${stuPlaceholders})`).run(...studentIds);
+        db.prepare(`DELETE FROM grade_objections WHERE student_id IN (${stuPlaceholders})`).run(...studentIds);
+        removedStudents = db
+          .prepare(`DELETE FROM students WHERE id IN (${stuPlaceholders})`)
+          .run(...studentIds).changes;
+      }
+
+      if (subjectIds.length > 0) {
+        const subPlaceholders = subjectIds.map(() => '?').join(', ');
+        db.prepare(`DELETE FROM grades WHERE subject_id IN (${subPlaceholders})`).run(...subjectIds);
+        db.prepare(`DELETE FROM grade6_subject_qualifications WHERE subject_id IN (${subPlaceholders})`).run(...subjectIds);
+        db.prepare(`DELETE FROM exemptions_subject WHERE subject_id IN (${subPlaceholders})`).run(...subjectIds);
+        db.prepare(`DELETE FROM grade_objections WHERE subject_id IN (${subPlaceholders})`).run(...subjectIds);
+        db.prepare(`DELETE FROM teacher_assignments WHERE subject_id IN (${subPlaceholders})`).run(...subjectIds);
+        db.prepare(`DELETE FROM publish_links WHERE subject_id IN (${subPlaceholders})`).run(...subjectIds);
+        db.prepare(`DELETE FROM subjects WHERE id IN (${subPlaceholders})`).run(...subjectIds);
+      }
+
+      if (sectionIds.length > 0) {
+        const secPlaceholders = sectionIds.map(() => '?').join(', ');
+        db.prepare(`DELETE FROM teacher_assignments WHERE section_id IN (${secPlaceholders})`).run(...sectionIds);
+        db.prepare(`DELETE FROM publish_links WHERE section_id IN (${secPlaceholders})`).run(...sectionIds);
+        db.prepare(`DELETE FROM sections WHERE id IN (${secPlaceholders})`).run(...sectionIds);
+      }
+
+      db.prepare(`DELETE FROM teacher_assignments WHERE class_id IN (${clsPlaceholders})`).run(...classIds);
+      db.prepare(`DELETE FROM publish_links WHERE class_id IN (${clsPlaceholders})`).run(...classIds);
+      db.prepare(`DELETE FROM sync_events WHERE class_id IN (${clsPlaceholders})`).run(...classIds);
+      db.prepare(`DELETE FROM classes WHERE id IN (${clsPlaceholders})`).run(...classIds);
+
+      db.prepare("UPDATE classes SET display_order = 1 WHERE name = 'الرابع العلمي'").run();
+      db.prepare("UPDATE classes SET display_order = 2 WHERE name = 'الخامس العلمي'").run();
+      db.prepare("UPDATE classes SET display_order = 3, is_ministerial = 1 WHERE name = 'السادس العلمي'").run();
+    });
+    cleanupTx();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+
+  return { removedClasses: literaryClasses.length, removedStudents };
 }
 
 export function getDefaultCurriculumForClassName(className: string): string[] {
   const n = className.trim();
-  if (n.includes('الرابع') && n.includes('علمي')) {
+  if (n.includes('الرابع')) {
     return [
       'التربية الإسلامية',
       'اللغة العربية',
@@ -538,22 +1025,7 @@ export function getDefaultCurriculumForClassName(className: string): string[] {
       'التربية الرياضية',
     ];
   }
-  if (n.includes('الرابع') && n.includes('أدبي')) {
-    return [
-      'التربية الإسلامية',
-      'اللغة العربية',
-      'اللغة الإنكليزية',
-      'اللغة الكردية',
-      'جرائم حزب البعث',
-      'التاريخ',
-      'الجغرافية',
-      'الرياضيات',
-      'علم الاجتماع',
-      'التربية الفنية',
-      'التربية الرياضية',
-    ];
-  }
-  if (n.includes('الخامس') && n.includes('علمي')) {
+  if (n.includes('الخامس')) {
     return [
       'التربية الإسلامية',
       'اللغة العربية',
@@ -568,21 +1040,7 @@ export function getDefaultCurriculumForClassName(className: string): string[] {
       'التربية الرياضية',
     ];
   }
-  if (n.includes('الخامس') && n.includes('أدبي')) {
-    return [
-      'التربية الإسلامية',
-      'اللغة العربية',
-      'اللغة الإنكليزية',
-      'اللغة الكردية',
-      'التاريخ',
-      'الجغرافية',
-      'الرياضيات',
-      'الفلسفة وعلم النفس',
-      'التربية الفنية',
-      'التربية الرياضية',
-    ];
-  }
-  if (n.includes('السادس') && n.includes('علمي')) {
+  if (n.includes('السادس')) {
     return [
       'التربية الإسلامية',
       'اللغة العربية',
@@ -591,19 +1049,6 @@ export function getDefaultCurriculumForClassName(className: string): string[] {
       'الرياضيات',
       'الكيمياء',
       'الفيزياء',
-      'التربية الفنية',
-      'التربية الرياضية',
-    ];
-  }
-  if (n.includes('السادس') && n.includes('أدبي')) {
-    return [
-      'التربية الإسلامية',
-      'اللغة العربية',
-      'اللغة الإنكليزية',
-      'التاريخ',
-      'الجغرافية',
-      'الاقتصاد',
-      'الرياضيات',
       'التربية الفنية',
       'التربية الرياضية',
     ];
@@ -1062,11 +1507,8 @@ function seedInitialData(db: Database.Database): void {
   const seedTx = db.transaction(() => {
     const classNames = [
       ['الرابع العلمي', 1, 0],
-      ['الرابع الأدبي', 2, 0],
-      ['الخامس العلمي', 3, 0],
-      ['الخامس الأدبي', 4, 0],
-      ['السادس العلمي', 5, 1],
-      ['السادس الأدبي', 6, 1],
+      ['الخامس العلمي', 2, 0],
+      ['السادس العلمي', 3, 1],
     ] as const;
 
     const insertClass = db.prepare('INSERT INTO classes (name, display_order, is_ministerial) VALUES (?, ?, ?)');
@@ -1129,7 +1571,7 @@ function seedInitialData(db: Database.Database): void {
       ['علي رضا حسن التميمي', '2026103', 'السادس العلمي', 'ب'],
       ['زين العابدين صادق جعفر', '2026104', 'الخامس العلمي', 'أ'],
       ['محمد باقر فاضل العبيدي', '2026105', 'الرابع العلمي', 'أ'],
-      ['سجاد طارق عبد الأمير', '2026106', 'السادس الأدبي', 'أ'],
+      ['سجاد طارق عبد الأمير', '2026106', 'السادس العلمي', 'ب'],
     ] as const;
 
     const insertStudent = db.prepare(
@@ -1161,7 +1603,6 @@ function seedInitialData(db: Database.Database): void {
     const scoresSecondStudentSem2M2 = [89, 85, 86, 93, 80, 86, 90, 95];
 
     subjectIds.forEach((subjId, idx) => {
-      // Student 1 - الشهر الأول (الفصل الأول) (published)
       insertGrade.run(
         studentIds[0],
         subjId,
@@ -1171,7 +1612,6 @@ function seedInitialData(db: Database.Database): void {
         idx === 3 ? 'متميز في حل المسائل' : '',
         '2026-02-15 10:30:00'
       );
-      // Student 1 - نصف السنة (published - independent)
       insertGrade.run(
         studentIds[0],
         subjId,
@@ -1181,17 +1621,6 @@ function seedInitialData(db: Database.Database): void {
         '',
         '2026-03-10 09:00:00'
       );
-      // Student 1 - الشهر الثاني (الفصل الأول) (draft - MUST NOT appear publicly!)
-      insertGrade.run(
-        studentIds[0],
-        subjId,
-        examIds['الشهر الثاني (الفصل الأول)'],
-        80 + idx,
-        'draft',
-        'قيد التدقيق',
-        null
-      );
-      // Student 2 - Complete Semester 1 + Midyear + Semester 2 (published)
       insertGrade.run(
         studentIds[1],
         subjId,
@@ -1246,25 +1675,12 @@ function seedInitialData(db: Database.Database): void {
     insertAnnouncement.run(
       'إعلان نشر نتائج امتحانات الفصل الأول ونصف السنة',
       'تعلن إدارة إعدادية المنتظر للبنين عن إتاحة الاستعلام الإلكتروني عن نتائج الفصل الأول ونصف السنة للعام الدراسي 2025 - 2026 عبر البوابة باستخدام رقم الهوية الوطنية الخاص بكل طالب.',
-      '2026-03-12'
+      new Date().toISOString().split('T')[0]
     );
-
-    db.prepare(`
-      INSERT INTO admin_notes (title, content, color, pinned, updated_by)
-      VALUES (?, ?, 'gold', 1, ?)
-    `).run(
-      'جدول مراجعة اللجنة الامتحانية',
-      'مراجعة كشوف السادس العلمي (شعبة أ و ب) قبل اعتماد نشر درجات الشهر الثاني (الفصل الأول).',
-      'admin2023'
-    );
-
-    db.prepare(`
-      INSERT INTO audit_logs (actor_username, action, entity_type, entity_id, summary)
-      VALUES ('admin2023', 'PUBLISH_GRADES', 'exam', '1', 'نشر درجات الشهر الأول (الفصل الأول) المعتمدة لطلبة السادس العلمي')
-    `).run();
   });
-
   seedTx();
+
+
 }
 
 export function getSettings(db: Database.Database = getDb()): SchoolSettings {
@@ -1284,7 +1700,40 @@ export function getSettings(db: Database.Database = getDb()): SchoolSettings {
     ministrySealUrl: map.ministrySealUrl || '/src/assets/images/ministry_seal_emblem_1795173275872.jpg',
     primaryColor: map.primaryColor || '#0B1F3A',
     accentColor: map.accentColor || '#C59B27',
+    publicSyncMode: (
+      map.publicSyncMode === 'published_only' || map.publicSyncMode === 'disabled'
+        ? map.publicSyncMode
+        : 'all_updates'
+    ) as PublicSyncMode,
   };
+}
+
+const TRACKED_MUTATION_ENTITIES = new Set([
+  'student',
+  'students',
+  'grade',
+  'grades',
+  'attendance',
+  'class',
+  'section',
+  'subject',
+  'exam',
+  'academic_year',
+  'admin',
+  'settings',
+  'announcement',
+  'exemption',
+  'grade6_qualification',
+  'objection',
+  'publish_link',
+]);
+
+let mutationHook: ((actorUsername: string, entityType: string, action: string) => void) | null = null;
+
+export function setCriticalMutationHook(
+  fn: (actorUsername: string, entityType: string, action: string) => void
+): void {
+  mutationHook = fn;
 }
 
 export function recordAuditLog(
@@ -1299,6 +1748,32 @@ export function recordAuditLog(
     INSERT INTO audit_logs (actor_username, action, entity_type, entity_id, summary)
     VALUES (?, ?, ?, ?, ?)
   `).run(actorUsername, action, entityType, String(entityId), summary);
+
+  const normEntity = entityType.trim().toLowerCase();
+  const isLoginAction = action.startsWith('LOGIN') || action.startsWith('LOGOUT');
+  if (!isLoginAction && TRACKED_MUTATION_ENTITIES.has(normEntity)) {
+    try {
+      db.prepare(`
+        INSERT INTO mutation_journal (entity_type, action, entity_id, actor_username, summary)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(normEntity, action, String(entityId), actorUsername, summary);
+      db.prepare(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('local_user_mutated_v1', '1', datetime('now')) ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')"
+      ).run();
+      refreshDatabaseGuardState(db);
+      if (mutationHook) {
+        queueMicrotask(() => {
+          try {
+            mutationHook?.(actorUsername, normEntity, action);
+          } catch {
+            // never block primary DB mutation
+          }
+        });
+      }
+    } catch {
+      // ignore journal error
+    }
+  }
 }
 
 export const TEACHER_DEFAULT_PERMISSIONS: AdminPermissions = {
@@ -1427,6 +1902,64 @@ export function mapAdminRow(row: Record<string, unknown>, academicYearId?: numbe
 
 let lastAutoBackupAt = 0;
 
+export function getSystemSetting(key: string, db: Database.Database = getDb()): string | null {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value?: string } | undefined;
+    return row?.value !== undefined ? String(row.value) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setSystemSetting(key: string, value: string, db: Database.Database = getDb()): void {
+  db.prepare(
+    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')"
+  ).run(key, value);
+}
+
+export function isFreshBaselineDatabase(db: Database.Database = getDb()): boolean {
+  try {
+    const mutated = getSystemSetting('local_user_mutated_v1', db);
+    if (mutated === '1') return false;
+    const journalCnt = (db.prepare('SELECT COUNT(*) as c FROM mutation_journal').get() as { c: number } | undefined)?.c || 0;
+    if (Number(journalCnt) > 0) return false;
+    const recoveryCnt = (db.prepare('SELECT COUNT(*) as c FROM recovery_history').get() as { c: number } | undefined)?.c || 0;
+    if (Number(recoveryCnt) > 0) return false;
+    const studentCnt = (db.prepare('SELECT COUNT(*) as c FROM students').get() as { c: number } | undefined)?.c || 0;
+    return Number(studentCnt) <= 6;
+  } catch {
+    return false;
+  }
+}
+
+export function createCleanCompactedSnapshotBuffer(): Buffer {
+  const db = getDb();
+  db.pragma('wal_checkpoint(FULL)');
+  const tmpPath = path.join(
+    BACKUPS_DIR,
+    `.compact-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.db`
+  );
+  try {
+    fs.copyFileSync(DB_PATH, tmpPath);
+    const tmpDb = new Database(tmpPath);
+    try {
+      tmpDb.pragma('journal_mode = DELETE');
+      tmpDb.exec('VACUUM;');
+    } finally {
+      tmpDb.close();
+    }
+    return fs.readFileSync(tmpPath);
+  } finally {
+    for (const suffix of ['', '-wal', '-shm']) {
+      try {
+        if (fs.existsSync(`${tmpPath}${suffix}`)) fs.unlinkSync(`${tmpPath}${suffix}`);
+      } catch {
+        // ignore cleanup
+      }
+    }
+  }
+}
+
 export function createBackupSnapshot(prefix = 'school-backup'): {
   filename: string;
   sizeBytes: number;
@@ -1521,6 +2054,11 @@ function mapAcademicYearRow(r: any): AcademicYear {
     exemptionGeneralMinAvg: Number(r.exemptionGeneralMinAvg ?? 75),
     exemptionMinSubject: Number(r.exemptionMinSubject ?? 75),
     exemptionIndividualMin: Number(r.exemptionIndividualMin ?? 90),
+    attendanceLessonsPerDay: Number(r.attendanceLessonsPerDay ?? 6),
+    attendanceLessonsToDay: Number(r.attendanceLessonsToDay ?? 4),
+    attendanceWarning1Days: Number(r.attendanceWarning1Days ?? 5),
+    attendanceWarning2Days: Number(r.attendanceWarning2Days ?? 10),
+    attendanceWarning3Days: Number(r.attendanceWarning3Days ?? 15),
     createdAt: String(r.createdAt),
   };
 }
@@ -1533,6 +2071,11 @@ export function listAcademicYears(onlyActive = false): AcademicYear[] {
               exemption_general_min_avg as exemptionGeneralMinAvg,
               exemption_min_subject as exemptionMinSubject,
               exemption_individual_min as exemptionIndividualMin,
+              attendance_lessons_per_day as attendanceLessonsPerDay,
+              attendance_lessons_to_day as attendanceLessonsToDay,
+              attendance_warning1_days as attendanceWarning1Days,
+              attendance_warning2_days as attendanceWarning2Days,
+              attendance_warning3_days as attendanceWarning3Days,
               created_at as createdAt
        FROM academic_years
        WHERE is_active = 1
@@ -1543,6 +2086,11 @@ export function listAcademicYears(onlyActive = false): AcademicYear[] {
               exemption_general_min_avg as exemptionGeneralMinAvg,
               exemption_min_subject as exemptionMinSubject,
               exemption_individual_min as exemptionIndividualMin,
+              attendance_lessons_per_day as attendanceLessonsPerDay,
+              attendance_lessons_to_day as attendanceLessonsToDay,
+              attendance_warning1_days as attendanceWarning1Days,
+              attendance_warning2_days as attendanceWarning2Days,
+              attendance_warning3_days as attendanceWarning3Days,
               created_at as createdAt
        FROM academic_years
        ORDER BY is_current DESC, id DESC`;
@@ -1558,6 +2106,11 @@ export function getAcademicYearById(id: number): AcademicYear | null {
              exemption_general_min_avg as exemptionGeneralMinAvg,
              exemption_min_subject as exemptionMinSubject,
              exemption_individual_min as exemptionIndividualMin,
+             attendance_lessons_per_day as attendanceLessonsPerDay,
+             attendance_lessons_to_day as attendanceLessonsToDay,
+             attendance_warning1_days as attendanceWarning1Days,
+             attendance_warning2_days as attendanceWarning2Days,
+             attendance_warning3_days as attendanceWarning3Days,
              created_at as createdAt
       FROM academic_years
       WHERE id = ?
@@ -1577,6 +2130,11 @@ export function getCurrentAcademicYear(): AcademicYear {
                exemption_general_min_avg as exemptionGeneralMinAvg,
                exemption_min_subject as exemptionMinSubject,
                exemption_individual_min as exemptionIndividualMin,
+               attendance_lessons_per_day as attendanceLessonsPerDay,
+               attendance_lessons_to_day as attendanceLessonsToDay,
+               attendance_warning1_days as attendanceWarning1Days,
+               attendance_warning2_days as attendanceWarning2Days,
+               attendance_warning3_days as attendanceWarning3Days,
                created_at as createdAt
         FROM academic_years
         WHERE is_current = 1
@@ -1592,6 +2150,11 @@ export function getCurrentAcademicYear(): AcademicYear {
                exemption_general_min_avg as exemptionGeneralMinAvg,
                exemption_min_subject as exemptionMinSubject,
                exemption_individual_min as exemptionIndividualMin,
+               attendance_lessons_per_day as attendanceLessonsPerDay,
+               attendance_lessons_to_day as attendanceLessonsToDay,
+               attendance_warning1_days as attendanceWarning1Days,
+               attendance_warning2_days as attendanceWarning2Days,
+               attendance_warning3_days as attendanceWarning3Days,
                created_at as createdAt
         FROM academic_years
         ORDER BY id ASC
@@ -1609,6 +2172,11 @@ export function getCurrentAcademicYear(): AcademicYear {
       exemptionGeneralMinAvg: 75,
       exemptionMinSubject: 75,
       exemptionIndividualMin: 90,
+      attendanceLessonsPerDay: 6,
+      attendanceLessonsToDay: 4,
+      attendanceWarning1Days: 5,
+      attendanceWarning2Days: 10,
+      attendanceWarning3Days: 15,
       createdAt: new Date().toISOString(),
     };
   }
@@ -2024,5 +2592,502 @@ export function listPublicObjectionNotices(
       correctedScore: r.correctedScore !== null && r.correctedScore !== undefined ? Number(r.correctedScore) : null,
     })) as PublicObjectionNoticeItem[];
 }
+
+export function getAttendanceConfig(academicYearId: number): AttendanceConfig {
+  const year = getAcademicYearById(academicYearId) ?? getCurrentAcademicYear();
+  const lessonsPerDay = Math.max(1, Math.min(10, Number(year.attendanceLessonsPerDay ?? 6)));
+  const absentLessonsToFullDay = Math.max(
+    1,
+    Math.min(lessonsPerDay, Number(year.attendanceLessonsToDay ?? 4))
+  );
+  const warning1Days = Math.max(1, Number(year.attendanceWarning1Days ?? 5));
+  const warning2Days = Math.max(warning1Days, Number(year.attendanceWarning2Days ?? 10));
+  const warning3Days = Math.max(warning2Days, Number(year.attendanceWarning3Days ?? 15));
+  return {
+    academicYearId: year.id,
+    lessonsPerDay,
+    absentLessonsToFullDay,
+    warning1Days,
+    warning2Days,
+    warning3Days,
+  };
+}
+
+export function updateAttendanceConfig(
+  academicYearId: number,
+  input: Partial<AttendanceConfig>
+): AttendanceConfig {
+  const current = getAttendanceConfig(academicYearId);
+  const lessonsPerDay = Math.max(
+    1,
+    Math.min(10, Math.round(Number(input.lessonsPerDay ?? current.lessonsPerDay)))
+  );
+  const absentLessonsToFullDay = Math.max(
+    1,
+    Math.min(
+      lessonsPerDay,
+      Math.round(Number(input.absentLessonsToFullDay ?? current.absentLessonsToFullDay))
+    )
+  );
+  const warning1Days = Math.max(
+    1,
+    Math.min(180, Math.round(Number(input.warning1Days ?? current.warning1Days)))
+  );
+  const warning2Days = Math.max(
+    warning1Days,
+    Math.min(365, Math.round(Number(input.warning2Days ?? current.warning2Days)))
+  );
+  const warning3Days = Math.max(
+    warning2Days,
+    Math.min(365, Math.round(Number(input.warning3Days ?? current.warning3Days)))
+  );
+
+  getDb()
+    .prepare(
+      `UPDATE academic_years
+       SET attendance_lessons_per_day = ?,
+           attendance_lessons_to_day = ?,
+           attendance_warning1_days = ?,
+           attendance_warning2_days = ?,
+           attendance_warning3_days = ?
+       WHERE id = ?`
+    )
+    .run(lessonsPerDay, absentLessonsToFullDay, warning1Days, warning2Days, warning3Days, academicYearId);
+
+  return getAttendanceConfig(academicYearId);
+}
+
+export function listAttendanceRows(
+  academicYearId: number,
+  filters?: {
+    studentId?: number;
+    date?: string;
+    classId?: number | null;
+    sectionId?: number | null;
+    onlyPublished?: boolean;
+  }
+): AttendanceRawRow[] {
+  const conditions = ['sa.academic_year_id = ?'];
+  const params: Array<string | number> = [academicYearId];
+
+  if (filters?.studentId) {
+    conditions.push('sa.student_id = ?');
+    params.push(filters.studentId);
+  }
+  if (filters?.date) {
+    conditions.push('sa.attendance_date = ?');
+    params.push(filters.date);
+  }
+  if (filters?.onlyPublished) {
+    conditions.push("sa.publish_status = 'published'");
+  }
+  if (filters?.classId) {
+    conditions.push('st.class_id = ?');
+    params.push(filters.classId);
+  }
+  if (filters?.sectionId) {
+    conditions.push('st.section_id = ?');
+    params.push(filters.sectionId);
+  }
+
+  return getDb()
+    .prepare(
+      `SELECT sa.id, sa.academic_year_id as academicYearId, sa.student_id as studentId,
+              sa.attendance_date as date, sa.lesson_number as lessonNumber,
+              sa.status, sa.reason, sa.notes, sa.publish_status as publishStatus,
+              sa.updated_by as updatedBy, sa.updated_at as updatedAt, sa.published_at as publishedAt
+       FROM student_attendance sa
+       JOIN students st ON st.id = sa.student_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY sa.attendance_date DESC, sa.lesson_number ASC`
+    )
+    .all(...params) as AttendanceRawRow[];
+}
+
+export function upsertAttendanceBatch(params: {
+  academicYearId: number;
+  actorUsername: string;
+  entries: Array<{
+    studentId: number;
+    date: string;
+    notes?: string;
+    lessons: Array<{
+      lessonNumber: number;
+      status: 'present' | 'absent' | 'leave';
+      reason?: string;
+    }>;
+  }>;
+  publishStatus?: 'draft' | 'published';
+}): { updatedExceptions: number; clearedToPresent: number } {
+  const db = getDb();
+  const publishStatus = params.publishStatus === 'published' ? 'published' : 'draft';
+  const publishedAtVal =
+    publishStatus === 'published' ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null;
+
+  const deleteStmt = db.prepare(
+    `DELETE FROM student_attendance
+     WHERE academic_year_id = ? AND student_id = ? AND attendance_date = ? AND lesson_number = ?`
+  );
+  const upsertStmt = db.prepare(
+    `INSERT INTO student_attendance
+       (academic_year_id, student_id, attendance_date, lesson_number, status, reason, notes, publish_status, updated_by, updated_at, published_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
+     ON CONFLICT(academic_year_id, student_id, attendance_date, lesson_number) DO UPDATE SET
+       status = excluded.status,
+       reason = excluded.reason,
+       notes = excluded.notes,
+       publish_status = excluded.publish_status,
+       updated_by = excluded.updated_by,
+       updated_at = datetime('now'),
+       published_at = excluded.published_at`
+  );
+
+  let updatedExceptions = 0;
+  let clearedToPresent = 0;
+
+  db.transaction(() => {
+    for (const entry of params.entries) {
+      const notes = String(entry.notes ?? '').trim();
+      for (const l of entry.lessons) {
+        if (l.status === 'present') {
+          const info = deleteStmt.run(
+            params.academicYearId,
+            entry.studentId,
+            entry.date,
+            l.lessonNumber
+          );
+          clearedToPresent += info.changes;
+        } else {
+          upsertStmt.run(
+            params.academicYearId,
+            entry.studentId,
+            entry.date,
+            l.lessonNumber,
+            l.status,
+            String(l.reason ?? '').trim(),
+            notes,
+            publishStatus,
+            params.actorUsername,
+            publishedAtVal
+          );
+          updatedExceptions++;
+        }
+      }
+    }
+  })();
+
+  return { updatedExceptions, clearedToPresent };
+}
+
+export function listAttendanceDirectRows(
+  academicYearId: number,
+  filters?: {
+    studentId?: number;
+    classId?: number | null;
+    sectionId?: number | null;
+    onlyPublished?: boolean;
+  }
+): AttendanceDirectRow[] {
+  const conditions = ['sad.academic_year_id = ?'];
+  const params: Array<string | number> = [academicYearId];
+
+  if (filters?.studentId) {
+    conditions.push('sad.student_id = ?');
+    params.push(filters.studentId);
+  }
+  if (filters?.onlyPublished) {
+    conditions.push("sad.publish_status = 'published'");
+  }
+  if (filters?.classId) {
+    conditions.push('st.class_id = ?');
+    params.push(filters.classId);
+  }
+  if (filters?.sectionId) {
+    conditions.push('st.section_id = ?');
+    params.push(filters.sectionId);
+  }
+
+  return getDb()
+    .prepare(
+      `SELECT sad.id, sad.academic_year_id as academicYearId, sad.student_id as studentId,
+              sad.full_absent_days as fullAbsentDays, sad.absent_lessons as absentLessons,
+              sad.leave_days as leaveDays, sad.notes, sad.publish_status as publishStatus,
+              sad.updated_by as updatedBy, sad.updated_at as updatedAt, sad.published_at as publishedAt
+       FROM student_attendance_direct sad
+       JOIN students st ON st.id = sad.student_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY sad.student_id ASC`
+    )
+    .all(...params) as AttendanceDirectRow[];
+}
+
+export function upsertAttendanceDirectBatch(params: {
+  academicYearId: number;
+  actorUsername: string;
+  entries: Array<{
+    studentId: number;
+    fullAbsentDays: number;
+    absentLessons: number;
+    leaveDays: number;
+    notes?: string;
+  }>;
+  publishStatus?: 'draft' | 'published';
+}): { upsertedCount: number; clearedCount: number } {
+  const db = getDb();
+  const publishStatus = params.publishStatus === 'published' ? 'published' : 'draft';
+  const publishedAtVal =
+    publishStatus === 'published' ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null;
+
+  const deleteStmt = db.prepare(
+    `DELETE FROM student_attendance_direct
+     WHERE academic_year_id = ? AND student_id = ?`
+  );
+  const upsertStmt = db.prepare(
+    `INSERT INTO student_attendance_direct
+       (academic_year_id, student_id, full_absent_days, absent_lessons, leave_days, notes, publish_status, updated_by, updated_at, published_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
+     ON CONFLICT(academic_year_id, student_id) DO UPDATE SET
+       full_absent_days = excluded.full_absent_days,
+       absent_lessons = excluded.absent_lessons,
+       leave_days = excluded.leave_days,
+       notes = excluded.notes,
+       publish_status = excluded.publish_status,
+       updated_by = excluded.updated_by,
+       updated_at = datetime('now'),
+       published_at = excluded.published_at`
+  );
+
+  let upsertedCount = 0;
+  let clearedCount = 0;
+
+  db.transaction(() => {
+    for (const entry of params.entries) {
+      const fullAbsentDays = Math.max(0, Math.min(365, Math.floor(entry.fullAbsentDays || 0)));
+      const absentLessons = Math.max(0, Math.min(2000, Math.floor(entry.absentLessons || 0)));
+      const leaveDays = Math.max(0, Math.min(365, Math.floor(entry.leaveDays || 0)));
+      const notes = String(entry.notes ?? '').trim().slice(0, 200);
+
+      if (fullAbsentDays === 0 && absentLessons === 0 && leaveDays === 0) {
+        const info = deleteStmt.run(params.academicYearId, entry.studentId);
+        clearedCount += info.changes;
+      } else {
+        upsertStmt.run(
+          params.academicYearId,
+          entry.studentId,
+          fullAbsentDays,
+          absentLessons,
+          leaveDays,
+          notes,
+          publishStatus,
+          params.actorUsername,
+          publishedAtVal
+        );
+        upsertedCount++;
+      }
+    }
+  })();
+
+  return { upsertedCount, clearedCount };
+}
+
+export function setAttendancePublishStatus(params: {
+  academicYearId: number;
+  publishStatus: 'draft' | 'published';
+  studentIds?: number[];
+  date?: string;
+  classId?: number | null;
+  sectionId?: number | null;
+}): number {
+  const conditions = ['academic_year_id = ?'];
+  const sqlParams: Array<string | number> = [params.academicYearId];
+
+  if (params.date) {
+    conditions.push('attendance_date = ?');
+    sqlParams.push(params.date);
+  }
+  if (params.studentIds && params.studentIds.length > 0) {
+    const placeholders = params.studentIds.map(() => '?').join(', ');
+    conditions.push(`student_id IN (${placeholders})`);
+    sqlParams.push(...params.studentIds);
+  } else if (params.classId || params.sectionId) {
+    const stConds: string[] = ['academic_year_id = ?'];
+    const stParams: number[] = [params.academicYearId];
+    if (params.classId) {
+      stConds.push('class_id = ?');
+      stParams.push(params.classId);
+    }
+    if (params.sectionId) {
+      stConds.push('section_id = ?');
+      stParams.push(params.sectionId);
+    }
+    conditions.push(
+      `student_id IN (SELECT id FROM students WHERE ${stConds.join(' AND ')})`
+    );
+    sqlParams.push(...stParams);
+  }
+
+  const publishedAtVal =
+    params.publishStatus === 'published'
+      ? new Date().toISOString().slice(0, 19).replace('T', ' ')
+      : null;
+
+  const db = getDb();
+  const info = db
+    .prepare(
+      `UPDATE student_attendance
+       SET publish_status = ?,
+           published_at = ?,
+           updated_at = datetime('now')
+       WHERE ${conditions.join(' AND ')}`
+    )
+    .run(params.publishStatus, publishedAtVal, ...sqlParams);
+
+  let directChanges = 0;
+  if (!params.date) {
+    const directConditions = ['academic_year_id = ?'];
+    const directParams: Array<string | number> = [params.academicYearId];
+    if (params.studentIds && params.studentIds.length > 0) {
+      const placeholders = params.studentIds.map(() => '?').join(', ');
+      directConditions.push(`student_id IN (${placeholders})`);
+      directParams.push(...params.studentIds);
+    } else if (params.classId || params.sectionId) {
+      const stConds: string[] = ['academic_year_id = ?'];
+      const stParams: number[] = [params.academicYearId];
+      if (params.classId) {
+        stConds.push('class_id = ?');
+        stParams.push(params.classId);
+      }
+      if (params.sectionId) {
+        stConds.push('section_id = ?');
+        stParams.push(params.sectionId);
+      }
+      directConditions.push(
+        `student_id IN (SELECT id FROM students WHERE ${stConds.join(' AND ')})`
+      );
+      directParams.push(...stParams);
+    }
+    const directInfo = db
+      .prepare(
+        `UPDATE student_attendance_direct
+         SET publish_status = ?,
+             published_at = ?,
+             updated_at = datetime('now')
+         WHERE ${directConditions.join(' AND ')}`
+      )
+      .run(params.publishStatus, publishedAtVal, ...directParams);
+    directChanges = directInfo.changes;
+  }
+
+  return info.changes + directChanges;
+}
+
+export function insertSyncEvent(params: {
+  academicYearId?: number;
+  category: SyncEventCategory;
+  action: string;
+  actorUsername: string;
+  actorName?: string;
+  actorRole?: AdminRole | 'public';
+  isPublished?: boolean;
+  classId?: number | null;
+  examId?: number | null;
+  subjectId?: number | null;
+  summary: string;
+}): SyncEvent {
+  const db = getDb();
+  const yearId = resolveAcademicYearId(params.academicYearId);
+  const info = db
+    .prepare(
+      `INSERT INTO sync_events (
+         academic_year_id, category, action, actor_username, actor_name, actor_role,
+         is_published, class_id, exam_id, subject_id, summary
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      yearId,
+      params.category,
+      params.action,
+      params.actorUsername,
+      params.actorName ?? params.actorUsername,
+      params.actorRole ?? 'owner',
+      params.isPublished ? 1 : 0,
+      params.classId ?? null,
+      params.examId ?? null,
+      params.subjectId ?? null,
+      params.summary
+    );
+
+  const row = db
+    .prepare(
+      `SELECT id, academic_year_id as academicYearId, category, action,
+              actor_username as actorUsername, actor_name as actorName,
+              actor_role as actorRole, is_published as isPublished,
+              class_id as classId, exam_id as examId, subject_id as subjectId,
+              summary, created_at as createdAt
+       FROM sync_events WHERE id = ?`
+    )
+    .get(Number(info.lastInsertRowid)) as Omit<SyncEvent, 'isPublished'> & { isPublished: number };
+
+  return {
+    ...row,
+    isPublished: Boolean(row.isPublished),
+  };
+}
+
+export function listSyncEvents(options?: {
+  academicYearId?: number | null;
+  category?: string | null;
+  onlyPublished?: boolean;
+  limit?: number;
+}): SyncEvent[] {
+  const conditions: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (options?.academicYearId) {
+    conditions.push('(academic_year_id = ? OR category IN (\'settings\', \'announcements\'))');
+    params.push(options.academicYearId);
+  }
+  if (
+    options?.category &&
+    ['grades', 'attendance', 'students', 'structure', 'announcements', 'settings'].includes(
+      options.category
+    )
+  ) {
+    conditions.push('category = ?');
+    params.push(options.category);
+  }
+  if (options?.onlyPublished) {
+    conditions.push('is_published = 1');
+  }
+
+  const limit = Math.max(1, Math.min(100, Math.floor(options?.limit ?? 40)));
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const rows = getDb()
+    .prepare(
+      `SELECT id, academic_year_id as academicYearId, category, action,
+              actor_username as actorUsername, actor_name as actorName,
+              actor_role as actorRole, is_published as isPublished,
+              class_id as classId, exam_id as examId, subject_id as subjectId,
+              summary, created_at as createdAt
+       FROM sync_events
+       ${whereClause}
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(...params, limit) as Array<Omit<SyncEvent, 'isPublished'> & { isPublished: number }>;
+
+  return rows.map((r) => ({
+    ...r,
+    isPublished: Boolean(r.isPublished),
+  }));
+}
+
+export function getLatestSyncRevision(): number {
+  const row = getDb()
+    .prepare('SELECT COALESCE(MAX(id), 0) as rev FROM sync_events')
+    .get() as { rev: number } | undefined;
+  return row?.rev ?? 0;
+}
+
 
 

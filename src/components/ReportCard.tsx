@@ -1,7 +1,11 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { FileText, ImageDown, Layers, Printer, RotateCcw } from 'lucide-react';
-import { downloadBinaryFile } from '../lib/api.ts';
-import { captureSheetToPng } from '../lib/exportImage.ts';
+import {
+  exportElementsAsDocx,
+  exportElementsAsPdf,
+  exportElementsAsPngFiles,
+  printElementsAsImages,
+} from '../lib/exportImage.ts';
 import type { AllPublishedReportCard, PublicReportCard } from '../types/school.ts';
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu.tsx';
 
@@ -606,58 +610,91 @@ interface ReportCardProps {
   onShowAllResults?: () => void;
 }
 
-export function ReportCard({ report, pdfParams, onReset, onShowAllResults }: ReportCardProps) {
-  const [exporting, setExporting] = useState(false);
-  const [exportingImage, setExportingImage] = useState(false);
+export function ReportCard({
+  report,
+  pdfParams: _pdfParams,
+  onReset,
+  onShowAllResults,
+}: ReportCardProps) {
+  const [exportMode, setExportMode] = useState<'print' | 'pdf' | 'word' | 'png' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
-  const handlePrint = () => {
-    window.print();
+  const getTargetSheet = (): HTMLElement[] => {
+    const el =
+      (sheetRef.current?.querySelector('.print-sheet') as HTMLElement | null) || sheetRef.current;
+    return el ? [el] : [];
+  };
+
+  const baseFileName = `نتيجة-${report.student.fullName}-${report.examName}`;
+  const isBusy = exportMode !== null;
+
+  const handlePrintAsImage = async () => {
+    const targets = getTargetSheet();
+    if (targets.length === 0) return;
+    setExportMode('print');
+    setExportError(null);
+    try {
+      await printElementsAsImages(targets, 'portrait', { pixelRatio: 2.2 });
+    } catch (err: any) {
+      setExportError(err?.message || 'تعذر تجهيز البطاقة للطباعة كصورة.');
+    } finally {
+      setExportMode(null);
+    }
   };
 
   const handleDownloadPdf = async () => {
-    setExporting(true);
+    const targets = getTargetSheet();
+    if (targets.length === 0) return;
+    setExportMode('pdf');
     setExportError(null);
     try {
-      await downloadBinaryFile(
-        '/api/public/report-pdf',
-        `نتيجة-${report.student.fullName}-${report.examName}.pdf`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            inquiryCode: pdfParams?.inquiryCode ?? report.student.inquiryCode,
-            examId: pdfParams?.examId ?? 'all',
-            ...(pdfParams?.yearId ? { yearId: pdfParams.yearId } : {}),
-            ...(pdfParams?.publishSlug ? { publishSlug: pdfParams.publishSlug } : {}),
-          }),
-        }
-      );
+      await exportElementsAsPdf(targets, `${baseFileName}.pdf`, 'portrait', { pixelRatio: 2.2 });
     } catch (err: any) {
-      setExportError(err?.message || 'تعذر تصدير ملف PDF الرسمي. يرجى المحاولة مجدداً.');
+      setExportError(err?.message || 'تعذر تصدير ملف PDF المصوّر. يرجى المحاولة مجدداً.');
     } finally {
-      setExporting(false);
+      setExportMode(null);
+    }
+  };
+
+  const handleDownloadWord = async () => {
+    const targets = getTargetSheet();
+    if (targets.length === 0) return;
+    setExportMode('word');
+    setExportError(null);
+    try {
+      await exportElementsAsDocx(targets, `${baseFileName}.docx`, 'portrait', { pixelRatio: 2.2 });
+    } catch (err: any) {
+      setExportError(err?.message || 'تعذر تصدير ملف Word المصوّر. يرجى المحاولة مجدداً.');
+    } finally {
+      setExportMode(null);
     }
   };
 
   const handleDownloadImage = async () => {
-    if (!sheetRef.current) return;
-    setExportingImage(true);
+    const targets = getTargetSheet();
+    if (targets.length === 0) return;
+    setExportMode('png');
     setExportError(null);
     try {
-      const dataUrl = await captureSheetToPng(sheetRef.current, { pixelRatio: 2.2 });
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `نتيجة-${report.student.fullName}-${report.examName}.png`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      await exportElementsAsPngFiles(targets, baseFileName, { pixelRatio: 2.2 });
     } catch (err: any) {
       setExportError(err?.message || 'تعذر حفظ النتيجة كصورة PNG. يرجى المحاولة مجدداً.');
     } finally {
-      setExportingImage(false);
+      setExportMode(null);
     }
   };
+
+  const menuLabel =
+    exportMode === 'print'
+      ? 'جاري تجهيز الطباعة...'
+      : exportMode === 'pdf'
+        ? 'جاري إنشاء PDF...'
+        : exportMode === 'word'
+          ? 'جاري إنشاء Word...'
+          : exportMode === 'png'
+            ? 'جاري حفظ الصورة...'
+            : 'أوامر الطباعة والحفظ';
 
   return (
     <section aria-label="كشف الدرجات الرسمي" className="space-y-4">
@@ -668,31 +705,41 @@ export function ReportCard({ report, pdfParams, onReset, onShowAllResults }: Rep
           بطاقة الدرجات المعتمدة — <span className="text-[#1E4E8C]">{report.examName}</span>
         </div>
         <ActionMenu
-          label={exporting ? 'جاري تصدير PDF...' : exportingImage ? 'جاري حفظ الصورة...' : 'أوامر الطباعة والحفظ'}
+          label={menuLabel}
           icon={Printer}
           variant="navy"
+          disabled={isBusy}
           items={[
             {
               id: 'print',
-              label: 'طباعة مباشرة (A4)',
-              description: 'طباعة البطاقة بحجم A4 عمودي',
+              label: 'طباعة مباشرة كصورة (A4)',
+              description: 'طباعة مطابقة تماماً للشكل المعروض بحجم A4 عمودي',
               icon: Printer,
-              onClick: handlePrint,
+              disabled: isBusy,
+              onClick: () => void handlePrintAsImage(),
             },
             {
               id: 'pdf',
-              label: exporting ? 'جاري تصدير PDF...' : 'تنزيل ملف PDF رسمي',
-              description: 'ملف PDF عالي الدقة قابل للمشاركة',
+              label: 'تنزيل PDF (نسخة مصوّرة)',
+              description: 'ملف PDF يحتوي على صورة البطاقة بدقة عالية',
               icon: FileText,
-              disabled: exporting || exportingImage,
+              disabled: isBusy,
               onClick: () => void handleDownloadPdf(),
             },
             {
+              id: 'word',
+              label: 'تنزيل Word (.docx) مصوّر',
+              description: 'ملف وورد يحتوي على صورة البطاقة بحجم A4',
+              icon: FileText,
+              disabled: isBusy,
+              onClick: () => void handleDownloadWord(),
+            },
+            {
               id: 'png',
-              label: exportingImage ? 'جاري الحفظ...' : 'حفظ كصورة (PNG)',
-              description: 'صورة عالية الوضوح للبطاقة',
+              label: 'حفظ كصورة عادية (PNG)',
+              description: 'صورة عالية الوضوح جاهزة للإرسال',
               icon: ImageDown,
-              disabled: exportingImage || exporting,
+              disabled: isBusy,
               onClick: () => void handleDownloadImage(),
             },
             ...(onShowAllResults
@@ -743,58 +790,90 @@ interface AllResultsReportCardProps {
   onReset?: () => void;
 }
 
-export function AllResultsReportCard({ allReport, pdfParams, onReset }: AllResultsReportCardProps) {
-  const [exporting, setExporting] = useState(false);
-  const [exportingImage, setExportingImage] = useState(false);
+export function AllResultsReportCard({
+  allReport,
+  pdfParams: _pdfParams,
+  onReset,
+}: AllResultsReportCardProps) {
+  const [exportMode, setExportMode] = useState<'print' | 'pdf' | 'word' | 'png' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
-  const handlePrint = () => {
-    window.print();
+  const getTargetSheet = (): HTMLElement[] => {
+    const el =
+      (sheetRef.current?.querySelector('.print-sheet') as HTMLElement | null) || sheetRef.current;
+    return el ? [el] : [];
+  };
+
+  const baseFileName = `بطاقة-الدرجات-${allReport.student.fullName}`;
+  const isBusy = exportMode !== null;
+
+  const handlePrintAsImage = async () => {
+    const targets = getTargetSheet();
+    if (targets.length === 0) return;
+    setExportMode('print');
+    setExportError(null);
+    try {
+      await printElementsAsImages(targets, 'landscape', { pixelRatio: 2.2 });
+    } catch (err: any) {
+      setExportError(err?.message || 'تعذر تجهيز البطاقة للطباعة كصورة.');
+    } finally {
+      setExportMode(null);
+    }
   };
 
   const handleDownloadPdf = async () => {
-    setExporting(true);
+    const targets = getTargetSheet();
+    if (targets.length === 0) return;
+    setExportMode('pdf');
     setExportError(null);
     try {
-      await downloadBinaryFile(
-        '/api/public/report-pdf',
-        `بطاقة-الدرجات-${allReport.student.fullName}.pdf`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            inquiryCode: pdfParams?.inquiryCode ?? allReport.student.inquiryCode,
-            examId: 'all',
-            ...(pdfParams?.yearId ? { yearId: pdfParams.yearId } : {}),
-            ...(pdfParams?.publishSlug ? { publishSlug: pdfParams.publishSlug } : {}),
-          }),
-        }
-      );
+      await exportElementsAsPdf(targets, `${baseFileName}.pdf`, 'landscape', { pixelRatio: 2.2 });
     } catch (err: any) {
-      setExportError(err?.message || 'تعذر تصدير ملف PDF الرسمي. يرجى المحاولة مجدداً.');
+      setExportError(err?.message || 'تعذر تصدير ملف PDF المصوّر. يرجى المحاولة مجدداً.');
     } finally {
-      setExporting(false);
+      setExportMode(null);
+    }
+  };
+
+  const handleDownloadWord = async () => {
+    const targets = getTargetSheet();
+    if (targets.length === 0) return;
+    setExportMode('word');
+    setExportError(null);
+    try {
+      await exportElementsAsDocx(targets, `${baseFileName}.docx`, 'landscape', { pixelRatio: 2.2 });
+    } catch (err: any) {
+      setExportError(err?.message || 'تعذر تصدير ملف Word المصوّر. يرجى المحاولة مجدداً.');
+    } finally {
+      setExportMode(null);
     }
   };
 
   const handleDownloadImage = async () => {
-    if (!sheetRef.current) return;
-    setExportingImage(true);
+    const targets = getTargetSheet();
+    if (targets.length === 0) return;
+    setExportMode('png');
     setExportError(null);
     try {
-      const dataUrl = await captureSheetToPng(sheetRef.current, { pixelRatio: 2.2 });
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `بطاقة-الدرجات-${allReport.student.fullName}.png`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      await exportElementsAsPngFiles(targets, baseFileName, { pixelRatio: 2.2 });
     } catch (err: any) {
       setExportError(err?.message || 'تعذر حفظ البطاقة كصورة PNG. يرجى المحاولة مجدداً.');
     } finally {
-      setExportingImage(false);
+      setExportMode(null);
     }
   };
+
+  const menuLabel =
+    exportMode === 'print'
+      ? 'جاري تجهيز الطباعة...'
+      : exportMode === 'pdf'
+        ? 'جاري إنشاء PDF...'
+        : exportMode === 'word'
+          ? 'جاري إنشاء Word...'
+          : exportMode === 'png'
+            ? 'جاري حفظ الصورة...'
+            : 'أوامر الطباعة والحفظ';
 
   return (
     <section aria-label="بطاقة الدرجات المدرسية الرسمية" className="space-y-4">
@@ -811,31 +890,41 @@ export function AllResultsReportCard({ allReport, pdfParams, onReset }: AllResul
         </div>
 
         <ActionMenu
-          label={exporting ? 'جاري تصدير PDF...' : exportingImage ? 'جاري حفظ الصورة...' : 'أوامر الطباعة والحفظ'}
+          label={menuLabel}
           icon={Printer}
           variant="navy"
+          disabled={isBusy}
           items={[
             {
               id: 'print',
-              label: 'طباعة البطاقة (A4 أفقي)',
-              description: 'تنسيق كامل الصفحة في ورقة واحدة',
+              label: 'طباعة البطاقة كصورة (A4 أفقي)',
+              description: 'طباعة مطابقة تماماً للشكل المعروض في ورقة واحدة',
               icon: Printer,
-              onClick: handlePrint,
+              disabled: isBusy,
+              onClick: () => void handlePrintAsImage(),
             },
             {
               id: 'pdf',
-              label: exporting ? 'جاري تصدير PDF...' : 'تنزيل ملف PDF رسمي',
-              description: 'بطاقة الدرجات الرسمية بصيغة PDF',
+              label: 'تنزيل PDF (نسخة مصوّرة)',
+              description: 'بطاقة الدرجات كصورة عالية الدقة بصيغة PDF',
               icon: FileText,
-              disabled: exporting || exportingImage,
+              disabled: isBusy,
               onClick: () => void handleDownloadPdf(),
             },
             {
+              id: 'word',
+              label: 'تنزيل Word (.docx) مصوّر',
+              description: 'ملف وورد أفقي يحتوي على صورة البطاقة',
+              icon: FileText,
+              disabled: isBusy,
+              onClick: () => void handleDownloadWord(),
+            },
+            {
               id: 'png',
-              label: exportingImage ? 'جاري الحفظ...' : 'حفظ كصورة (PNG)',
+              label: 'حفظ كصورة عادية (PNG)',
               description: 'حفظ البطاقة كصورة جاهزة للمشاركة',
               icon: ImageDown,
-              disabled: exportingImage || exporting,
+              disabled: isBusy,
               onClick: () => void handleDownloadImage(),
             },
             ...(onReset

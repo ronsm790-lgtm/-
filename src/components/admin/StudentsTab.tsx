@@ -6,12 +6,16 @@ import {
   EyeOff,
   FileSpreadsheet,
   FileText,
+  GraduationCap,
   Pencil,
   Plus,
   Search,
   Trash2,
   Upload,
   UserCheck,
+  UserCog,
+  UserPlus,
+  UsersRound,
   UserX,
   X,
 } from 'lucide-react';
@@ -33,6 +37,7 @@ import {
 } from '../../types/school.ts';
 import { AllResultsReportCard, ReportCard } from '../ReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
+import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface StudentsTabProps {
   students: Student[];
@@ -274,7 +279,7 @@ export function StudentsTab({
         ...(filterClassId ? { classId: filterClassId } : {}),
         ...(filterSectionId ? { sectionId: filterSectionId } : {}),
       }).toString();
-      await apiDownload(`/api/admin/export/students.xlsx?${qs}`, 'students_export.xlsx');
+      await apiDownload(`/api/admin/export/students.xlsx?${qs}`, 'سجل-الطلبة.xlsx');
     } catch (err: any) {
       setError(err?.message || 'تعذر تصدير قائمة الطلاب.');
     } finally {
@@ -418,9 +423,26 @@ export function StudentsTab({
   return (
     <div className="space-y-4 print:space-y-0">
       {/* Toolbar */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
-          <div className="relative flex-1 min-w-[200px] max-w-xs">
+      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <SectionIconBadge icon={UsersRound} tone="indigo" size="sm" />
+            <div>
+              <h3 className="font-display text-sm sm:text-base font-bold text-[#0B1F3A]">
+                دليل وسجلات الطلبة
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                بحث فوري، تصفية حسب الصف والشعبة، واستيراد وتصدير قوائم الطلبة.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-bold bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg tabular-nums">
+            المطابقون: {filtered.length}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+            <div className="relative flex-1 min-w-[200px] max-w-xs">
             <Search className="w-4 h-4 text-slate-400 absolute right-3 top-3.5" />
             <input
               type="text"
@@ -527,6 +549,7 @@ export function StudentsTab({
             ]}
           />
         </div>
+        </div>
       </div>
 
       {/* Color legend for quick visual differentiation of classes */}
@@ -573,13 +596,16 @@ export function StudentsTab({
       {canManage && showImportPanel && (
         <section className="no-print bg-white border border-[#1E4E8C]/30 rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-            <div>
-              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                استيراد وتصدير قوائم الطلبة (Excel / CSV)
-              </h3>
-              <p className="text-xs text-slate-600 mt-0.5">
-                نزّل قالب الطلبة الرسمي ثم ارفع ملف Excel ليتم فحصه قبل الاعتماد (مخصص لبيانات الطلبة فقط).
-              </p>
+            <div className="flex items-center gap-3">
+              <SectionIconBadge icon={FileSpreadsheet} tone="emerald" />
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                  استيراد وتصدير قوائم الطلبة (Excel / CSV)
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  نزّل قالب الطلبة الرسمي ثم ارفع ملف Excel ليتم فحصه قبل الاعتماد (مخصص لبيانات الطلبة فقط).
+                </p>
+              </div>
             </div>
             <button
               type="button"
@@ -723,9 +749,12 @@ export function StudentsTab({
           className="no-print bg-white border border-[#1E4E8C]/40 rounded-xl p-5 space-y-4 shadow-xs"
         >
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-              {editing ? `تعديل بيانات: ${editing.fullName}` : 'تسجيل طالب جديد'}
-            </h3>
+            <div className="flex items-center gap-2.5">
+              <SectionIconBadge icon={editing ? UserCog : UserPlus} tone="blue" size="sm" />
+              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                {editing ? `تعديل بيانات: ${editing.fullName}` : 'تسجيل طالب جديد'}
+              </h3>
+            </div>
             <button
               type="button"
               aria-label="إغلاق النموذج"
@@ -754,10 +783,12 @@ export function StudentsTab({
               <label className="block text-xs font-bold text-slate-700 mb-1">رقم الهوية الوطنية</label>
               <input
                 type="text"
+                inputMode="numeric"
                 value={inquiryCode}
                 onChange={(e) => setInquiryCode(e.target.value)}
+                placeholder="رقم الهوية"
                 required
-                className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 font-mono tabular-nums"
+                className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 font-mono tracking-wider tabular-nums"
               />
             </div>
             <div>
@@ -852,8 +883,53 @@ export function StudentsTab({
               لا يوجد طلاب مطابقون لمعايير البحث الحالية.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs border-collapse">
+            <>
+              {/* Compact Mobile Student List */}
+              <div className="sm:hidden divide-y divide-slate-200/70">
+                {filtered.map((st, idx) => {
+                  const theme = getClassColorTheme(st.className || '');
+                  return (
+                    <div key={st.id} className={`px-2.5 py-1.5 flex items-center justify-between gap-2 ${theme.rowBg}`}>
+                      <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                        <span className="text-[10px] tabular-nums text-slate-400 w-4 shrink-0 text-center">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[11.5px] font-bold text-[#0B1F3A] truncate leading-tight">
+                            {st.fullName}
+                          </p>
+                          <p className="text-[9.5px] text-slate-600 truncate tabular-nums">
+                            {st.className} · شعبة {st.sectionName} · {st.inquiryCode}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void openAcademic(st)}
+                          title="معاينة الدرجات"
+                          className="p-1.5 rounded bg-white border border-slate-200 text-[#1E4E8C] cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
+                        {canManage && (
+                          <button
+                            type="button"
+                            onClick={() => openEdit(st)}
+                            title="تعديل"
+                            className="p-1.5 rounded bg-white border border-slate-200 text-[#0B1F3A] cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="hidden sm:block overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600">
                     <th className="px-2.5 py-2 text-center w-10">ت</th>
@@ -944,6 +1020,7 @@ export function StudentsTab({
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
       )}
@@ -952,14 +1029,17 @@ export function StudentsTab({
       {academicStudent && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 print:border-none print:rounded-none print:p-0 print:space-y-0">
           <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-            <div>
-              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                السجل الأكاديمي: {academicStudent.fullName}
-              </h3>
-              <p className="text-xs text-slate-500">
-                {academicStudent.className} · شعبة {academicStudent.sectionName} · رقم الهوية الوطنية{' '}
-                <span className="font-mono">{academicStudent.inquiryCode}</span>
-              </p>
+            <div className="flex items-center gap-3">
+              <SectionIconBadge icon={GraduationCap} tone="gold" />
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                  السجل الأكاديمي: {academicStudent.fullName}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {academicStudent.className} · شعبة {academicStudent.sectionName} · رقم الهوية الوطنية{' '}
+                  <span className="font-mono">{academicStudent.inquiryCode}</span>
+                </p>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <ActionMenu

@@ -3,15 +3,25 @@ import {
   ChevronDown,
   FileSpreadsheet,
   FileText,
+  IdCard,
   ImageDown,
   Layers,
   Printer,
   RefreshCw,
+  TableProperties,
   Users,
 } from 'lucide-react';
+import { SectionIconBadge } from './SectionIconBadge.tsx';
 import { apiDownload, apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
-import { captureSheetToPng } from '../../lib/exportImage.ts';
+import {
+  captureSheetToPng,
+  downloadDataUrlAsPng,
+  exportElementsAsDocx,
+  exportElementsAsPdf,
+  exportElementsAsPngFiles,
+  printElementsAsImages,
+} from '../../lib/exportImage.ts';
 import { isSubjectExcludedForClass } from '../../lib/gradeRules.ts';
 import type {
   AllPublishedReportCard,
@@ -52,7 +62,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
 
   const [roster, setRoster] = useState<GroupExamRoster | null>(null);
   const [loading, setLoading] = useState(false);
-  const [downloading, setDownloading] = useState<'word' | 'pdf' | 'xlsx' | 'png' | null>(null);
+  const [downloading, setDownloading] = useState<'word' | 'pdf' | 'xlsx' | 'png' | 'print' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -67,8 +77,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
   const [indSingleCards, setIndSingleCards] = useState<PublicReportCard[]>([]);
   const [indLoading, setIndLoading] = useState(false);
   const [indError, setIndError] = useState<string | null>(null);
-  const [indExportingPdf, setIndExportingPdf] = useState(false);
-  const [indExportingPng, setIndExportingPng] = useState(false);
+  const [indExportMode, setIndExportMode] = useState<'print' | 'pdf' | 'word' | 'png' | null>(null);
 
   const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
 
@@ -226,17 +235,25 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
     }
   }, [tabMode, indExamId, indClassId, indSectionId, indOnlyPublished, selectedYearId]);
 
+  const getRosterPageElements = (): HTMLElement[] =>
+    rosterPages
+      .map((_, idx) => pageRefs.current[idx])
+      .filter((el): el is HTMLDivElement => Boolean(el));
+
   const handleDownloadWord = async () => {
-    if (!roster) return;
+    const targets = getRosterPageElements();
+    if (!roster || targets.length === 0) return;
     setDownloading('word');
     setError(null);
     try {
-      await apiDownload(
-        `/api/admin/group-results/word?${queryString}`,
-        `قائمة-نتائج-${roster.examName}-${roster.className}.docx`
+      await exportElementsAsDocx(
+        targets,
+        `قائمة-نتائج-${roster.examName}-${roster.className}-${roster.sectionLabel}.docx`,
+        'portrait',
+        { pixelRatio: 2.2, marginMm: 3 }
       );
     } catch (err: any) {
-      setError(err?.message || 'تعذر تصدير ملف Word.');
+      setError(err?.message || 'تعذر تصدير ملف Word المصوّر.');
     } finally {
       setDownloading(null);
     }
@@ -259,17 +276,20 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
   };
 
   const handleDownloadPdf = async () => {
-    if (!roster) return;
+    const targets = getRosterPageElements();
+    if (!roster || targets.length === 0) return;
     setDownloading('pdf');
     setError(null);
     try {
-      await apiDownload(
-        `/api/admin/group-results/pdf?${queryString}`,
-        `قائمة-نتائج-${roster.examName}-${roster.className}-${roster.sectionLabel}.pdf`
+      await exportElementsAsPdf(
+        targets,
+        `قائمة-نتائج-${roster.examName}-${roster.className}-${roster.sectionLabel}.pdf`,
+        'portrait',
+        { pixelRatio: 2.2, marginMm: 3 }
       );
     } catch (err: any) {
       setError(
-        err?.message || 'تعذر إنشاء ملف PDF الجماعي. يمكنك استخدام التصدير بصيغة Word أو الطباعة.'
+        err?.message || 'تعذر إنشاء ملف PDF المصوّر. يرجى المحاولة مجدداً.'
       );
     } finally {
       setDownloading(null);
@@ -277,22 +297,16 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
   };
 
   const handleDownloadRosterPng = async () => {
-    if (!roster || rosterPages.length === 0) return;
+    const targets = getRosterPageElements();
+    if (!roster || targets.length === 0) return;
     setDownloading('png');
     setError(null);
     try {
-      for (let idx = 0; idx < rosterPages.length; idx++) {
-        const el = pageRefs.current[idx];
-        if (!el) continue;
-        const dataUrl = await captureSheetToPng(el, { pixelRatio: 2.2 });
-        const link = document.createElement('a');
-        link.href = dataUrl;
-        const suffix = rosterPages.length > 1 ? `-صفحة-${idx + 1}` : '';
-        link.download = `قائمة-نتائج-${roster.examName}-${roster.className}-${roster.sectionLabel}${suffix}.png`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      }
+      await exportElementsAsPngFiles(
+        targets,
+        `قائمة-نتائج-${roster.examName}-${roster.className}-${roster.sectionLabel}`,
+        { pixelRatio: 2.2 }
+      );
     } catch (err: any) {
       setError(err?.message || 'تعذر تصدير القائمة كصورة PNG.');
     } finally {
@@ -300,89 +314,141 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
     }
   };
 
+  const handlePrintRosterAsImages = async () => {
+    const targets = getRosterPageElements();
+    if (!roster || targets.length === 0) return;
+    setDownloading('print');
+    setError(null);
+    try {
+      await printElementsAsImages(targets, 'portrait', { pixelRatio: 2.2 });
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تجهيز القائمة للطباعة كصورة.');
+    } finally {
+      setDownloading(null);
+    }
+  };
+
   const activeIndividualCount =
     indCardsMode === 'all' ? indAllCards.length : indSingleCards.length;
+  const indOrientation = indCardsMode === 'all' ? 'landscape' : 'portrait';
 
-  const handleDownloadIndividualCardsPdf = async () => {
-    if (activeIndividualCount === 0 || !indClassId) return;
-    setIndExportingPdf(true);
+  const getIndividualCardElements = (): HTMLElement[] =>
+    Array.from({ length: activeIndividualCount }, (_, idx) => {
+      const el = cardRefs.current[idx];
+      if (!el) return null;
+      return (el.querySelector('.print-sheet') as HTMLElement | null) || el;
+    }).filter((el): el is HTMLElement => Boolean(el));
+
+  const getIndividualBaseFilename = () => {
+    const clsName = classes.find((c) => String(c.id) === indClassId)?.name || 'الصف';
+    return `بطاقات-الطلبة-${clsName}`;
+  };
+
+  const handlePrintIndividualCardsAsImages = async () => {
+    const targets = getIndividualCardElements();
+    if (targets.length === 0) return;
+    setIndExportMode('print');
     setIndError(null);
     try {
-      const qs = new URLSearchParams({
-        examId: indExamId || 'all',
-        classId: indClassId,
-        sectionId: indSectionId || 'all',
-        onlyPublished: indOnlyPublished ? 'true' : 'false',
-        ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
-      }).toString();
-      const clsName = classes.find((c) => String(c.id) === indClassId)?.name || 'الصف';
-      await apiDownload(
-        `/api/admin/group-individual-cards/pdf?${qs}`,
-        `بطاقات-الطلبة-${clsName}.pdf`
+      await printElementsAsImages(targets, indOrientation, { pixelRatio: 2.1 });
+    } catch (err: any) {
+      setIndError(err?.message || 'تعذر تجهيز البطاقات للطباعة كصور.');
+    } finally {
+      setIndExportMode(null);
+    }
+  };
+
+  const handleDownloadIndividualCardsPdf = async () => {
+    const targets = getIndividualCardElements();
+    if (targets.length === 0) return;
+    setIndExportMode('pdf');
+    setIndError(null);
+    try {
+      await exportElementsAsPdf(
+        targets,
+        `${getIndividualBaseFilename()}.pdf`,
+        indOrientation,
+        { pixelRatio: 2.1 }
       );
     } catch (err: any) {
       setIndError(
-        err?.message || 'تعذر إنشاء ملف PDF المجمع للبطاقات. يمكنك استخدام زر الطباعة المباشرة (A4).'
+        err?.message || 'تعذر إنشاء ملف PDF المصوّر للبطاقات. يرجى المحاولة مجدداً.'
       );
     } finally {
-      setIndExportingPdf(false);
+      setIndExportMode(null);
+    }
+  };
+
+  const handleDownloadIndividualCardsWord = async () => {
+    const targets = getIndividualCardElements();
+    if (targets.length === 0) return;
+    setIndExportMode('word');
+    setIndError(null);
+    try {
+      await exportElementsAsDocx(
+        targets,
+        `${getIndividualBaseFilename()}.docx`,
+        indOrientation,
+        { pixelRatio: 2.1 }
+      );
+    } catch (err: any) {
+      setIndError(
+        err?.message || 'تعذر إنشاء ملف Word المصوّر للبطاقات. يرجى المحاولة مجدداً.'
+      );
+    } finally {
+      setIndExportMode(null);
     }
   };
 
   const handleDownloadSingleCardPng = async (index: number, studentName: string) => {
     const el = cardRefs.current[index];
     if (!el) return;
-    setIndExportingPng(true);
+    setIndExportMode('png');
     setIndError(null);
     try {
       const targetSheet = (el.querySelector('.print-sheet') as HTMLElement) || el;
       const dataUrl = await captureSheetToPng(targetSheet, { pixelRatio: 2.2 });
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `بطاقة-${studentName}.png`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      const clsName = classes.find((c) => String(c.id) === indClassId)?.name || '';
+      const fileLabel = clsName ? `بطاقة-${studentName}-${clsName}.png` : `بطاقة-${studentName}.png`;
+      downloadDataUrlAsPng(dataUrl, fileLabel);
     } catch (err: any) {
       setIndError(err?.message || 'تعذر حفظ بطاقة الطالب كصورة PNG.');
     } finally {
-      setIndExportingPng(false);
+      setIndExportMode(null);
     }
   };
 
   const handleDownloadAllCardsPng = async () => {
-    if (activeIndividualCount === 0) return;
-    setIndExportingPng(true);
+    const targets = getIndividualCardElements();
+    if (targets.length === 0) return;
+    setIndExportMode('png');
     setIndError(null);
     try {
       const names =
         indCardsMode === 'all'
           ? indAllCards.map((c) => c.student.fullName)
           : indSingleCards.map((c) => c.student.fullName);
-      for (let i = 0; i < names.length; i++) {
-        const el = cardRefs.current[i];
-        if (!el) continue;
-        const targetSheet = (el.querySelector('.print-sheet') as HTMLElement) || el;
-        const dataUrl = await captureSheetToPng(targetSheet, { pixelRatio: 2.1 });
-        const link = document.createElement('a');
-        link.href = dataUrl;
-        link.download = `بطاقة-${names[i]}.png`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        await new Promise((r) => setTimeout(r, 120));
+      const clsName = classes.find((c) => String(c.id) === indClassId)?.name || '';
+      for (let i = 0; i < targets.length; i++) {
+        const dataUrl = await captureSheetToPng(targets[i], { pixelRatio: 2.1 });
+        const studentLabel = names[i] || `طالب-${i + 1}`;
+        downloadDataUrlAsPng(
+          dataUrl,
+          clsName ? `بطاقة-${studentLabel}-${clsName}.png` : `بطاقة-${studentLabel}.png`
+        );
+        await new Promise((r) => setTimeout(r, 140));
       }
     } catch (err: any) {
       setIndError(err?.message || 'تعذر حفظ البطاقات كصور PNG.');
     } finally {
-      setIndExportingPng(false);
+      setIndExportMode(null);
     }
   };
 
   const printPageCss =
-    tabMode === 'individual' && indExamId !== 'all'
-      ? '@page { size: A4 portrait; margin: 7mm; }'
-      : '@page { size: A4 landscape; margin: 4mm; }';
+    tabMode === 'individual' && indExamId === 'all'
+      ? '@page { size: A4 landscape; margin: 2.5mm; }'
+      : '@page { size: A4 portrait; margin: 4mm; }';
 
   return (
     <div className="space-y-5">
@@ -430,13 +496,16 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
         <>
           <div className="no-print bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                  إنشاء وتصدير قوائم النتائج الجماعية (خاص بالإدارة)
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  كشف رسمي مرتب للشعبة المختارة يحمل حتى 50 طالباً في الورقة الواحدة مع إمكانية اختيار مادة محددة أو كل المواد.
-                </p>
+              <div className="flex items-center gap-3">
+                <SectionIconBadge icon={TableProperties} tone="blue" />
+                <div>
+                  <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                    إنشاء وتصدير قوائم النتائج الجماعية (خاص بالإدارة)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    كشف رسمي مرتب للشعبة المختارة يحمل حتى 50 طالباً في الورقة الواحدة مع إمكانية اختيار مادة محددة أو كل المواد.
+                  </p>
+                </div>
               </div>
               <span
                 className={`px-2.5 py-1 rounded border text-xs font-bold ${(() => {
@@ -561,7 +630,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                 {roster ? (
                   <>
                     الطلبة المسجلون: <strong className="text-[#0B1F3A]">{roster.rows.length}</strong> · السعة الجاهزة:{' '}
-                    <strong className="text-[#0B1F3A]">{rosterPages.length * ROSTER_PAGE_SIZE}</strong> خانة (50 صف/صفحة A4 أفقي) · المواد:{' '}
+                    <strong className="text-[#0B1F3A]">{rosterPages.length * ROSTER_PAGE_SIZE}</strong> خانة (50 صف/صفحة A4 عمودي) · المواد:{' '}
                     <strong className="text-[#0B1F3A]">{roster.subjects.length}</strong>
                   </>
                 ) : (
@@ -579,8 +648,10 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                           ? 'جاري إنشاء PDF...'
                           : downloading === 'xlsx'
                             ? 'جاري تصدير Excel...'
-                            : 'جاري حفظ PNG...'
-                      : 'تصدير القائمة (PDF / Word / Excel)'
+                            : downloading === 'print'
+                              ? 'جاري تجهيز الطباعة...'
+                              : 'جاري حفظ PNG...'
+                      : 'تصدير القائمة (PDF / Word / Excel / صورة)'
                   }
                   icon={FileSpreadsheet}
                   variant="blue"
@@ -589,30 +660,30 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                     {
                       id: 'roster-xlsx',
                       label: 'تصدير Excel (.xlsx)',
-                      description: 'جدول منسق RTL مع عرض الأعمدة التلقائي',
+                      description: 'جدول بيانات منسق RTL قابل للمعالجة',
                       icon: FileSpreadsheet,
                       tone: 'emerald',
                       onClick: () => void handleDownloadXlsx(),
                     },
                     {
                       id: 'roster-pdf',
-                      label: 'تصدير PDF أفقي (A4)',
-                      description: 'نسخة رسمية جاهزة للطباعة أو الأرشفة',
+                      label: 'تصدير PDF مصوّر (A4 عمودي)',
+                      description: 'صور مطابقة تماماً للقائمة بصيغة PDF عمودية',
                       icon: FileText,
                       tone: 'primary',
                       onClick: () => void handleDownloadPdf(),
                     },
                     {
                       id: 'roster-word',
-                      label: 'تصدير Word (.docx)',
-                      description: 'ملف قابل للتحرير والتعديل على Microsoft Word',
+                      label: 'تصدير Word (.docx) مصوّر',
+                      description: 'صور القائمة مضمّنة داخل صفحات وورد A4 عمودي',
                       icon: FileText,
                       onClick: () => void handleDownloadWord(),
                     },
                     {
                       id: 'roster-png',
-                      label: 'حفظ القائمة كصورة (PNG)',
-                      description: 'للمشاركة السريعة بدقة عالية',
+                      label: 'حفظ القائمة كصورة عادية (PNG)',
+                      description: 'ملف صورة عالي الدقة لكل صفحة',
                       icon: ImageDown,
                       dividerBefore: true,
                       onClick: () => void handleDownloadRosterPng(),
@@ -621,18 +692,19 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                 />
 
                 <ActionMenu
-                  label="أوامر الطباعة والبطاقات"
+                  label={downloading === 'print' ? 'جاري تجهيز الطباعة...' : 'أوامر الطباعة والبطاقات'}
                   icon={Printer}
                   variant="navy"
+                  disabled={downloading !== null}
                   items={[
                     {
                       id: 'roster-print',
-                      label: 'طباعة القائمة الحالية (A4 أفقي)',
-                      description: 'طباعة 50 طالباً في الورقة الواحدة مباشرة',
+                      label: 'طباعة القائمة كصورة (A4 عمودي)',
+                      description: 'طباعة 50 طالباً في الورقة العمودية كما يظهر على الشاشة',
                       icon: Printer,
                       disabled: !roster,
                       tone: 'primary',
-                      onClick: () => window.print(),
+                      onClick: () => void handlePrintRosterAsImages(),
                     },
                     {
                       id: 'roster-bulk-cards',
@@ -671,149 +743,167 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
             </div>
           ) : (
             <div className="print-sheet-wrapper overflow-x-auto pb-2 space-y-6 print:space-y-0">
-              {rosterPages.map((pageRows, pageIdx) => (
-                <div
-                  key={pageIdx}
-                  ref={(el) => {
-                    pageRefs.current[pageIdx] = el;
-                  }}
-                  dir="rtl"
-                  className={`group-print-sheet a4-landscape-sheet mx-auto border-2 border-black bg-white text-black p-2 print:p-[1.5mm] space-y-1 print:space-y-0.5 shadow-md ${
-                    pageIdx < rosterPages.length - 1 ? 'print-page-break print:break-after-page' : ''
-                  }`}
-                >
-                  <OfficialSheetHeader
-                    density="roster"
-                    republicHeader={roster.republicHeader}
-                    ministryHeader={roster.ministryHeader}
-                    directorate={roster.directorate}
-                    schoolName={roster.schoolName}
-                    emblemUrl={roster.emblemUrl}
-                    metaItems={[
-                      <span key="year" className="font-semibold text-black">
-                        العام الدراسي:{' '}
-                        <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
-                          {roster.academicYear}
-                        </span>
-                      </span>,
-                      <span key="exam" className="font-semibold text-black">
-                        الامتحان: <span className="font-bold">{roster.examName}</span>
-                      </span>,
-                      <span key="cls" className="font-semibold text-black">
-                        الصف:{' '}
-                        <span className="font-bold">
-                          {roster.className} ({roster.sectionLabel})
-                        </span>
-                      </span>,
-                      <span key="sub" className="font-semibold text-black">
-                        المادة: <span className="font-bold">{roster.subjectLabel}</span>
-                      </span>,
-                    ]}
-                  />
+              {rosterPages.map((pageRows, pageIdx) => {
+                const nameColClass =
+                  roster.subjects.length >= 9
+                    ? 'w-[126px]'
+                    : roster.subjects.length >= 5
+                      ? 'w-[160px]'
+                      : 'w-[225px]';
+                return (
+                  <div
+                    key={pageIdx}
+                    ref={(el) => {
+                      pageRefs.current[pageIdx] = el;
+                    }}
+                    dir="rtl"
+                    className={`group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-2.5 py-2.5 print:px-[2.5mm] print:py-[2mm] flex flex-col justify-between shadow-md ${
+                      pageIdx < rosterPages.length - 1 ? 'print-page-break print:break-after-page' : ''
+                    }`}
+                  >
+                    <div className="w-full space-y-1 print:space-y-0.5">
+                      <OfficialSheetHeader
+                        density="roster"
+                        republicHeader={roster.republicHeader}
+                        ministryHeader={roster.ministryHeader}
+                        directorate={roster.directorate}
+                        schoolName={roster.schoolName}
+                        emblemUrl={roster.emblemUrl}
+                        metaItems={[
+                          <span key="year" className="font-semibold text-black">
+                            العام الدراسي:{' '}
+                            <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+                              {roster.academicYear}
+                            </span>
+                          </span>,
+                          <span key="exam" className="font-semibold text-black">
+                            الامتحان: <span className="font-bold">{roster.examName}</span>
+                          </span>,
+                          <span key="cls" className="font-semibold text-black">
+                            الصف:{' '}
+                            <span className="font-bold">
+                              {roster.className} ({roster.sectionLabel})
+                            </span>
+                          </span>,
+                          <span key="sub" className="font-semibold text-black">
+                            المادة: <span className="font-bold">{roster.subjectLabel}</span>
+                          </span>,
+                        ]}
+                      />
 
-                  <div className="text-center py-0.5 bg-[#F3F4F6] border border-black">
-                    <h2 className="font-display text-[11px] print:text-[10px] font-extrabold text-black text-center m-0 leading-snug">
-                      قائمة نتائج الطلبة الجماعية — {roster.examName} — {roster.className} (
-                      {roster.sectionLabel}) — {roster.subjectLabel}
-                      {rosterPages.length > 1
-                        ? ` (صفحة ${pageIdx + 1} من ${rosterPages.length})`
-                        : ''}
-                    </h2>
-                  </div>
+                      <div className="text-center py-0.5 bg-[#F3F4F6] border border-black">
+                        <h2 className="font-display text-[11px] print:text-[10px] font-extrabold text-black text-center m-0 leading-snug">
+                          قائمة نتائج الطلبة الجماعية — {roster.examName} — {roster.className} (
+                          {roster.sectionLabel}) — {roster.subjectLabel}
+                          {rosterPages.length > 1
+                            ? ` (صفحة ${pageIdx + 1} من ${rosterPages.length})`
+                            : ''}
+                        </h2>
+                      </div>
 
-                  <table className="w-full table-fixed border-collapse text-center text-[8px] print:text-[7.2px] leading-[1.2] print:leading-[1.08]">
-                    <thead>
-                      <tr className="bg-[#E5E7EB] text-black">
-                        <th className="border border-black text-center font-bold w-[3.5%] px-0.5 py-0.5 print:py-0">
-                          ت
-                        </th>
-                        <th className="border border-black text-center font-bold w-[21%] px-1 py-0.5 print:py-0">
-                          اسم الطالب
-                        </th>
-                        <th className="border border-black text-center font-bold w-[10.5%] px-0.5 py-0.5 print:py-0">
-                          رقم الهوية الوطنية
-                        </th>
-                        {roster.subjects.map((sub) => (
-                          <th
-                            key={sub.id}
-                            className="border border-black text-center font-bold px-0.5 py-0.5 print:py-0 print:px-[1px] break-words"
-                          >
-                            {sub.name}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {pageRows.map((row, idx) => {
-                        const slotNumber = pageIdx * ROSTER_PAGE_SIZE + idx + 1;
-                        const rowBg = idx % 2 === 0 ? 'bg-white' : 'bg-[#F9FAFB]';
-
-                        if (!row) {
-                          return (
-                            <tr key={`empty-${slotNumber}`} className={`${rowBg} h-[11.5px] print:h-[10.2px]`}>
-                              <td className="border border-black text-center tabular-nums font-semibold px-0.5 py-0">
-                                {slotNumber}
-                              </td>
-                              <td className="border border-black text-center px-1 py-0">&nbsp;</td>
-                              <td className="border border-black text-center px-0.5 py-0">&nbsp;</td>
+                      <div className="w-full">
+                        <table
+                          className={`w-full table-fixed border-collapse text-center leading-[1.15] print:leading-[1.08] ${
+                            roster.subjects.length >= 8
+                              ? 'text-[7.5px] print:text-[7px]'
+                              : 'text-[8.5px] print:text-[8px]'
+                          }`}
+                        >
+                          <thead>
+                            <tr className="bg-[#E5E7EB] text-black">
+                              <th className="border border-black text-center align-middle font-bold w-[22px] px-0.5 py-0.5 print:py-0">
+                                ت
+                              </th>
+                              <th className={`border border-black text-center align-middle font-bold ${nameColClass} px-1 py-0.5 print:py-0`}>
+                                اسم الطالب
+                              </th>
+                              <th className="border border-black text-center align-middle font-bold w-[68px] px-0.5 py-0.5 print:py-0">
+                                رقم الهوية
+                              </th>
                               {roster.subjects.map((sub) => (
-                                <td
+                                <th
                                   key={sub.id}
-                                  className="border border-black text-center px-0.5 py-0"
+                                  className="border border-black text-center align-middle font-bold px-0.5 py-0.5 print:py-0 print:px-[1px] break-words"
                                 >
-                                  &nbsp;
-                                </td>
+                                  {sub.name}
+                                </th>
                               ))}
                             </tr>
-                          );
-                        }
+                          </thead>
+                          <tbody>
+                            {pageRows.map((row, idx) => {
+                              const slotNumber = pageIdx * ROSTER_PAGE_SIZE + idx + 1;
+                              const rowBg = idx % 2 === 0 ? 'bg-white' : 'bg-[#F9FAFB]';
 
-                        return (
-                          <tr key={row.studentId} className={`${rowBg} h-[11.5px] print:h-[10.2px]`}>
-                            <td className="border border-black text-center tabular-nums font-semibold px-0.5 py-0">
-                              {slotNumber}
-                            </td>
-                            <td className="border border-black text-center font-bold text-black px-1 py-0 truncate">
-                              {row.fullName}
-                            </td>
-                            <td className="border border-black text-center font-mono font-semibold tabular-nums px-0.5 py-0">
-                              {row.inquiryCode}
-                            </td>
-                            {roster.subjects.map((sub) => {
-                              const cell = row.scoresBySubject[sub.id];
-                              const score = cell?.score ?? null;
+                              if (!row) {
+                                return (
+                                  <tr key={`empty-${slotNumber}`} className={`${rowBg} h-[14.2px] print:h-[13.2px]`}>
+                                    <td className="border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
+                                      {slotNumber}
+                                    </td>
+                                    <td className="border border-black text-center align-middle px-1 py-0">&nbsp;</td>
+                                    <td className="border border-black text-center align-middle px-0.5 py-0">&nbsp;</td>
+                                    {roster.subjects.map((sub) => (
+                                      <td
+                                        key={sub.id}
+                                        className="border border-black text-center align-middle px-0.5 py-0"
+                                      >
+                                        &nbsp;
+                                      </td>
+                                    ))}
+                                  </tr>
+                                );
+                              }
+
                               return (
-                                <td
-                                  key={sub.id}
-                                  className="border border-black text-center tabular-nums px-0.5 py-0"
-                                >
-                                  {score === null ? (
-                                    <span className="text-neutral-400 font-normal">&nbsp;</span>
-                                  ) : (
-                                    <span
-                                      className={
-                                        score < 50
-                                          ? 'font-extrabold text-[#DC2626]'
-                                          : 'font-bold text-black'
-                                      }
-                                    >
-                                      {score}
-                                    </span>
-                                  )}
-                                </td>
+                                <tr key={row.studentId} className={`${rowBg} h-[14.2px] print:h-[13.2px]`}>
+                                  <td className="border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
+                                    {slotNumber}
+                                  </td>
+                                  <td className="border border-black text-center align-middle font-bold text-black px-1.5 py-0 truncate">
+                                    {row.fullName}
+                                  </td>
+                                  <td className="border border-black text-center align-middle font-mono font-semibold tabular-nums px-1 py-0">
+                                    {row.inquiryCode}
+                                  </td>
+                                  {roster.subjects.map((sub) => {
+                                    const cell = row.scoresBySubject[sub.id];
+                                    const score = cell?.score ?? null;
+                                    return (
+                                      <td
+                                        key={sub.id}
+                                        className="border border-black text-center align-middle tabular-nums px-0.5 py-0"
+                                      >
+                                        {score === null ? (
+                                          <span className="text-neutral-400 font-normal">&nbsp;</span>
+                                        ) : (
+                                          <span
+                                            className={
+                                              score < 50
+                                                ? 'font-extrabold text-[#DC2626]'
+                                                : 'font-bold text-black'
+                                            }
+                                          >
+                                            {score}
+                                          </span>
+                                        )}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
                               );
                             })}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                          </tbody>
+                        </table>
+                      </div>
 
-                  <footer className="pt-0.5 text-center">
-                    <PrincipalSignature density="roster" />
-                  </footer>
-                </div>
-              ))}
+                      <footer className="pt-0.5 text-center">
+                        <PrincipalSignature density="roster" />
+                      </footer>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </>
@@ -825,13 +915,16 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
       {tabMode === 'individual' && (
         <>
           <div className="no-print bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
-            <div className="border-b border-slate-100 pb-3">
-              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                طباعة وتصدير بطاقات الدرجات الفردية بشكل جماعي (صفحة لكل طالب)
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                يُنشئ لكل طالب ورقة A4 مستقلة تماماً كما تظهر له عند الاستعلام برقم هويته الوطنية، جاهزة للطباعة المباشرة أو التصدير كملف PDF مجمع.
-              </p>
+            <div className="border-b border-slate-100 pb-3 flex items-center gap-3">
+              <SectionIconBadge icon={IdCard} tone="gold" />
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                  طباعة وتصدير بطاقات الدرجات الفردية بشكل جماعي (صفحة لكل طالب)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  يُنشئ لكل طالب ورقة A4 مستقلة تماماً كما تظهر له عند الاستعلام برقم هويته الوطنية، جاهزة للطباعة المباشرة أو التصدير كملف PDF مجمع.
+                </p>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -931,36 +1024,48 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
               <div className="flex flex-wrap items-center gap-2">
                 <ActionMenu
                   label={
-                    indExportingPdf
-                      ? 'جاري تجميع PDF...'
-                      : indExportingPng
-                        ? 'جاري حفظ الصور...'
-                        : 'أوامر الطباعة والتصدير الجماعي'
+                    indExportMode === 'print'
+                      ? 'جاري تجهيز الطباعة...'
+                      : indExportMode === 'pdf'
+                        ? 'جاري تجميع PDF...'
+                        : indExportMode === 'word'
+                          ? 'جاري تجميع Word...'
+                          : indExportMode === 'png'
+                            ? 'جاري حفظ الصور...'
+                            : 'أوامر الطباعة والتصدير الجماعي'
                   }
                   icon={Printer}
                   variant="navy"
-                  disabled={indExportingPdf || indExportingPng}
+                  disabled={indExportMode !== null}
                   items={[
                     {
                       id: 'bulk-print',
-                      label: 'طباعة جميع البطاقات (صفحة لكل طالب A4)',
-                      description: 'طباعة متتابعة عبر الطابعة أو حفظ كـ PDF من المتصفح',
+                      label: 'طباعة جميع البطاقات كصور (A4)',
+                      description: 'طباعة صفحة مصوّرة مطابقة لكل طالب',
                       icon: Printer,
                       disabled: activeIndividualCount === 0,
                       tone: 'primary',
-                      onClick: () => window.print(),
+                      onClick: () => void handlePrintIndividualCardsAsImages(),
                     },
                     {
                       id: 'bulk-pdf',
-                      label: 'تصدير PDF مجمع لكل الطلبة',
-                      description: 'ملف PDF واحد مرتب صفحة لكل طالب',
+                      label: 'تصدير PDF مجمع (صور مطابقة)',
+                      description: 'ملف PDF واحد يحتوي على صور البطاقات',
                       icon: FileText,
                       disabled: activeIndividualCount === 0,
                       onClick: () => void handleDownloadIndividualCardsPdf(),
                     },
                     {
+                      id: 'bulk-word',
+                      label: 'تصدير Word (.docx) مجمع (صور)',
+                      description: 'ملف وورد يحتوي على كل بطاقة في صفحة A4 مستقلة',
+                      icon: FileText,
+                      disabled: activeIndividualCount === 0,
+                      onClick: () => void handleDownloadIndividualCardsWord(),
+                    },
+                    {
                       id: 'bulk-png',
-                      label: 'حفظ جميع البطاقات كصور (PNG)',
+                      label: 'حفظ جميع البطاقات كصور عادية (PNG)',
                       description: 'تنزيل كل بطاقة طالب بصورة مستقلة',
                       icon: ImageDown,
                       disabled: activeIndividualCount === 0,
@@ -1012,7 +1117,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                       <div className="no-print flex items-center justify-end">
                         <button
                           type="button"
-                          disabled={indExportingPng}
+                          disabled={indExportMode !== null}
                           onClick={() => void handleDownloadSingleCardPng(idx, card.student.fullName)}
                           className="inline-flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-slate-100 text-[#0B1F3A] border border-slate-300 rounded-md text-xs font-bold cursor-pointer disabled:opacity-50"
                         >
@@ -1038,7 +1143,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                       <div className="no-print flex items-center justify-end">
                         <button
                           type="button"
-                          disabled={indExportingPng}
+                          disabled={indExportMode !== null}
                           onClick={() => void handleDownloadSingleCardPng(idx, card.student.fullName)}
                           className="inline-flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-slate-100 text-[#0B1F3A] border border-slate-300 rounded-md text-xs font-bold cursor-pointer disabled:opacity-50"
                         >

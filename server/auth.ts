@@ -239,3 +239,40 @@ export function hasPermission(admin: AdminUser, perm: keyof AdminPermissions): b
   if (admin.role === 'owner') return true;
   return Boolean(admin.permissions?.[perm]);
 }
+
+export function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.ip || req.socket?.remoteAddress || 'local';
+}
+
+// General API rate limiter (protects against abuse while keeping normal school traffic smooth)
+export function createApiRateLimiter(maxRequests = 300, windowMs = 60_000) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.path.startsWith('/api/')) {
+      next();
+      return;
+    }
+    const key = getClientIp(req);
+    const now = Date.now();
+    const bucket = buckets.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    bucket.count += 1;
+    if (bucket.count > maxRequests) {
+      const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfter));
+      res.status(429).json({
+        error: `تم تجاوز الحد المسموح للطلبات. يرجى الانتظار ${retryAfter} ثانية.`,
+      });
+      return;
+    }
+    next();
+  };
+}

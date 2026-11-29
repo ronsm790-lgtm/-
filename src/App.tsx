@@ -5,8 +5,8 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Footer } from './components/Footer.tsx';
 import { Navbar } from './components/Navbar.tsx';
 import { PublicPortal } from './components/PublicPortal.tsx';
-import { apiFetch, setAdminSessionToken } from './lib/api.ts';
-import { testFirestoreConnection } from './lib/firebase.ts';
+import { apiFetch, setAdminSessionToken, setFirebaseIdToken } from './lib/api.ts';
+import { initFirebaseIdTokenSync, testFirestoreConnection } from './lib/firebase.ts';
 import type {
   AcademicYear,
   AdminUser,
@@ -28,6 +28,7 @@ const DEFAULT_SETTINGS: SchoolSettings = {
   ministrySealUrl: '/src/assets/images/ministry_seal_emblem_1795173275872.jpg',
   primaryColor: '#0B1F3A',
   accentColor: '#C59B27',
+  publicSyncMode: 'all_updates',
 };
 
 export default function App() {
@@ -64,7 +65,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    testFirestoreConnection();
+    void testFirestoreConnection();
+    const unsubToken = initFirebaseIdTokenSync();
 
     (async () => {
       await loadPublicBootstrap();
@@ -84,7 +86,29 @@ export default function App() {
         setBootLoading(false);
       }
     })();
+
+    return () => {
+      unsubToken();
+    };
   }, [loadPublicBootstrap]);
+
+  useEffect(() => {
+    if (!admin) return;
+    const refreshTimer = window.setInterval(async () => {
+      try {
+        const res = await apiFetch<{ admin: AdminUser; sessionToken?: string }>(
+          '/api/admin/refresh-session',
+          { method: 'POST' }
+        );
+        if (res.sessionToken) {
+          setAdminSessionToken(res.sessionToken);
+        }
+      } catch {
+        // handled by next authenticated API call if expired
+      }
+    }, 1000 * 60 * 30);
+    return () => window.clearInterval(refreshTimer);
+  }, [admin]);
 
   const handleSelectPublicYear = useCallback(
     async (yearId: number) => {
@@ -119,6 +143,7 @@ export default function App() {
       // ignore
     }
     setAdminSessionToken(null);
+    setFirebaseIdToken(null);
     setAdmin(null);
     setView('public');
     window.history.replaceState(null, '', '/');
@@ -168,6 +193,8 @@ export default function App() {
             selectedYearId={selectedYearId}
             onSelectYear={handleSelectPublicYear}
             announcements={announcements}
+            onRefreshBootstrap={() => loadPublicBootstrap(selectedYearId)}
+            onSettingsUpdated={setSettings}
             onGoLogin={() => handleNavigate(admin ? 'admin' : 'login')}
           />
         )}

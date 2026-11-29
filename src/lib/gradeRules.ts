@@ -105,8 +105,11 @@ export function validateScoreInput(
     return { valid: true, score: null };
   }
 
-  const str = String(rawValue).trim();
-  const parsed = Number(str);
+  // Normalize Arabic-Indic digits (٠-٩) and decimal separators (، or ,)
+  const normalizedStr = normalizeArabicIndicDigits(rawValue)
+    .replace(/[،,]/g, '.')
+    .trim();
+  const parsed = Number(normalizedStr);
 
   if (!Number.isFinite(parsed) || Number.isNaN(parsed)) {
     return { valid: false, score: null, error: 'يجب إدخال قيمة رقمية صحيحة للدرجة.' };

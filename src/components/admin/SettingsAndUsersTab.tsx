@@ -1,20 +1,37 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   CheckCircle2,
+  Crown,
   DatabaseBackup,
   Download,
-  KeyRound,
+  FolderUp,
+  HardDriveDownload,
+  LockKeyhole,
   RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
   Upload,
 } from 'lucide-react';
 import { apiDownload, apiFetch, setAdminSessionToken } from '../../lib/api.ts';
 import type { AdminUser, SchoolSettings } from '../../types/school.ts';
+import { SectionIconBadge } from './SectionIconBadge.tsx';
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
 
 interface SettingsAndUsersTabProps {
   currentAdmin: AdminUser;
   settings: SchoolSettings;
   onAdminUpdated?: (next: AdminUser) => void;
   onSettingsUpdated: (next: SchoolSettings) => void;
+  onFullDataRestored?: () => void;
 }
 
 export function SettingsAndUsersTab({
@@ -22,6 +39,7 @@ export function SettingsAndUsersTab({
   settings,
   onAdminUpdated,
   onSettingsUpdated,
+  onFullDataRestored,
 }: SettingsAndUsersTabProps) {
   const isOwner = currentAdmin.role === 'owner';
   const isTeacher = currentAdmin.role === 'teacher';
@@ -50,6 +68,19 @@ export function SettingsAndUsersTab({
   >([]);
   const [restoreConfirm, setRestoreConfirm] = useState<string | null>(null);
   const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
+
+  // Owner: Absolute complete data save & restore from uploaded file
+  const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingRestoreUpload, setPendingRestoreUpload] = useState<{
+    filename: string;
+    fileBase64: string;
+    passphrase: string;
+    format: 'encrypted' | 'sqlite';
+    recordCount: number;
+    counts: Record<string, number>;
+  } | null>(null);
+  const [inspectingRestoreFile, setInspectingRestoreFile] = useState(false);
+  const [restoringFromFile, setRestoringFromFile] = useState(false);
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -215,6 +246,19 @@ export function SettingsAndUsersTab({
     }
   };
 
+  const handleDownloadJsonBackup = async () => {
+    setError(null);
+    setDownloadingBackup('__json__');
+    try {
+      const dateStr = new Date().toISOString().slice(0, 10);
+      await apiDownload('/api/admin/export/school-json', `نسخة-احتياطية-إعدادية-المنتظر-${dateStr}.json`);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تنزيل النسخة الاحتياطية الفورية بصيغة JSON.');
+    } finally {
+      setDownloadingBackup(null);
+    }
+  };
+
   const handleRestoreBackup = async (filename: string) => {
     setMessage(null);
     setError(null);
@@ -225,8 +269,96 @@ export function SettingsAndUsersTab({
       });
       setRestoreConfirm(null);
       setMessage(`تمت استعادة قاعدة البيانات من النسخة (${filename}) بنجاح.`);
+      onFullDataRestored?.();
     } catch (err: any) {
       setError(err?.message || 'تعذر استعادة النسخة الاحتياطية.');
+    }
+  };
+
+  const handleSaveAllDataComplete = async () => {
+    setMessage(null);
+    setError(null);
+    setDownloadingBackup('__complete__');
+    try {
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const targetName = `نسخة-شاملة-كافة-بيانات-المنتظر-${dateStr}.db`;
+      await apiDownload('/api/admin/backups/export-complete', targetName);
+      setMessage(`تم حفظ جميع بيانات المدرسة بالكامل في الملف (${targetName}).`);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حفظ جميع بيانات المدرسة في ملف شامل.');
+    } finally {
+      setDownloadingBackup(null);
+    }
+  };
+
+  const handleSelectRestoreFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMessage(null);
+    setError(null);
+    setInspectingRestoreFile(true);
+    setPendingRestoreUpload(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const fileBase64 = arrayBufferToBase64(buffer);
+      const info = await apiFetch<{
+        format: 'encrypted' | 'sqlite';
+        filename: string;
+        valid: boolean;
+        recordCount: number;
+        counts: Record<string, number>;
+      }>('/api/admin/backups/import-inspect', {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          fileBase64,
+        }),
+      });
+      setPendingRestoreUpload({
+        filename: file.name,
+        fileBase64,
+        passphrase: '',
+        format: info.format,
+        recordCount: info.recordCount,
+        counts: info.counts || {},
+      });
+    } catch (err: any) {
+      setError(err?.message || 'تعذر قراءة الملف المختار. يرجى التأكد من رفع ملف نسخة شاملة صالح (.db).');
+    } finally {
+      setInspectingRestoreFile(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleConfirmUploadRestore = async () => {
+    if (!pendingRestoreUpload) return;
+    setMessage(null);
+    setError(null);
+    setRestoringFromFile(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        restoredRecordCount: number;
+      }>('/api/admin/backups/import-restore', {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: pendingRestoreUpload.filename,
+          fileBase64: pendingRestoreUpload.fileBase64,
+          passphrase: pendingRestoreUpload.passphrase || undefined,
+          confirmed: true,
+        }),
+      });
+      const restoredName = pendingRestoreUpload.filename;
+      setPendingRestoreUpload(null);
+      await loadBackups();
+      onFullDataRestored?.();
+      setMessage(
+        `تمت استعادة كافة بيانات المدرسة بالكامل من الملف (${restoredName}) بنجاح (${res.restoredRecordCount} سجل)، وعادت جميع البيانات كما كانت.`
+      );
+    } catch (err: any) {
+      setError(err?.message || 'تعذرت استعادة البيانات من الملف المرفوع.');
+    } finally {
+      setRestoringFromFile(false);
     }
   };
 
@@ -244,13 +376,108 @@ export function SettingsAndUsersTab({
         </div>
       )}
 
+      {/* Owner Only: Complete All-Data Save & Direct File Restore */}
+      {isOwner && (
+        <section className="bg-white border-2 border-[#1E4E8C]/25 rounded-xl p-5 space-y-4 shadow-xs">
+          <div className="flex items-start gap-3">
+            <SectionIconBadge icon={ShieldCheck} tone="emerald" size="lg" />
+            <div className="space-y-0.5">
+              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                حفظ واستعادة جميع البيانات بالكامل (ملف شامل)
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                يحفظ كافة بيانات المدرسة بدون استثناء (الطلبة، الدرجات، الحضور، الإعدادات، الكادر، الإعلانات، السنوات، الصفوف، والشعب) في ملف واحد مسمى يمكنك رفعه في أي وقت لإرجاع كل شيء كما كان تماماً.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-3 max-w-xl">
+            <button
+              type="button"
+              disabled={downloadingBackup === '__complete__' || restoringFromFile}
+              onClick={() => void handleSaveAllDataComplete()}
+              className="group min-h-[48px] w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-sm font-extrabold rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
+            >
+              <HardDriveDownload className="w-5 h-5 text-[#C59B27] transition-transform duration-200 group-hover:translate-y-0.5" />
+              <span>
+                {downloadingBackup === '__complete__'
+                  ? 'جاري تجهيز وتنزيل الملف الشامل...'
+                  : 'حفظ جميع البيانات في ملف مسمى (نسخة شاملة)'}
+              </span>
+            </button>
+
+            <input
+              ref={restoreFileInputRef}
+              type="file"
+              accept=".db,.almuntadhar.enc"
+              onChange={(e) => void handleSelectRestoreFile(e)}
+              className="sr-only"
+              aria-label="اختيار ملف النسخة الشاملة للاستعادة"
+            />
+            <button
+              type="button"
+              disabled={inspectingRestoreFile || restoringFromFile}
+              onClick={() => restoreFileInputRef.current?.click()}
+              className="group min-h-[48px] w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 bg-amber-50 hover:bg-amber-100 text-[#0B1F3A] border-2 border-[#C59B27] text-sm font-extrabold rounded-xl transition-all cursor-pointer disabled:opacity-50"
+            >
+              <FolderUp className="w-5 h-5 text-[#9B7514] transition-transform duration-200 group-hover:-translate-y-0.5" />
+              <span>
+                {inspectingRestoreFile
+                  ? 'جاري فحص الملف المرفوع...'
+                  : restoringFromFile
+                    ? 'جاري استعادة جميع البيانات...'
+                    : 'استعادة جميع البيانات من الملف المحفوظ'}
+              </span>
+            </button>
+          </div>
+
+          {pendingRestoreUpload && (
+            <div className="p-4 rounded-xl bg-amber-50/90 border border-amber-300 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs sm:text-sm font-bold text-[#0B1F3A]">
+                  الملف جاهز للاستعادة: <span dir="ltr" className="font-mono">{pendingRestoreUpload.filename}</span>
+                </div>
+                <span className="text-xs font-extrabold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-md tabular-nums">
+                  {pendingRestoreUpload.recordCount} سجل · {pendingRestoreUpload.counts.students ?? 0} طالب · {pendingRestoreUpload.counts.grades ?? 0} درجة
+                </span>
+              </div>
+              <p className="text-xs text-amber-950">
+                عند التأكيد سيتم استبدال البيانات الحالية بكافة البيانات المحفوظة في هذا الملف مع أخذ لقطة أمان تلقائية مسبقة.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={restoringFromFile}
+                  onClick={() => void handleConfirmUploadRestore()}
+                  className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>{restoringFromFile ? 'جاري الاستعادة...' : 'تأكيد استعادة كافة البيانات الآن'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={restoringFromFile}
+                  onClick={() => setPendingRestoreUpload(null)}
+                  className="min-h-[42px] px-4 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* School Settings (Hidden for Teachers) */}
       {!isTeacher && (
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-              إعدادات المدرسة والهوية الرسمية والكشوف
-            </h3>
+            <div className="flex items-center gap-3">
+              <SectionIconBadge icon={SlidersHorizontal} tone="blue" />
+              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                إعدادات المدرسة والهوية الرسمية والكشوف
+              </h3>
+            </div>
             {canEditSettings && (
               <span
                 role="status"
@@ -401,6 +628,35 @@ export function SettingsAndUsersTab({
             </div>
 
             <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                بث التحديثات والمزامنة المباشرة للجميع (البوابة العامة)
+              </label>
+              <select
+                aria-label="بث التحديثات والمزامنة المباشرة للجميع"
+                disabled={!canEditSettings}
+                value={formSettings.publicSyncMode || 'all_updates'}
+                onChange={(e) =>
+                  setFormSettings({
+                    ...formSettings,
+                    publicSyncMode: e.target.value as 'all_updates' | 'published_only' | 'disabled',
+                  })
+                }
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+              >
+                <option value="all_updates">
+                  الجميع يرى كافة تغييرات النتائج والغياب من المستخدمين (موصى به للمتابعة الفورية)
+                </option>
+                <option value="published_only">
+                  إظهار التحديثات المنشورة والمعتمدة فقط في البوابة العامة
+                </option>
+                <option value="disabled">إخفاء سجل التحديثات عن البوابة العامة</option>
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                تظهر خلاصة التعديل واسم المستخدم والوقت فقط دون كشف درجات الطلبة السرية غير المنشورة.
+              </p>
+            </div>
+
+            <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">تذييل كشوف النتائج</label>
               <textarea
                 rows={2}
@@ -417,8 +673,8 @@ export function SettingsAndUsersTab({
 
       {/* Change Own Password */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <KeyRound className="w-5 h-5 text-[#1E4E8C]" />
+        <div className="flex items-center gap-3">
+          <SectionIconBadge icon={LockKeyhole} tone="indigo" />
           <h3 className="font-display text-base font-bold text-[#0B1F3A]">تغيير كلمة المرور الخاصة بحسابك</h3>
         </div>
         <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
@@ -460,8 +716,8 @@ export function SettingsAndUsersTab({
       {/* Owner Only: Update Owner Username & Password */}
       {isOwner && (
         <section className="bg-white border border-[#C59B27]/50 rounded-xl p-5 space-y-4">
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-5 h-5 text-[#C59B27]" />
+          <div className="flex items-center gap-3">
+            <SectionIconBadge icon={Crown} tone="gold" />
             <div>
               <h3 className="font-display text-base font-bold text-[#0B1F3A]">
                 تعديل بيانات دخول المالك الأساسي (اسم المستخدم وكلمة المرور)
@@ -531,24 +787,35 @@ export function SettingsAndUsersTab({
       {isOwner && (
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <DatabaseBackup className="w-5 h-5 text-[#1E4E8C]" />
+            <div className="flex items-center gap-3">
+              <SectionIconBadge icon={DatabaseBackup} tone="navy" />
               <div>
                 <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                  النسخ الاحتياطي التلقائي واليدوي والاستعادة (SQLite)
+                  سجل النسخ الاحتياطي التلقائي واليدوي والاستعادة (SQLite)
                 </h3>
                 <p className="text-xs text-slate-500">
                   يقوم النظام بأخذ نسخ احتياطية تلقائية عند حفظ الدرجات أو الإعدادات الحرجة وكل 6 ساعات.
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleCreateBackup}
-              className="min-h-[44px] px-4 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer"
-            >
-              إنشاء نسخة احتياطية فورية
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={downloadingBackup === '__json__'}
+                onClick={() => void handleDownloadJsonBackup()}
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{downloadingBackup === '__json__' ? 'جاري التحميل...' : 'تنزيل نسخة احتياطية فورية'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateBackup}
+                className="min-h-[44px] px-4 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer"
+              >
+                إنشاء نسخة قاعدة البيانات
+              </button>
+            </div>
           </div>
 
           {restoreConfirm && (

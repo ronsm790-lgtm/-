@@ -3,20 +3,24 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  onIdTokenChanged,
   signInWithPopup,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { setFirebaseIdToken } from './api.ts';
 
-const configWithDb = firebaseConfig as typeof firebaseConfig & {
-  firestoreDatabaseId?: string;
+export const firebaseConfig = {
+  apiKey: "AIzaSyDTGSx37dSpEhqYam465e3sncRBslNqpAU",
+  authDomain: "mntzr2023-56d09.firebaseapp.com",
+  projectId: "mntzr2023-56d09",
+  storageBucket: "mntzr2023-56d09.firebasestorage.app",
+  messagingSenderId: "44927317875",
+  appId: "1:44927317875:web:e2997ec6df043cf70ff706"
 };
 
-const app = initializeApp(firebaseConfig);
-const databaseId = configWithDb.firestoreDatabaseId || 'ai-studio-9f7eefd9-7087-44d3-93db-f50047e91a33';
-
-export const db = getFirestore(app, databaseId);
+export const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app);
 export const auth = getAuth(app);
 
 export const googleProvider = new GoogleAuthProvider();
@@ -74,19 +78,97 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testFirestoreConnection(): Promise<void> {
+export async function testFirestoreConnection(): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  error?: string;
+}> {
+  const started = Date.now();
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    return { ok: true, latencyMs: Date.now() - started };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('the client is offline')) {
       console.error('يرجى التحقق من اتصال وإعدادات Firebase.');
     }
+    return { ok: false, latencyMs: Date.now() - started, error: msg };
   }
 }
 
-// In-memory OAuth access token cache (never stored in localStorage or sessionStorage)
+// In-memory OAuth access token caches (never stored in localStorage or sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedDriveAccessToken: string | null = null;
+let cachedDriveEmail: string | null = null;
+let cachedDriveExpiresAt = 0;
+
+function cacheDriveToken(token: string, email: string | null | undefined) {
+  cachedDriveAccessToken = token;
+  cachedAccessToken = token;
+  cachedDriveEmail = email || null;
+  cachedDriveExpiresAt = Date.now() + 55 * 60 * 1000;
+}
+
+export function getGoogleDriveToken(): string | null {
+  if (!cachedDriveAccessToken) return null;
+  if (cachedDriveExpiresAt > 0 && Date.now() > cachedDriveExpiresAt) {
+    cachedDriveAccessToken = null;
+    cachedDriveExpiresAt = 0;
+    return null;
+  }
+  return cachedDriveAccessToken;
+}
+
+export function getGoogleDriveStatus(): {
+  token: string | null;
+  email: string | null;
+  expiresAt: number;
+  valid: boolean;
+} {
+  const token = getGoogleDriveToken();
+  return {
+    token,
+    email: token ? cachedDriveEmail : null,
+    expiresAt: token ? cachedDriveExpiresAt : 0,
+    valid: Boolean(token),
+  };
+}
+
+export function clearGoogleDriveToken(): void {
+  cachedDriveAccessToken = null;
+  cachedDriveEmail = null;
+  cachedDriveExpiresAt = 0;
+}
+
+export function initFirebaseIdTokenSync(onToken?: (token: string | null, user: User | null) => void) {
+  return onIdTokenChanged(auth, async (user) => {
+    if (!user) {
+      setFirebaseIdToken(null);
+      onToken?.(null, null);
+      return;
+    }
+    try {
+      const tok = await user.getIdToken();
+      setFirebaseIdToken(tok);
+      onToken?.(tok, user);
+    } catch {
+      setFirebaseIdToken(null);
+      onToken?.(null, user);
+    }
+  });
+}
+
+export async function getFreshFirebaseIdToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  try {
+    const tok = await auth.currentUser.getIdToken(true);
+    setFirebaseIdToken(tok);
+    return tok;
+  } catch {
+    return null;
+  }
+}
 
 export function initGoogleWorkspaceAuth(
   onAuthSuccess?: (user: User, token: string) => void,
@@ -114,6 +196,8 @@ export async function googleWorkspaceSignIn(): Promise<{
       throw new Error('لم يتم الحصول على رمز الوصول إلى Google Sheets.');
     }
     cachedAccessToken = credential.accessToken;
+    const idTok = await result.user.getIdToken().catch(() => null);
+    if (idTok) setFirebaseIdToken(idTok);
     return { user: result.user, accessToken: cachedAccessToken };
   } finally {
     isSigningIn = false;
@@ -131,6 +215,7 @@ export async function googleAdminGateSignIn(): Promise<{
   idToken: string;
   email: string;
   displayName: string;
+  uid: string;
 }> {
   try {
     isSigningIn = true;
@@ -139,10 +224,12 @@ export async function googleAdminGateSignIn(): Promise<{
     if (!idToken || !result.user.email) {
       throw new Error('تعذر التحقق من حساب Google الخاص بك.');
     }
+    setFirebaseIdToken(idToken);
     return {
       idToken,
       email: result.user.email,
       displayName: result.user.displayName || result.user.email,
+      uid: result.user.uid,
     };
   } finally {
     isSigningIn = false;
@@ -152,6 +239,8 @@ export async function googleAdminGateSignIn(): Promise<{
 export async function googleWorkspaceSignOut(): Promise<void> {
   await auth.signOut();
   cachedAccessToken = null;
+  clearGoogleDriveToken();
+  setFirebaseIdToken(null);
 }
 
 export async function googleDriveBackupSignIn(): Promise<{
@@ -161,6 +250,7 @@ export async function googleDriveBackupSignIn(): Promise<{
   const driveProvider = new GoogleAuthProvider();
   driveProvider.addScope('https://www.googleapis.com/auth/drive.file');
   driveProvider.addScope('https://www.googleapis.com/auth/spreadsheets');
+  driveProvider.setCustomParameters({ prompt: 'select_account' });
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, driveProvider);
@@ -168,8 +258,40 @@ export async function googleDriveBackupSignIn(): Promise<{
     if (!credential?.accessToken) {
       throw new Error('لم يتم الحصول على صلاحية الوصول إلى Google Drive.');
     }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    cacheDriveToken(credential.accessToken, result.user.email);
+    const idTok = await result.user.getIdToken().catch(() => null);
+    if (idTok) setFirebaseIdToken(idTok);
+    return { user: result.user, accessToken: credential.accessToken };
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function googleDriveSeparateAuthSignIn(): Promise<{
+  user: User;
+  accessToken: string;
+  email: string;
+  expiresAt: number;
+}> {
+  const driveOnlyProvider = new GoogleAuthProvider();
+  driveOnlyProvider.addScope('https://www.googleapis.com/auth/drive.file');
+  driveOnlyProvider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, driveOnlyProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('لم تُمنح صلاحية الوصول إلى مجلد النسخ الاحتياطي في Google Drive.');
+    }
+    cacheDriveToken(credential.accessToken, result.user.email);
+    const idTok = await result.user.getIdToken().catch(() => null);
+    if (idTok) setFirebaseIdToken(idTok);
+    return {
+      user: result.user,
+      accessToken: credential.accessToken,
+      email: result.user.email || '',
+      expiresAt: cachedDriveExpiresAt,
+    };
   } finally {
     isSigningIn = false;
   }

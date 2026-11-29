@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   Link2,
+  Megaphone,
   MessageSquareWarning,
   Pencil,
   Plus,
@@ -22,6 +23,7 @@ import type {
   Section,
   Subject,
 } from '../../types/school.ts';
+import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface AnnouncementsTabProps {
   announcements: Announcement[];
@@ -351,8 +353,8 @@ export function AnnouncementsTab({
       {canManage && (
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2">
-              <Link2 className="w-5 h-5 text-[#C59B27]" />
+            <div className="flex items-center gap-3">
+              <SectionIconBadge icon={Link2} tone="gold" />
               <div>
                 <h3 className="font-display text-base font-bold text-[#0B1F3A]">
                   مولد الإعلان ورابط النشرة الخاص (يدوياً)
@@ -612,8 +614,8 @@ export function AnnouncementsTab({
       {/* ===================================================================== */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2.5">
-            <MessageSquareWarning className="w-5 h-5 text-amber-600" />
+          <div className="flex items-center gap-3">
+            <SectionIconBadge icon={MessageSquareWarning} tone="rose" />
             <div>
               <h3 className="font-display text-base font-bold text-[#0B1F3A]">
                 إدارة اعتراضات الطلبة على الدرجات ({objections.length})
@@ -803,10 +805,13 @@ export function AnnouncementsTab({
           onSubmit={handleSubmit}
           className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
         >
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-              {editing ? 'تعديل الإعلان' : 'نشر إعلان مدرسي عام جديد'}
-            </h3>
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-3">
+              <SectionIconBadge icon={Megaphone} tone="blue" />
+              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                {editing ? 'تعديل الإعلان' : 'نشر إعلان مدرسي عام جديد'}
+              </h3>
+            </div>
             {editing && (
               <button
                 type="button"

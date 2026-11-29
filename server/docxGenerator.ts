@@ -345,14 +345,14 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
   if (chunks.length === 0) chunks.push([]);
 
   const includeSecCol = Boolean(roster.includeAllSections);
-  const seqW = 520;
-  const codeW = 1420;
-  const secW = includeSecCol ? 780 : 0;
+  const seqW = 380;
+  const codeW = 1020;
+  const secW = includeSecCol ? 540 : 0;
   const subjCount = Math.max(1, roster.subjects.length);
-  const nameMinW = 2900;
-  const rawSubjW = Math.floor((PRINTABLE_LANDSCAPE_DXA - (seqW + nameMinW + codeW + secW)) / subjCount);
-  const subjW = Math.max(760, rawSubjW);
-  const nameW = PRINTABLE_LANDSCAPE_DXA - (seqW + codeW + secW + subjW * roster.subjects.length);
+  const nameMinW = 2100;
+  const rawSubjW = Math.floor((PRINTABLE_PORTRAIT_DXA - (seqW + nameMinW + codeW + secW)) / subjCount);
+  const subjW = subjCount === 1 ? Math.min(1800, rawSubjW) : Math.max(580, rawSubjW);
+  const nameW = PRINTABLE_PORTRAIT_DXA - (seqW + codeW + secW + subjW * roster.subjects.length);
   const colWidths = [
     seqW,
     nameW,
@@ -489,7 +489,7 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
     const table = new Table({
       visuallyRightToLeft: true,
       layout: TableLayoutType.FIXED,
-      width: { size: PRINTABLE_LANDSCAPE_DXA, type: WidthType.DXA },
+      width: { size: PRINTABLE_PORTRAIT_DXA, type: WidthType.DXA },
       columnWidths: colWidths,
       rows: [headerRow, ...dataRows],
     });
@@ -498,9 +498,9 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
       properties: {
         page: {
           size: {
-            orientation: PageOrientation.LANDSCAPE,
+            orientation: PageOrientation.PORTRAIT,
           },
-          margin: { top: 260, right: 420, bottom: 240, left: 420 },
+          margin: { top: 260, right: 540, bottom: 240, left: 540 },
         },
       },
       children: [
@@ -512,7 +512,7 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
           academicYear: roster.academicYear,
           emblemUrl: roster.emblemUrl,
           leftPrimaryLine: `كشف ${roster.examName} — ${roster.className} (${roster.sectionLabel}) · صفحة ${pageIdx + 1} من ${chunks.length}`,
-          printableWidth: PRINTABLE_LANDSCAPE_DXA,
+          printableWidth: PRINTABLE_PORTRAIT_DXA,
           compact: true,
         }),
         new Paragraph({ spacing: { before: 20, after: 20 }, children: [] }),

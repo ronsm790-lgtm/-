@@ -1,27 +1,45 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   BookOpen,
+  CalendarX2,
   CheckCircle2,
   ChevronDown,
+  Clock,
+  Download,
   Link2,
   MessageSquareWarning,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { triggerAppDownload } from '../lib/appDownload.ts';
+import { useRealtimeSync } from '../lib/realtimeSync.ts';
+import {
+  filterPublicSyncEvents,
+  formatSyncActorRoleArabic,
+  formatSyncCategoryArabic,
+  formatSyncTimestampArabic,
+  shouldAutoRefreshPublicInquiry,
+} from '../lib/syncLogic.ts';
 import type {
   AcademicYear,
   AllPublishedReportCard,
   Announcement,
   Exam,
+  PublicAttendanceReport,
   PublicObjectionNoticeItem,
   PublicReportCard,
   PublishLink,
   SchoolSettings,
+  SyncEvent,
+  SyncEventCategory,
 } from '../types/school.ts';
+import { AttendanceReportCard } from './AttendanceReportCard.tsx';
 import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 
 interface PublicPortalProps {
@@ -31,6 +49,8 @@ interface PublicPortalProps {
   selectedYearId?: number | null;
   onSelectYear?: (yearId: number) => void;
   announcements?: Announcement[];
+  onRefreshBootstrap?: () => void;
+  onSettingsUpdated?: (next: SchoolSettings) => void;
   onGoLogin: () => void;
 }
 
@@ -40,7 +60,10 @@ export function PublicPortal({
   academicYears = [],
   selectedYearId = null,
   onSelectYear,
+  onRefreshBootstrap,
+  onSettingsUpdated,
 }: PublicPortalProps) {
+  const [inquiryMode, setInquiryMode] = useState<'grades' | 'attendance'>('grades');
   const [inquiryCode, setInquiryCode] = useState('');
   const [examId, setExamId] = useState<string>('all');
   const [activeLink, setActiveLink] = useState<PublishLink | null>(null);
@@ -50,8 +73,11 @@ export function PublicPortal({
   const [report, setReport] = useState<PublicReportCard | null>(null);
   const [reportExamId, setReportExamId] = useState<number | null>(null);
   const [allReport, setAllReport] = useState<AllPublishedReportCard | null>(null);
+  const [attendanceReport, setAttendanceReport] = useState<PublicAttendanceReport | null>(null);
   const [objectionNotices, setObjectionNotices] = useState<PublicObjectionNoticeItem[]>([]);
   const [resultYearId, setResultYearId] = useState<number | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [syncCategoryFilter, setSyncCategoryFilter] = useState<SyncEventCategory | 'all'>('all');
 
   // Student Grade Objection Form State
   const [showObjectionForm, setShowObjectionForm] = useState(false);
@@ -95,6 +121,7 @@ export function PublicPortal({
     setReport(null);
     setReportExamId(null);
     setAllReport(null);
+    setAttendanceReport(null);
     setObjectionNotices([]);
     setShowObjectionForm(false);
     setObjSuccess(null);
@@ -152,9 +179,176 @@ export function PublicPortal({
     }
   };
 
+  const runAttendanceInquiry = async (codeRaw: string) => {
+    setError(null);
+    setReport(null);
+    setReportExamId(null);
+    setAllReport(null);
+    setAttendanceReport(null);
+    setObjectionNotices([]);
+    setShowObjectionForm(false);
+
+    const code = codeRaw.trim();
+    if (!code) {
+      setError('يرجى إدخال رقم الهوية الوطنية الخاص بالطالب.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const data = await apiFetch<{
+        report: PublicAttendanceReport;
+        yearId?: number;
+      }>('/api/public/attendance', {
+        method: 'POST',
+        body: JSON.stringify({
+          inquiryCode: code,
+          ...(selectedYearId ? { yearId: selectedYearId } : {}),
+        }),
+      });
+      setAttendanceReport(data.report);
+      setResultYearId(data.yearId ?? selectedYearId ?? null);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر الاستعلام عن سجل الغيابات.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const silentRefreshActiveInquiry = useCallback(async () => {
+    const code = inquiryCode.trim();
+    if (!code) return;
+
+    try {
+      if (attendanceReport) {
+        const data = await apiFetch<{
+          report: PublicAttendanceReport;
+          yearId?: number;
+        }>('/api/public/attendance', {
+          method: 'POST',
+          body: JSON.stringify({
+            inquiryCode: code,
+            ...(selectedYearId ? { yearId: selectedYearId } : {}),
+          }),
+        });
+        setAttendanceReport(data.report);
+        setResultYearId(data.yearId ?? selectedYearId ?? null);
+        setSyncNotice('تمت مزامنة أحدث تحديثات الغيابات والإنذارات تلقائياً.');
+      } else if (report || allReport) {
+        const isAll = allReport !== null || selectedValue === 'all';
+        const usePublishSlug =
+          !isAll && activeLink && String(activeLink.examId) === selectedValue
+            ? activeLink.slug
+            : undefined;
+        const data = await apiFetch<{
+          mode?: 'single' | 'all';
+          report?: PublicReportCard;
+          examId?: number;
+          allReport?: AllPublishedReportCard;
+          objectionNotices?: PublicObjectionNoticeItem[];
+          yearId?: number;
+        }>('/api/public/results', {
+          method: 'POST',
+          body: JSON.stringify({
+            inquiryCode: code,
+            examId: isAll ? 'all' : Number(selectedValue),
+            ...(selectedYearId ? { yearId: selectedYearId } : {}),
+            ...(usePublishSlug ? { publishSlug: usePublishSlug } : {}),
+          }),
+        });
+        setObjectionNotices(data.objectionNotices || []);
+        setResultYearId(data.yearId ?? selectedYearId ?? null);
+        if (data.mode === 'all' && data.allReport) {
+          setAllReport(data.allReport);
+          setReport(null);
+        } else if (data.report) {
+          setReport(data.report);
+          setAllReport(null);
+          setReportExamId(data.examId ?? (isAll ? null : Number(selectedValue)));
+        }
+        setSyncNotice('تمت مزامنة أحدث تحديثات النتائج والدرجات تلقائياً.');
+      }
+    } catch {
+      // If all published grades were withdrawn, reload inquiry normally to show empty notice
+      if (report || allReport) {
+        setReport(null);
+        setAllReport(null);
+        setError('تم سحب أو تعديل النتائج المنشورة مؤخراً من قبل الإدارة.');
+      }
+    }
+  }, [activeLink, allReport, attendanceReport, inquiryCode, report, selectedValue, selectedYearId]);
+
+  const silentRefreshRef = useRef(silentRefreshActiveInquiry);
+  silentRefreshRef.current = silentRefreshActiveInquiry;
+
+  const handleIncomingSyncSignal = useCallback(
+    (signal: Pick<SyncEvent, 'academicYearId' | 'category' | 'action' | 'isPublished' | 'examId'>) => {
+      if (
+        signal.category === 'announcements' ||
+        signal.category === 'settings' ||
+        signal.category === 'structure'
+      ) {
+        onRefreshBootstrap?.();
+      }
+      const hasActiveReport = Boolean(report || allReport || attendanceReport);
+      const activeTab: 'grades' | 'attendance' = attendanceReport ? 'attendance' : inquiryMode;
+      if (
+        shouldAutoRefreshPublicInquiry(signal, {
+          activeTab,
+          hasActiveReport,
+          activeYearId: resultYearId ?? selectedYearId ?? null,
+        })
+      ) {
+        void silentRefreshRef.current();
+      }
+    },
+    [allReport, attendanceReport, inquiryMode, onRefreshBootstrap, report, resultYearId, selectedYearId]
+  );
+
+  const {
+    events: syncEvents,
+    publicSyncMode,
+    syncing,
+    syncNow,
+  } = useRealtimeSync({
+    isAdmin: false,
+    yearId: selectedYearId,
+    onEvent: handleIncomingSyncSignal,
+    onRevisionChange: (rev) =>
+      handleIncomingSyncSignal({
+        academicYearId: rev.academicYearId,
+        category: rev.category,
+        action: rev.action,
+        isPublished: rev.isPublished,
+        examId: null,
+      }),
+    onSettingsSync: (nextSettings) => {
+      onSettingsUpdated?.(nextSettings);
+      onRefreshBootstrap?.();
+    },
+  });
+
+  const effectivePublicSyncMode = publicSyncMode || settings.publicSyncMode || 'all_updates';
+  const visibleSyncEvents = useMemo(
+    () => filterPublicSyncEvents(syncEvents, effectivePublicSyncMode, syncCategoryFilter),
+    [effectivePublicSyncMode, syncCategoryFilter, syncEvents]
+  );
+
+  const handleManualPublicSync = async () => {
+    await syncNow();
+    if (report || allReport || attendanceReport) {
+      await silentRefreshActiveInquiry();
+    }
+  };
+
   const handleInquiry = async (e: FormEvent) => {
     e.preventDefault();
-    await runInquiry(inquiryCode, selectedValue);
+    setSyncNotice(null);
+    if (inquiryMode === 'attendance') {
+      await runAttendanceInquiry(inquiryCode);
+    } else {
+      await runInquiry(inquiryCode, selectedValue);
+    }
   };
 
   const handleClearPublishLink = () => {
@@ -317,17 +511,77 @@ export function PublicPortal({
                   طباعة وتصدير PDF بدقة A4
                 </span>
               </div>
+
+              <div className="pt-2 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => triggerAppDownload()}
+                  className="inline-flex items-center gap-2.5 px-5 py-3 bg-[#C59B27] hover:bg-[#d6ab35] text-[#0B1F3A] font-display text-sm sm:text-base font-extrabold rounded-xl shadow-md transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>تنزيل التطبيق</span>
+                </button>
+                <span className="text-xs text-slate-300">
+                  تطبيق أندرويد رسمي (APK)
+                </span>
+              </div>
             </div>
 
             {/* Primary Focal Anchor: Student Results Inquiry Card */}
             <div id="results-portal" className="lg:col-span-6 flex items-center">
               <div className="w-full bg-white text-[#0F172A] rounded-2xl border border-slate-200 shadow-lg p-6 sm:p-8 space-y-5">
-                <div className="border-b border-slate-100 pb-4 space-y-1">
-                  <h2 className="font-display text-xl sm:text-2xl font-extrabold text-[#0B1F3A]">
-                    بوابة النتائج المدرسية
-                  </h2>
+                <div className="border-b border-slate-100 pb-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="font-display text-xl sm:text-2xl font-extrabold text-[#0B1F3A]">
+                      {inquiryMode === 'attendance'
+                        ? 'استعلام الطالب عن الغيابات والإنذارات'
+                        : 'بوابة النتائج المدرسية'}
+                    </h2>
+                  </div>
+                  <div
+                    role="tablist"
+                    aria-label="نوع الاستعلام"
+                    className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inquiryMode === 'grades'}
+                      onClick={() => {
+                        setInquiryMode('grades');
+                        setError(null);
+                      }}
+                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                        inquiryMode === 'grades'
+                          ? 'bg-[#0B1F3A] text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-white/70'
+                      }`}
+                    >
+                      <BookOpen className="w-4 h-4 text-[#C59B27]" />
+                      <span>النتائج والدرجات</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inquiryMode === 'attendance'}
+                      onClick={() => {
+                        setInquiryMode('attendance');
+                        setError(null);
+                      }}
+                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                        inquiryMode === 'attendance'
+                          ? 'bg-[#0B1F3A] text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-white/70'
+                      }`}
+                    >
+                      <CalendarX2 className="w-4 h-4 text-[#C59B27]" />
+                      <span>سجل الغيابات والإنذارات</span>
+                    </button>
+                  </div>
                   <p className="text-sm text-slate-600">
-                    اختر العام الدراسي أولاً ثم أدخل رقم الهوية الوطنية واختر نوع الامتحان للاطلاع على نتيجتك.
+                    {inquiryMode === 'attendance'
+                      ? 'أدخل رقم الهوية الوطنية للاطلاع على عدد أيام ودروس الغياب، التواريخ والأسباب، الإجازات، وموقف الإنذارات.'
+                      : 'اختر العام الدراسي أولاً ثم أدخل رقم الهوية الوطنية واختر نوع الامتحان للاطلاع على نتيجتك.'}
                   </p>
                 </div>
 
@@ -378,6 +632,7 @@ export function PublicPortal({
                           if (val && onSelectYear) {
                             setReport(null);
                             setAllReport(null);
+                            setAttendanceReport(null);
                             setObjectionNotices([]);
                             setError(null);
                             onSelectYear(val);
@@ -415,40 +670,42 @@ export function PublicPortal({
                       inputMode="numeric"
                       value={inquiryCode}
                       onChange={(e) => setInquiryCode(e.target.value)}
-                      placeholder="أدخل رقم الهوية الوطنية (مثال: 2026101)"
-                      className="w-full min-h-[44px] px-4 py-3 text-base rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 tabular-nums"
+                      placeholder="أدخل رقم الهوية الوطنية (حتى 12 رقماً)"
+                      className="w-full min-h-[44px] px-4 py-3 text-base rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 tracking-wider tabular-nums font-mono"
                       required
                     />
                   </div>
 
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="exam-select"
-                      className="block text-sm font-bold text-[#0B1F3A]"
-                    >
-                      نوع الامتحان
-                    </label>
-                    <div className="relative">
-                      <select
-                        id="exam-select"
-                        value={selectedValue}
-                        onChange={(e) => setExamId(e.target.value)}
-                        className="w-full min-h-[44px] appearance-none pr-4 pl-10 py-3 text-base rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 cursor-pointer"
-                        required
+                  {inquiryMode === 'grades' && (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="exam-select"
+                        className="block text-sm font-bold text-[#0B1F3A]"
                       >
-                        <option value="all">عرض كل النتائج</option>
-                        {exams.map((ex) => (
-                          <option key={ex.id} value={ex.id}>
-                            {ex.name}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown
-                        aria-hidden="true"
-                        className="w-4 h-4 text-slate-500 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
-                      />
+                        نوع الامتحان
+                      </label>
+                      <div className="relative">
+                        <select
+                          id="exam-select"
+                          value={selectedValue}
+                          onChange={(e) => setExamId(e.target.value)}
+                          className="w-full min-h-[44px] appearance-none pr-4 pl-10 py-3 text-base rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 cursor-pointer"
+                          required
+                        >
+                          <option value="all">عرض كل النتائج</option>
+                          {exams.map((ex) => (
+                            <option key={ex.id} value={ex.id}>
+                              {ex.name}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown
+                          aria-hidden="true"
+                          className="w-4 h-4 text-slate-500 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
+                        />
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <button
                     type="submit"
@@ -456,7 +713,13 @@ export function PublicPortal({
                     className="w-full min-h-[48px] flex items-center justify-center gap-2 px-6 py-3.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white font-bold text-base rounded-lg transition-colors cursor-pointer disabled:opacity-60"
                   >
                     <Search className="w-5 h-5 text-[#C59B27]" />
-                    <span>{loading ? 'جاري البحث عن النتيجة...' : 'عرض النتيجة'}</span>
+                    <span>
+                      {loading
+                        ? 'جاري البحث...'
+                        : inquiryMode === 'attendance'
+                          ? 'عرض سجل الغيابات والإنذارات'
+                          : 'عرض النتيجة'}
+                    </span>
                   </button>
                 </form>
 
@@ -575,7 +838,24 @@ export function PublicPortal({
               setReport(null);
               setReportExamId(null);
               setAllReport(null);
+              setAttendanceReport(null);
               setObjectionNotices([]);
+              setError(null);
+            }}
+          />
+        </section>
+      )}
+
+      {attendanceReport && (
+        <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8 print:p-0 print:m-0 print:max-w-none">
+          <AttendanceReportCard
+            report={attendanceReport}
+            onSwitchToGrades={() => {
+              setInquiryMode('grades');
+              void runInquiry(inquiryCode, selectedValue);
+            }}
+            onReset={() => {
+              setAttendanceReport(null);
               setError(null);
             }}
           />
@@ -727,6 +1007,30 @@ export function PublicPortal({
           </div>
         </section>
       )}
+
+      {/* Auto-sync confirmation notice when open student card refreshed */}
+      {syncNotice && (
+        <div className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm"
+          >
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span className="font-semibold">{syncNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              aria-label="إغلاق الإشعار"
+              className="p-1 text-emerald-700 hover:text-emerald-950 rounded cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
     </main>
   );
 }

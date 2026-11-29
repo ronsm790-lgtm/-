@@ -82,6 +82,40 @@ service cloud.firestore {
         (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
+    function isValidCloudBackup(data) {
+      return data.keys().hasAll(['backupId', 'filename', 'checksum', 'recordCount', 'sizeBytes', 'encryptedPayload', 'authorUid']) &&
+        data.keys().hasOnly(['backupId', 'filename', 'checksum', 'recordCount', 'sizeBytes', 'academicYear', 'encryptedPayload', 'authorUid', 'createdAt']) &&
+        isValidId(data.backupId) &&
+        data.filename is string && data.filename.size() >= 3 && data.filename.size() <= 200 &&
+        data.checksum is string && data.checksum.size() >= 32 && data.checksum.size() <= 128 &&
+        data.recordCount is number && data.recordCount >= 0 &&
+        data.sizeBytes is number && data.sizeBytes > 0 &&
+        data.encryptedPayload is string && data.encryptedPayload.size() >= 10 && data.encryptedPayload.size() <= 800000 &&
+        data.authorUid is string && data.authorUid == request.auth.uid && data.authorUid.size() <= 128 &&
+        (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 50)) &&
+        (!('createdAt' in data) || data.createdAt is timestamp);
+    }
+
+    function isValidRecoveryLog(data) {
+      return data.keys().hasAll(['backupId', 'outcome', 'summary', 'actorUid']) &&
+        data.keys().hasOnly(['backupId', 'outcome', 'summary', 'actorUid', 'createdAt']) &&
+        isValidId(data.backupId) &&
+        data.outcome in ['restored', 'rejected', 'failed'] &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 500 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        (!('createdAt' in data) || data.createdAt is timestamp);
+    }
+
+    function isValidSchoolMeta(data) {
+      return data.keys().hasAll(['latestBackupId', 'latestChecksum', 'recordCount', 'updatedByUid']) &&
+        data.keys().hasOnly(['latestBackupId', 'latestChecksum', 'recordCount', 'updatedByUid', 'updatedAt']) &&
+        isValidId(data.latestBackupId) &&
+        data.latestChecksum is string && data.latestChecksum.size() >= 32 && data.latestChecksum.size() <= 128 &&
+        data.recordCount is number && data.recordCount >= 0 &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
     // Connection test probe path (read-only health check)
     match /test/connection {
       allow get: if true;
@@ -137,6 +171,38 @@ service cloud.firestore {
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
       allow update: if isValidId(settingId) && isAdmin() && isValidSchoolConfig(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'ministryHeader', 'directorate', 'academicYear', 'updatedAt']) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow delete: if false;
+    }
+
+    // Verified encrypted cloud backups (restricted to verified admins)
+    match /cloudBackups/{backupId} {
+      allow get: if isValidId(backupId) && isAdmin();
+      allow list: if isAdmin() && resource.data.sizeBytes > 0;
+      allow create: if isValidId(backupId) && isAdmin() && isValidCloudBackup(incoming()) &&
+        incoming().backupId == backupId &&
+        (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if false;
+      allow delete: if isValidId(backupId) && isBootstrappedOwner();
+    }
+
+    // Disaster recovery audit log (immutable once created)
+    match /recoveryLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin() && resource.data.actorUid is string;
+      allow create: if isValidId(logId) && isAdmin() && isValidRecoveryLog(incoming()) &&
+        (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update, delete: if false;
+    }
+
+    // Authoritative school cloud metadata pointer
+    match /schoolMeta/{metaId} {
+      allow get: if isValidId(metaId) && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(metaId) && isAdmin() && isValidSchoolMeta(incoming()) &&
+        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isValidId(metaId) && isAdmin() && isValidSchoolMeta(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['latestBackupId', 'latestChecksum', 'recordCount', 'updatedByUid', 'updatedAt']) &&
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
       allow delete: if false;
     }

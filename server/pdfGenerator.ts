@@ -743,14 +743,14 @@ export async function generateMultipleSingleExamReportCardsPdf(cards: PublicRepo
 export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<Buffer> {
   const { doc, bufferPromise } = createPdfDoc({
     size: 'A4',
-    layout: 'landscape',
-    margins: { top: 14, bottom: 0, left: 16, right: 16 },
+    layout: 'portrait',
+    margins: { top: 14, bottom: 0, left: 14, right: 14 },
   });
 
   const ROWS_PER_PAGE = 50;
   const pageW = doc.page.width;
   const pageH = doc.page.height;
-  const margin = 16;
+  const margin = 14;
   const contentW = pageW - margin * 2;
 
   const chunks: GroupExamRoster['rows'][] = [];
@@ -763,8 +763,8 @@ export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<B
     if (pageIdx > 0) {
       doc.addPage({
         size: 'A4',
-        layout: 'landscape',
-        margins: { top: 14, bottom: 0, left: 16, right: 16 },
+        layout: 'portrait',
+        margins: { top: 14, bottom: 0, left: 14, right: 14 },
       });
     }
 
@@ -782,12 +782,13 @@ export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<B
     });
 
     const includeSecCol = Boolean(roster.includeAllSections);
-    const secColW = includeSecCol ? 34 : 0;
-    const seqW = 20;
-    const codeW = 60;
-    const minNameW = 120;
+    const secColW = includeSecCol ? 26 : 0;
+    const seqW = 18;
+    const codeW = 48;
+    const minNameW = 98;
     const subjCount = Math.max(1, roster.subjects.length);
-    const subjW = Math.floor((contentW - (seqW + minNameW + codeW + secColW)) / subjCount);
+    const rawSubjW = Math.floor((contentW - (seqW + minNameW + codeW + secColW)) / subjCount);
+    const subjW = subjCount === 1 ? Math.min(95, rawSubjW) : Math.max(30, rawSubjW);
     const actualFixedNameW = contentW - (seqW + codeW + secColW + subjW * roster.subjects.length);
 
     const cols = [
@@ -798,14 +799,14 @@ export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<B
       ...roster.subjects.map((s) => ({ key: `sub_${s.id}`, label: s.name, w: subjW })),
     ];
 
-    const hdrH = roster.subjects.length > 8 ? 30 : roster.subjects.length > 5 ? 27 : 22;
+    const hdrH = roster.subjects.length > 8 ? 30 : roster.subjects.length > 5 ? 26 : 22;
     let hx = margin + contentW;
     for (const c of cols) {
       hx -= c.w;
       drawCell(doc, hx, curY, c.w, hdrH, c.label, {
         bg: '#0B1F3A',
         border: '#0B1F3A',
-        fontSize: roster.subjects.length > 8 ? 6.1 : roster.subjects.length > 5 ? 6.8 : 7.8,
+        fontSize: roster.subjects.length > 8 ? 5.6 : roster.subjects.length > 5 ? 6.4 : 7.6,
         bold: true,
         color: '#FFFFFF',
         singleLine: roster.subjects.length <= 5,
@@ -814,7 +815,7 @@ export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<B
     curY += hdrH;
 
     const availH = pageH - curY - 24;
-    const rowH = Math.max(8.3, Math.floor((availH / ROWS_PER_PAGE) * 10) / 10);
+    const rowH = Math.max(9.5, Math.floor((availH / ROWS_PER_PAGE) * 10) / 10);
 
     for (let slot = 0; slot < ROWS_PER_PAGE; slot++) {
       const r = chunk[slot];

@@ -1,17 +1,22 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Response } from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import * as XLSX from 'xlsx';
 import QRCode from 'qrcode';
+import { WebSocketServer, WebSocket } from 'ws';
 import {
   clearLoginRateLimit,
   clearSessionCookie,
   checkLoginRateLimit,
+  createApiRateLimiter,
   createSessionToken,
   csrfOriginGuard,
   extractSessionToken,
+  getClientIp,
+  getSessionCookieName,
   hashPassword,
   hasPermission,
   recordFailedLogin,
@@ -20,20 +25,50 @@ import {
   verifySessionToken,
   type AdminRequest,
 } from './server/auth.ts';
+import { registerInfrastructureRoutes } from './server/adminInfrastructureRoutes.ts';
+import {
+  fetchFirestoreStudent,
+  saveFirestoreStudent,
+  deleteFirestoreStudent,
+  listFirestoreStudents,
+  saveFirestoreGrade,
+  fetchFirestoreGrades,
+  ensureStudentInDatabase,
+  syncFirestoreOnBoot,
+} from './server/firestoreSync.ts';
+import {
+  APP_APK_CONTENT_TYPE,
+  APP_APK_DOWNLOAD_FILENAME,
+  getAppApkMetadata,
+  resolveAppApkPath,
+} from './server/appDownload.ts';
+import {
+  autoHydrateFromExternalCloudOnBoot,
+  createVerifiedBackup,
+  getBackupPolicy,
+  initMutationCheckpointListener,
+  setBackupPolicyUpdateHook,
+  type BackupPolicy,
+} from './server/backupManager.ts';
 import {
   createBackupSnapshot,
   deletePublishLink,
   ensurePublishLink,
   getAcademicYearById,
+  getAttendanceConfig,
   getBackupsDir,
   getCurrentAcademicYear,
   getDb,
   getDefaultCurriculumForClassName,
+  getLatestSyncRevision,
   getPublishLinkBySlug,
   getSettings,
+  insertSyncEvent,
+  isLiteraryClassName,
   listAcademicYears,
   listAdminNotes,
   listAnnouncements,
+  listAttendanceRows,
   listAuditLogs,
   listClasses,
   listExams,
@@ -45,17 +80,23 @@ import {
   listPublicObjectionNotices,
   listPublishLinks,
   listSections,
+  listAttendanceDirectRows,
   listStudents,
   listSubjectExemptions,
   listSubjects,
+  listSyncEvents,
   mapAdminRow,
   OWNER_DEFAULT_PERMISSIONS,
   recordAuditLog,
   resolveAcademicYearId,
   restoreFromBackupFile,
+  setAttendancePublishStatus,
   setTeacherAssignments,
   TEACHER_DEFAULT_PERMISSIONS,
   triggerAutoBackupSnapshot,
+  updateAttendanceConfig,
+  upsertAttendanceBatch,
+  upsertAttendanceDirectBatch,
 } from './server/db.ts';
 import { generateOrEditSchoolImage, searchEducationalGuidance } from './server/ai.ts';
 import {
@@ -93,12 +134,25 @@ import {
   validateStudentImportRows,
 } from './src/lib/gradeRules.ts';
 import {
+  computeStudentAttendanceSummary,
+  formatAbsenceDurationArabic,
+  getArabicDayName,
+  parseAttendanceDate,
+  validateAttendanceImportRows,
+  validateDirectAttendanceImportRows,
+} from './src/lib/attendanceRules.ts';
+import {
   GRADE_STATUS_LABELS,
   type AdminPermissions,
+  type AdminRole,
   type EffortCalculationTarget,
   type ExemptionDecision,
   type GradeStatus,
   type MinisterialDecision,
+  type PublicAttendanceReport,
+  type PublicSyncMode,
+  type SyncEvent,
+  type SyncEventCategory,
 } from './src/types/school.ts';
 
 function readFirebaseApiKey(): string {
@@ -118,6 +172,8 @@ async function verifyFirebaseGoogleToken(idToken: string): Promise<{
   verified: boolean;
   email?: string;
   localId?: string;
+  emailVerified?: boolean;
+  displayName?: string;
   error?: string;
 }> {
   const apiKey = readFirebaseApiKey();
@@ -141,13 +197,25 @@ async function verifyFirebaseGoogleToken(idToken: string): Promise<{
       return { verified: false, error: 'انتهت صلاحية جلسة Google أو أن الرمز غير صالح. يرجى إعادة المصادقة.' };
     }
     const data = (await resp.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; disabled?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+        disabled?: boolean;
+      }>;
     };
     const user = data?.users?.[0];
     if (!user || user.disabled || !user.email) {
       return { verified: false, error: 'حساب Google غير صالح أو معطل.' };
     }
-    return { verified: true, email: user.email, localId: user.localId };
+    return {
+      verified: true,
+      email: user.email,
+      localId: user.localId,
+      emailVerified: user.emailVerified !== false,
+      displayName: user.displayName ? String(user.displayName) : undefined,
+    };
   } catch {
     return { verified: false, error: 'تعذر الاتصال بخدمة التحقق من حساب Google.' };
   }
@@ -160,15 +228,20 @@ function sendAttachmentBuffer(
   arabicFilename: string,
   asciiFallback: string
 ): void {
-  const safeAscii =
-    String(asciiFallback || 'export.bin')
-      .replace(/[^\x20-\x7E]/g, '_')
-      .replace(/["\\\r\n;]/g, '_')
-      .trim() || 'export.bin';
   const safeUtf8 =
-    String(arabicFilename || safeAscii)
+    String(arabicFilename || asciiFallback || 'export.bin')
       .replace(/[\r\n"\\]/g, '_')
-      .trim() || safeAscii;
+      .trim() || 'export.bin';
+  const rawAscii = String(asciiFallback || safeUtf8)
+    .replace(/[^\x20-\x7E]/g, '_')
+    .replace(/["\\\r\n;]/g, '_')
+    .trim();
+  const safeAsciiBase = rawAscii.replace(/\.[^.]+$/, '');
+  const extMatch = /\.([a-z0-9]+)$/i.exec(safeUtf8);
+  const safeAscii =
+    !rawAscii || /^[_.\-\s]+$/.test(safeAsciiBase)
+      ? `almuntadhar_document.${extMatch?.[1] || 'bin'}`
+      : rawAscii;
   res.setHeader('Content-Type', contentType);
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
@@ -361,11 +434,182 @@ function createArabicWorksheet(
 
 async function startServer() {
   // Initialize SQLite database & seed defaults
-  getDb();
+  const db = getDb();
+  await autoHydrateFromExternalCloudOnBoot();
+  try {
+    await syncFirestoreOnBoot(db);
+    console.log('[Firestore] Boot synchronization completed.');
+  } catch (fsErr) {
+    console.warn('[Firestore] Boot synchronization warning:', fsErr);
+  }
 
   const app = express();
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+  const wsAdminClients = new WeakMap<WebSocket, boolean>();
+
+  function parseWsTokenFromReq(req: http.IncomingMessage): string | undefined {
+    try {
+      const parsed = new URL(req.url || '/', 'http://localhost');
+      const qpToken = parsed.searchParams.get('token');
+      if (qpToken) return qpToken;
+    } catch {
+      // ignore
+    }
+    const cookieHeader = req.headers.cookie;
+    if (!cookieHeader) return undefined;
+    const cookieName = getSessionCookieName();
+    for (const part of cookieHeader.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      if (part.slice(0, idx).trim() === cookieName) {
+        try {
+          return decodeURIComponent(part.slice(idx + 1).trim());
+        } catch {
+          return part.slice(idx + 1).trim();
+        }
+      }
+    }
+    return undefined;
+  }
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const url = request.url || '';
+    if (url === '/ws/sync' || url.startsWith('/ws/sync?')) {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    }
+  });
+
+  wss.on('connection', (ws, req) => {
+    const token = parseWsTokenFromReq(req);
+    const session = verifySessionToken(token);
+    const isAdmin = Boolean(session);
+    wsAdminClients.set(ws, isAdmin);
+
+    const mode = (getSettings().publicSyncMode ?? 'all_updates') as PublicSyncMode;
+    const revision = getLatestSyncRevision();
+    const events = isAdmin
+      ? listSyncEvents({ limit: 40 })
+      : mode === 'disabled'
+        ? []
+        : listSyncEvents({ onlyPublished: mode === 'published_only', limit: 40 });
+
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'sync:hello', revision, publicSyncMode: mode, events }));
+    }
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw || '{}'));
+        if (msg?.type === 'ping' && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong', revision: getLatestSyncRevision() }));
+        } else if (msg?.type === 'auth' && typeof msg.token === 'string') {
+          const authPayload = verifySessionToken(msg.token);
+          if (authPayload) {
+            wsAdminClients.set(ws, true);
+            ws.send(
+              JSON.stringify({
+                type: 'sync:hello',
+                revision: getLatestSyncRevision(),
+                publicSyncMode: getSettings().publicSyncMode ?? 'all_updates',
+                events: listSyncEvents({ limit: 40 }),
+              })
+            );
+          }
+        }
+      } catch {
+        // ignore invalid client frames
+      }
+    });
+  });
+
+  function emitSyncEvent(params: {
+    academicYearId?: number;
+    category: SyncEventCategory;
+    action: string;
+    admin?: AdminRequest['admin'];
+    actorUsername?: string;
+    actorName?: string;
+    actorRole?: AdminRole | 'public';
+    isPublished?: boolean;
+    classId?: number | null;
+    examId?: number | null;
+    subjectId?: number | null;
+    summary: string;
+  }): SyncEvent {
+    const event = insertSyncEvent({
+      academicYearId: params.academicYearId,
+      category: params.category,
+      action: params.action,
+      actorUsername: params.admin?.username ?? params.actorUsername ?? 'system',
+      actorName: params.admin?.fullName ?? params.actorName ?? params.actorUsername ?? 'النظام',
+      actorRole: params.admin?.role ?? params.actorRole ?? 'owner',
+      isPublished: params.isPublished,
+      classId: params.classId,
+      examId: params.examId,
+      subjectId: params.subjectId,
+      summary: params.summary,
+    });
+
+    const mode = (getSettings().publicSyncMode ?? 'all_updates') as PublicSyncMode;
+    const adminPayload = JSON.stringify({
+      type: 'sync:event',
+      revision: event.id,
+      publicSyncMode: mode,
+      event,
+    });
+    const revisionOnlyPayload = JSON.stringify({
+      type: 'sync:revision',
+      revision: event.id,
+      publicSyncMode: mode,
+      academicYearId: event.academicYearId,
+      category: event.category,
+      action: event.action,
+      isPublished: event.isPublished,
+    });
+
+    for (const client of wss.clients) {
+      if (client.readyState !== WebSocket.OPEN) continue;
+      const isClientAdmin = wsAdminClients.get(client) === true;
+      const canSeeEvent =
+        isClientAdmin ||
+        mode === 'all_updates' ||
+        (mode === 'published_only' && event.isPublished);
+      client.send(canSeeEvent ? adminPayload : revisionOnlyPayload);
+    }
+
+    return event;
+  }
+
+  function broadcastSettingsSync(): void {
+    const current = getSettings();
+    const mode = (current.publicSyncMode ?? 'all_updates') as PublicSyncMode;
+    const revision = getLatestSyncRevision();
+    for (const client of wss.clients) {
+      if (client.readyState !== WebSocket.OPEN) continue;
+      const isClientAdmin = wsAdminClients.get(client) === true;
+      const events = isClientAdmin
+        ? listSyncEvents({ limit: 40 })
+        : mode === 'disabled'
+          ? []
+          : listSyncEvents({ onlyPublished: mode === 'published_only', limit: 40 });
+      client.send(
+        JSON.stringify({
+          type: 'sync:settings',
+          revision,
+          publicSyncMode: mode,
+          settings: current,
+          events,
+        })
+      );
+    }
+  }
+
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '25mb' }));
+  app.use(createApiRateLimiter(300, 60_000));
   app.use(csrfOriginGuard);
   app.use(attachAdmin);
 
@@ -373,15 +617,69 @@ async function startServer() {
   fs.mkdirSync(uploadsDir, { recursive: true });
   app.use('/uploads', express.static(uploadsDir));
 
-  // Security headers
-  app.use((_req, res, next) => {
+  // Security headers (preserving iframe embedding & Google Sign-In popups)
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    const xfProto = req.headers['x-forwarded-proto'];
+    const proto = Array.isArray(xfProto) ? xfProto[0] : xfProto;
+    if (req.secure || (proto && proto.split(',')[0].trim().toLowerCase() === 'https')) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Idempotency deduplication for offline-sync & retry mutations
+  app.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const rawKey = req.headers['x-idempotency-key'];
+    const idemKey = typeof rawKey === 'string' ? rawKey.trim() : '';
+    if (!idemKey || idemKey.length < 8 || idemKey.length > 140) {
+      next();
+      return;
+    }
+
+    try {
+      const existing = getDb()
+        .prepare('SELECT method, path, status_code, response_json FROM idempotency_keys WHERE key = ?')
+        .get(idemKey) as
+        | { method: string; path: string; status_code: number; response_json: string }
+        | undefined;
+      if (existing && existing.method === req.method && existing.path === req.path) {
+        res.setHeader('X-Idempotent-Replay', 'true');
+        res.status(existing.status_code).json(JSON.parse(existing.response_json));
+        return;
+      }
+    } catch {
+      // fall through cleanly
+    }
+
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        try {
+          getDb()
+            .prepare(
+              `INSERT OR IGNORE INTO idempotency_keys (key, method, path, status_code, response_json)
+               VALUES (?, ?, ?, ?, ?)`
+            )
+            .run(idemKey, req.method, req.path, res.statusCode, JSON.stringify(body ?? {}));
+        } catch {
+          // ignore persistence error on idempotency cache
+        }
+      }
+      return origJson(body);
+    }) as typeof res.json;
     next();
   });
 
   // =========================================================================
-  // PUBLIC ROUTES (Student Results Portal + Announcements + Flask ZIP)
+  // PUBLIC ROUTES (Student Results Portal + Announcements + Live Sync Feed)
   // =========================================================================
 
   app.get('/api/public/bootstrap', (req, res) => {
@@ -396,6 +694,58 @@ async function startServer() {
     res.json({ settings, academicYears, currentYear, selectedYear, exams, announcements, classes });
   });
 
+  app.get('/api/public/download-app/info', (_req, res) => {
+    res.json(getAppApkMetadata());
+  });
+
+  app.get('/api/public/download-app', (_req, res) => {
+    const apkPath = resolveAppApkPath();
+    if (!apkPath) {
+      res.status(404).json({ error: 'ملف تثبيت التطبيق غير متوفر حالياً.' });
+      return;
+    }
+    res.setHeader('Content-Type', APP_APK_CONTENT_TYPE);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.download(apkPath, APP_APK_DOWNLOAD_FILENAME);
+  });
+
+  app.get('/api/public/sync-events', (req, res) => {
+    const yearId = req.query.yearId ? resolveAcademicYearId(req.query.yearId) : null;
+    const category = typeof req.query.category === 'string' ? req.query.category : null;
+    const limit = Number(req.query.limit ?? 35);
+    const mode = (getSettings().publicSyncMode ?? 'all_updates') as PublicSyncMode;
+    const revision = getLatestSyncRevision();
+
+    if (mode === 'disabled') {
+      res.json({ mode, revision, events: [] });
+      return;
+    }
+
+    const events = listSyncEvents({
+      academicYearId: yearId,
+      category,
+      onlyPublished: mode === 'published_only',
+      limit,
+    });
+    res.json({ mode, revision, events });
+  });
+
+  app.get('/api/admin/sync-events', requireAdmin, (req, res) => {
+    const yearId = req.query.yearId ? resolveAcademicYearId(req.query.yearId) : null;
+    const category = typeof req.query.category === 'string' ? req.query.category : null;
+    const limit = Number(req.query.limit ?? 50);
+    const mode = (getSettings().publicSyncMode ?? 'all_updates') as PublicSyncMode;
+    const revision = getLatestSyncRevision();
+    const events = listSyncEvents({
+      academicYearId: yearId,
+      category,
+      onlyPublished: false,
+      limit,
+    });
+    res.json({ mode, revision, events });
+  });
+
   app.get('/api/public/publish-link/:slug', (req, res) => {
     const link = getPublishLinkBySlug(req.params.slug);
     if (!link) {
@@ -405,7 +755,7 @@ async function startServer() {
     res.json({ link });
   });
 
-  app.post('/api/public/results', (req, res) => {
+  app.post('/api/public/results', async (req, res) => {
     const inquiryCode = String(req.body?.inquiryCode ?? '').trim();
     const rawExamId = String(req.body?.examId ?? '').trim();
     const publishSlug = String(req.body?.publishSlug ?? '').trim();
@@ -423,7 +773,7 @@ async function startServer() {
     }
 
     const db = getDb();
-    const studentRow = db
+    let studentRow = db
       .prepare(
         `SELECT st.id, st.academic_year_id as academicYearId, st.full_name as fullName, st.inquiry_code as inquiryCode,
                 st.class_id as classId, st.section_id as sectionId,
@@ -435,6 +785,17 @@ async function startServer() {
          WHERE st.inquiry_code = ? AND st.academic_year_id = ? AND st.is_active = 1`
       )
       .get(inquiryCode, yearId) as any;
+
+    if (!studentRow) {
+      try {
+        const fsStu = await fetchFirestoreStudent(inquiryCode);
+        if (fsStu) {
+          studentRow = ensureStudentInDatabase(db, fsStu, yearId);
+        }
+      } catch (fsErr) {
+        console.warn('Firestore student inquiry fallback warning:', fsErr);
+      }
+    }
 
     if (!studentRow) {
       res.status(404).json({
@@ -488,8 +849,16 @@ async function startServer() {
       });
 
       if (!allReport) {
-        res.status(404).json({
-          error: 'لا توجد نتائج منشورة لهذا الطالب في هذا العام الدراسي حتى الآن.',
+        res.json({
+          mode: 'registered_no_grades',
+          student: {
+            fullName: studentRow.fullName,
+            inquiryCode: studentRow.inquiryCode,
+            className: studentRow.className,
+            sectionName: studentRow.sectionName,
+          },
+          yearId,
+          message: 'تم التحقق من بيانات الطالب وجلبها بنجاح من قاعدة البيانات السحابية (Cloud Firestore). لم يتم رصد أو اعتماد كشف الدرجات بعد لهذا الامتحان من قِبل إدارة المدرسة.',
         });
         return;
       }
@@ -554,8 +923,18 @@ async function startServer() {
     });
 
     if (!report) {
-      res.status(404).json({
-        error: 'النتائج غير منشورة حالياً لهذا الامتحان. سيتم إعلانها فور اعتمادها من قبل الإدارة.',
+      res.json({
+        mode: 'registered_no_grades',
+        student: {
+          fullName: studentRow.fullName,
+          inquiryCode: studentRow.inquiryCode,
+          className: studentRow.className,
+          sectionName: studentRow.sectionName,
+        },
+        examName: exam.name,
+        examId: exam.id,
+        yearId,
+        message: `تم التحقق من بيانات الطالب وجلبها بنجاح من قاعدة البيانات السحابية (Cloud Firestore). لم تُعلن نتائج امتحان (${exam.name}) بعد. سيتم إعلانها فور اعتمادها من قبل الإدارة.`,
       });
       return;
     }
@@ -577,7 +956,7 @@ async function startServer() {
     const examId = isAllMode ? 0 : Number(rawExamId);
 
     const db = getDb();
-    const studentRow = db
+    let studentRow = db
       .prepare(
         `SELECT st.id, st.academic_year_id as academicYearId, st.full_name as fullName, st.inquiry_code as inquiryCode,
                 st.class_id as classId, st.section_id as sectionId,
@@ -589,6 +968,15 @@ async function startServer() {
          WHERE st.inquiry_code = ? AND st.academic_year_id = ? AND st.is_active = 1`
       )
       .get(inquiryCode, yearId) as any;
+
+    if (!studentRow) {
+      try {
+        const fsStu = await fetchFirestoreStudent(inquiryCode);
+        if (fsStu) studentRow = ensureStudentInDatabase(db, fsStu, yearId);
+      } catch (fsErr) {
+        console.warn('Firestore pdf sync warning:', fsErr);
+      }
+    }
 
     if (!studentRow) {
       res.status(404).json({ error: 'تعذر العثور على بطاقة الطالب.' });
@@ -675,6 +1063,97 @@ async function startServer() {
     sendAttachmentBuffer(res, pdfBuf, 'application/pdf', fname, `report-${studentRow.inquiryCode}-${examId}.pdf`);
   });
 
+  app.post('/api/public/attendance', async (req, res) => {
+    const inquiryCode = String(req.body?.inquiryCode ?? '').trim();
+    const yearId = resolveAcademicYearId(req.body?.yearId);
+    const yearObj = getAcademicYearById(yearId) ?? getCurrentAcademicYear();
+
+    if (!inquiryCode) {
+      res.status(400).json({ error: 'يرجى إدخال رقم الهوية الوطنية الخاص بالطالب.' });
+      return;
+    }
+
+    const db = getDb();
+    let studentRow = db
+      .prepare(
+        `SELECT st.id, st.academic_year_id as academicYearId, st.full_name as fullName, st.inquiry_code as inquiryCode,
+                st.class_id as classId, st.section_id as sectionId,
+                c.name as className, sec.name as sectionName
+         FROM students st
+         JOIN classes c ON c.id = st.class_id
+         JOIN sections sec ON sec.id = st.section_id
+         WHERE st.inquiry_code = ? AND st.academic_year_id = ? AND st.is_active = 1`
+      )
+      .get(inquiryCode, yearId) as
+      | {
+          id: number;
+          academicYearId: number;
+          fullName: string;
+          inquiryCode: string;
+          classId: number;
+          sectionId: number;
+          className: string;
+          sectionName: string;
+        }
+      | undefined;
+
+    if (!studentRow) {
+      try {
+        const fsStu = await fetchFirestoreStudent(inquiryCode);
+        if (fsStu) {
+          studentRow = ensureStudentInDatabase(db, fsStu, yearId);
+        }
+      } catch (fsErr) {
+        console.warn('Firestore attendance sync warning:', fsErr);
+      }
+    }
+
+    if (!studentRow) {
+      res.status(404).json({
+        error: 'لم يتم العثور على طالب مسجل برقم الهوية الوطنية المدخل في هذا العام الدراسي.',
+      });
+      return;
+    }
+
+    const config = getAttendanceConfig(yearId);
+    const publishedRows = listAttendanceRows(yearId, {
+      studentId: studentRow.id,
+      onlyPublished: true,
+    });
+    const publishedDirectRow =
+      listAttendanceDirectRows(yearId, {
+        studentId: studentRow.id,
+        onlyPublished: true,
+      })[0] ?? null;
+    const summary = computeStudentAttendanceSummary(
+      studentRow,
+      publishedRows,
+      config,
+      publishedDirectRow
+    );
+    const settings = getSettings();
+
+    const report: PublicAttendanceReport = {
+      schoolName: settings.schoolName,
+      republicHeader: settings.republicHeader,
+      ministryHeader: settings.ministryHeader,
+      directorate: settings.directorate,
+      academicYear: yearObj.name,
+      footerText: settings.footerText,
+      emblemUrl: settings.emblemUrl,
+      student: {
+        fullName: studentRow.fullName,
+        inquiryCode: studentRow.inquiryCode,
+        className: studentRow.className,
+        sectionName: studentRow.sectionName,
+      },
+      config,
+      summary,
+    };
+
+    res.json({ report, yearId });
+  });
+
   app.post('/api/public/objections', (req, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId);
     const inquiryCode = String(req.body?.inquiryCode ?? '').trim();
@@ -728,6 +1207,18 @@ async function startServer() {
       .run(yearId, student.id, subjectId, examId, publishedGrade.score, reason);
 
     recordAuditLog(inquiryCode, 'SUBMIT_OBJECTION', 'grade_objection', Number(info.lastInsertRowid), `تقديم اعتراض درجة للطالب ${student.fullName}`);
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'SUBMIT_OBJECTION',
+      actorUsername: inquiryCode,
+      actorName: student.fullName,
+      actorRole: 'public',
+      isPublished: false,
+      examId,
+      subjectId,
+      summary: `تقديم اعتراض درجة على مادة دراسية — الطالب ${student.fullName}`,
+    });
     triggerAutoBackupSnapshot();
     res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
   });
@@ -779,6 +1270,19 @@ async function startServer() {
       !verifyPassword(password, String(row.password_hash), String(row.password_salt))
     ) {
       const failInfo = recordFailedLogin(req, normalizedUsername);
+      try {
+        db.prepare(
+          `INSERT INTO login_attempts (username_or_email, auth_method, success, ip_address, user_agent, reason)
+           VALUES (?, 'password', 0, ?, ?, ?)`
+        ).run(
+          normalizedUsername.slice(0, 200),
+          getClientIp(req).slice(0, 100),
+          String(req.headers['user-agent'] || '').slice(0, 240),
+          !row ? 'اسم مستخدم غير موجود' : !Boolean(row.is_active) ? 'حساب معطل' : 'كلمة مرور خاطئة'
+        );
+      } catch {
+        // ignore logging failure
+      }
       res.status(401).json({
         error: failInfo.locked
           ? 'تم إيقاف المحاولات مؤقتاً لمدة 10 دقائق بسبب تكرار الأخطاء.'
@@ -809,6 +1313,19 @@ async function startServer() {
     const admin = mapAdminRow(updatedRow);
     const token = createSessionToken({ id: admin.id, username: admin.username, role: admin.role });
     setSessionCookie(req, res, token);
+    try {
+      db.prepare(
+        `INSERT INTO login_attempts (username_or_email, auth_method, success, ip_address, user_agent, reason)
+         VALUES (?, 'password', 1, ?, ?, ?)`
+      ).run(
+        admin.username.slice(0, 200),
+        getClientIp(req).slice(0, 100),
+        String(req.headers['user-agent'] || '').slice(0, 240),
+        `دخول ناجح (${admin.role})`
+      );
+    } catch {
+      // ignore logging failure
+    }
     recordAuditLog(
       admin.username,
       'LOGIN',
@@ -1035,8 +1552,13 @@ async function startServer() {
   // STUDENTS MANAGEMENT
   // =========================================================================
 
-  app.get('/api/admin/students', requireAdmin, (req: AdminRequest, res) => {
+  app.get('/api/admin/students', requireAdmin, async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.query.yearId);
+    try {
+      await syncFirestoreOnBoot(getDb());
+    } catch (fsErr) {
+      console.warn('Firestore student sync error on GET:', fsErr);
+    }
     const all = listStudents(yearId);
     if (req.admin!.role === 'teacher') {
       const assignments = req.admin!.assignments ?? [];
@@ -1067,7 +1589,7 @@ async function startServer() {
     res.json({ grades });
   });
 
-  app.post('/api/admin/students', requireAdmin, requirePerm('manageStudents'), (req: AdminRequest, res) => {
+  app.post('/api/admin/students', requireAdmin, requirePerm('manageStudents'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const fullName = String(req.body?.fullName ?? '').trim();
     const inquiryCode = String(req.body?.inquiryCode ?? '').trim();
@@ -1096,7 +1618,30 @@ async function startServer() {
           'INSERT INTO students (academic_year_id, full_name, inquiry_code, class_id, section_id, is_active, notes) VALUES (?, ?, ?, ?, ?, ?, ?)'
         )
         .run(yearId, fullName, inquiryCode, classId, sectionId, isActive, notes);
+
+      const cls = db.prepare('SELECT name FROM classes WHERE id = ?').get(classId) as any;
+      const secRow = db.prepare('SELECT name FROM sections WHERE id = ?').get(sectionId) as any;
+      saveFirestoreStudent({
+        inquiryCode,
+        fullName,
+        classId,
+        className: cls?.name,
+        sectionId,
+        sectionName: secRow?.name,
+        isActive: Boolean(isActive),
+        notes,
+      }).catch((err) => console.warn('Firestore save student error:', err));
+
       recordAuditLog(req.admin!.username, 'CREATE_STUDENT', 'student', Number(info.lastInsertRowid), `إضافة الطالب: ${fullName}`);
+      emitSyncEvent({
+        academicYearId: yearId,
+        category: 'students',
+        action: 'CREATE_STUDENT',
+        admin: req.admin,
+        isPublished: true,
+        classId,
+        summary: `إضافة طالب جديد: ${fullName}`,
+      });
       res.status(201).json({ id: Number(info.lastInsertRowid) });
     } catch (err: any) {
       if (String(err?.message).includes('UNIQUE')) {
@@ -1107,7 +1652,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/students/:id', requireAdmin, requirePerm('manageStudents'), (req: AdminRequest, res) => {
+  app.put('/api/admin/students/:id', requireAdmin, requirePerm('manageStudents'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const fullName = String(req.body?.fullName ?? '').trim();
     const inquiryCode = String(req.body?.inquiryCode ?? '').trim();
@@ -1144,7 +1689,30 @@ async function startServer() {
          SET full_name = ?, inquiry_code = ?, class_id = ?, section_id = ?, is_active = ?, notes = ?, updated_at = datetime('now')
          WHERE id = ?`
       ).run(fullName, inquiryCode, classId, sectionId, isActive, notes, id);
+
+      const cls = db.prepare('SELECT name FROM classes WHERE id = ?').get(classId) as any;
+      const secRow = db.prepare('SELECT name FROM sections WHERE id = ?').get(sectionId) as any;
+      saveFirestoreStudent({
+        inquiryCode,
+        fullName,
+        classId,
+        className: cls?.name,
+        sectionId,
+        sectionName: secRow?.name,
+        isActive: Boolean(isActive),
+        notes,
+      }).catch((err) => console.warn('Firestore update student error:', err));
+
       recordAuditLog(req.admin!.username, 'UPDATE_STUDENT', 'student', id, `تعديل بيانات الطالب: ${fullName}`);
+      emitSyncEvent({
+        academicYearId: existingStudent.academicYearId,
+        category: 'students',
+        action: 'UPDATE_STUDENT',
+        admin: req.admin,
+        isPublished: true,
+        classId,
+        summary: `تحديث بيانات الطالب: ${fullName}`,
+      });
       res.json({ ok: true });
     } catch (err: any) {
       if (String(err?.message).includes('UNIQUE')) {
@@ -1155,18 +1723,32 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/admin/students/:id', requireAdmin, requirePerm('manageStudents'), (req: AdminRequest, res) => {
+  app.delete('/api/admin/students/:id', requireAdmin, requirePerm('manageStudents'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const db = getDb();
-    const student = db.prepare('SELECT full_name as fullName FROM students WHERE id = ?').get(id) as
-      | { fullName: string }
+    const student = db.prepare('SELECT full_name as fullName, inquiry_code as inquiryCode FROM students WHERE id = ?').get(id) as
+      | { fullName: string; inquiryCode: string }
       | undefined;
     if (!student) {
       res.status(404).json({ error: 'الطالب غير موجود.' });
       return;
     }
     db.prepare('DELETE FROM students WHERE id = ?').run(id);
+
+    if (student.inquiryCode) {
+      deleteFirestoreStudent(student.inquiryCode).catch((err) =>
+        console.warn('Firestore delete student error:', err)
+      );
+    }
+
     recordAuditLog(req.admin!.username, 'DELETE_STUDENT', 'student', id, `حذف الطالب: ${student.fullName}`);
+    emitSyncEvent({
+      category: 'students',
+      action: 'DELETE_STUDENT',
+      admin: req.admin,
+      isPublished: true,
+      summary: `حذف سجل الطالب: ${student.fullName}`,
+    });
     res.json({ ok: true });
   });
 
@@ -1629,6 +2211,10 @@ async function startServer() {
       res.status(400).json({ error: 'يرجى إدخال اسم الصف.' });
       return;
     }
+    if (isLiteraryClassName(name)) {
+      res.status(400).json({ error: 'المدرسة تضم الصفوف العلمية فقط (الرابع العلمي، الخامس العلمي، السادس العلمي) ولا يُسمح بإضافة صفوف أدبية.' });
+      return;
+    }
     try {
       const info = getDb()
         .prepare('INSERT INTO classes (name, display_order, is_ministerial) VALUES (?, ?, ?)')
@@ -1647,6 +2233,10 @@ async function startServer() {
     const isMinisterial = name.includes('السادس');
     if (!name) {
       res.status(400).json({ error: 'يرجى إدخال اسم الصف.' });
+      return;
+    }
+    if (isLiteraryClassName(name)) {
+      res.status(400).json({ error: 'المدرسة تضم الصفوف العلمية فقط (الرابع العلمي، الخامس العلمي، السادس العلمي) ولا يُسمح بتسمية صف أدبي.' });
       return;
     }
     try {
@@ -2045,6 +2635,7 @@ async function startServer() {
     }
 
     let revertedCount = 0;
+    let publishedCount = 0;
     const selectExisting = db.prepare(
       'SELECT id, score, status, notes, published_at as publishedAt FROM grades WHERE student_id = ? AND subject_id = ? AND exam_id = ?'
     );
@@ -2079,6 +2670,9 @@ async function startServer() {
         if (resolution.revertedFromPublished) {
           revertedCount += 1;
         }
+        if (resolution.status === 'published') {
+          publishedCount += 1;
+        }
 
         const publishedAt =
           resolution.status === 'published'
@@ -2109,8 +2703,30 @@ async function startServer() {
           });
         }
       }
-    });
     tx();
+
+    // Sync saved grades to Cloud Firestore
+    try {
+      const getStudentCode = db.prepare('SELECT inquiry_code as inquiryCode, full_name as fullName FROM students WHERE id = ?');
+      for (const entry of validated) {
+        const sRow = getStudentCode.get(entry.studentId) as any;
+        if (sRow?.inquiryCode) {
+          saveFirestoreGrade({
+            inquiryCode: sRow.inquiryCode,
+            studentName: sRow.fullName,
+            subjectId,
+            subjectName: subject.name,
+            examId,
+            examName: exam.name,
+            score: entry.score,
+            status: entry.requestedStatus,
+            notes: entry.notes,
+          }).catch((err) => console.warn('Firestore grade sync error:', err));
+        }
+      }
+    } catch (fsGradeErr) {
+      console.warn('Firestore grade save sync error:', fsGradeErr);
+    }
 
     recordAuditLog(
       req.admin!.username,
@@ -2121,6 +2737,23 @@ async function startServer() {
         revertedCount > 0 ? ` — أُعيدت ${revertedCount} درجة منشورة إلى المسودة بعد تعديلها` : ''
       }`
     );
+    const hasPublishedResult = publishedCount > 0;
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'SAVE_GRADES',
+      admin: req.admin,
+      isPublished: hasPublishedResult,
+      examId,
+      subjectId,
+      summary: `تحديث ${validated.length} درجة لمادة ${subject.name} — ${exam.name}${
+        hasPublishedResult
+          ? ' (منشور)'
+          : revertedCount > 0
+            ? ' (مسودة بعد التعديل)'
+            : ' (مسودة)'
+      }`,
+    });
     triggerAutoBackupSnapshot();
 
     res.json({ ok: true, savedCount: validated.length, revertedCount });
@@ -2233,6 +2866,17 @@ async function startServer() {
       `${examId}:${subjectId}`,
       `تغيير حالة ${info.changes} درجة إلى "${targetStatus}"`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'BATCH_GRADE_STATUS',
+      admin: req.admin,
+      isPublished: targetStatus === 'published',
+      classId,
+      examId,
+      subjectId,
+      summary: `تحديث حالة ${info.changes} درجة (${examRow?.name || 'امتحان'}) إلى "${GRADE_STATUS_LABELS[targetStatus] || targetStatus}"`,
+    });
     triggerAutoBackupSnapshot();
 
     res.json({ ok: true, updatedCount: info.changes });
@@ -2297,6 +2941,16 @@ async function startServer() {
       `${examId}:${classId}`,
       `${targetStatus === 'published' ? 'نشر' : 'سحب'} جميع المواد (${subjectCountRow.c} مادة / ${info.changes} درجة)`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'PUBLISH_ALL_SUBJECTS',
+      admin: req.admin,
+      isPublished: targetStatus === 'published',
+      classId,
+      examId,
+      summary: `${targetStatus === 'published' ? 'نشر' : 'سحب'} نتائج جميع المواد (${subjectCountRow.c} مادة / ${info.changes} درجة)`,
+    });
     triggerAutoBackupSnapshot();
 
     res.json({
@@ -2396,6 +3050,16 @@ async function startServer() {
       `${classId}:${target}`,
       `احتساب تلقائي بأمر المدير (${calc.targetExamNames.join('، ')}) — تم حساب ${calc.entries.length} درجة، غير مكتمل: ${calc.skippedIncompleteCount}`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'CALCULATE_EFFORTS',
+      admin: req.admin,
+      isPublished: requestedStatus === 'published',
+      classId,
+      subjectId,
+      summary: `احتساب تلقائي للدرجات (${calc.targetExamNames.join('، ')}) لعدد ${calc.entries.length} درجة (${GRADE_STATUS_LABELS[requestedStatus]})`,
+    });
 
     res.json({
       ok: true,
@@ -2646,6 +3310,14 @@ async function startServer() {
       yearId,
       `حفظ التأهيل الوزاري للسادس يدوياً (${savedSubjects} مادة، ${savedOverall} قرار عام — الحالة: ${requestedStatus})`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'SAVE_GRADE6_QUALIFICATION',
+      admin: req.admin,
+      isPublished: requestedStatus === 'published',
+      summary: `تحديث التأهيل الوزاري للسادس (${savedSubjects} مادة، ${savedOverall} قرار عام — ${requestedStatus === 'published' ? 'منشور' : 'مسودة'})`,
+    });
     res.json({ ok: true, savedSubjects, savedOverall, status: requestedStatus });
   });
 
@@ -2791,6 +3463,15 @@ async function startServer() {
       `${yearId}:${classId}`,
       `احتساب التأهيل الوزاري للسادس بأمر المدير (ضابط ${yearObj.grade6MaxFailSubjects} دروس + ${yearObj.grade6DecisionBonus} درجات): مؤهل ${qualifiedCount}، غير مؤهل ${notQualifiedCount}، غير مكتمل ${incompleteCount}`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'CALCULATE_GRADE6_QUALIFICATION',
+      admin: req.admin,
+      isPublished: requestedStatus === 'published',
+      classId,
+      summary: `احتساب التأهيل الوزاري للسادس (${classInfo?.name || 'السادس'}): مؤهل ${qualifiedCount}، غير مؤهل ${notQualifiedCount}`,
+    });
 
     res.json({
       ok: true,
@@ -3041,6 +3722,14 @@ async function startServer() {
       yearId,
       `استيراد تأهيل السادس الوزاري لعدد ${validRows.length} طالب (الحالة: ${requestedStatus} — مرفوض: ${preview.invalidCount})`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'IMPORT_GRADE6_QUALIFICATION',
+      admin: req.admin,
+      isPublished: requestedStatus === 'published',
+      summary: `استيراد تأهيل السادس الوزاري لعدد ${validRows.length} طالب (${requestedStatus === 'published' ? 'منشور' : 'مسودة'})`,
+    });
     res.json({
       importedCount: validRows.length,
       rejectedCount: preview.invalidCount,
@@ -3234,6 +3923,14 @@ async function startServer() {
     })();
 
     recordAuditLog(req.admin!.username, 'SAVE_EXEMPTIONS', 'academic_year', yearId, `حفظ قرارات الإعفاء الفردي والعام (${entries.length} طالب)`);
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'SAVE_EXEMPTIONS',
+      admin: req.admin,
+      isPublished: targetStatus === 'published',
+      summary: `تحديث قرارات الإعفاء الفردي والعام لعدد ${entries.length} طالب (${targetStatus === 'published' ? 'منشور' : 'مسودة'})`,
+    });
     triggerAutoBackupSnapshot();
     res.json({ ok: true, savedCount: entries.length, status: targetStatus });
   });
@@ -3371,6 +4068,15 @@ async function startServer() {
       yearId,
       `احتساب الإعفاءات بأمر المدير (${schoolClass.name}): إعفاء عام (${generalExemptCount})، مواد فردية (${individualSubjectCount})`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'CALCULATE_EXEMPTIONS',
+      admin: req.admin,
+      isPublished: targetStatus === 'published',
+      classId,
+      summary: `احتساب الإعفاءات (${schoolClass.name}): إعفاء عام (${generalExemptCount})، مواد فردية (${individualSubjectCount})`,
+    });
     triggerAutoBackupSnapshot();
     res.json({
       ok: true,
@@ -3564,6 +4270,15 @@ async function startServer() {
     })();
 
     recordAuditLog(req.admin!.username, 'IMPORT_EXEMPTIONS', 'academic_year', yearId, `استيراد قرارات الإعفاء (${validRows.length} طالب)`);
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'IMPORT_EXEMPTIONS',
+      admin: req.admin,
+      isPublished: requestedStatus === 'published',
+      classId,
+      summary: `استيراد قرارات الإعفاء لعدد ${validRows.length} طالب (${requestedStatus === 'published' ? 'منشور' : 'مسودة'})`,
+    });
     triggerAutoBackupSnapshot();
     res.json({ importedCount: validRows.length, rejectedCount: preview.invalidCount });
   });
@@ -3942,6 +4657,16 @@ async function startServer() {
       `${student.id}:${subject.id}:${exam.id}`,
       `رصد كونترول (جاهزة للنشر): ${student.fullName} — ${subject.name} (${exam.name}): ${check.score}`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'CONTROL_SCAN_GRADE',
+      admin: req.admin,
+      isPublished: false,
+      examId: exam.id,
+      subjectId: subject.id,
+      summary: `رصد درجة كونترول (جاهزة للنشر) لمادة ${subject.name} — ${exam.name}`,
+    });
     triggerAutoBackupSnapshot();
 
     res.json({
@@ -3950,11 +4675,109 @@ async function startServer() {
         studentId: student.id,
         fullName: student.fullName,
         inquiryCode: student.inquiryCode,
+        className: student.className || '',
+        sectionName: student.sectionName || '',
         subjectName: subject.name,
         examName: exam.name,
         score: check.score,
         status: 'ready',
       },
+    });
+  });
+
+  app.post('/api/admin/control/publish', requireAdmin, requireManager, requirePerm('publishGrades'), (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const examId = Number(req.body?.examId);
+    const subjectId = req.body?.subjectId ? Number(req.body.subjectId) : null;
+    const classId = req.body?.classId ? Number(req.body.classId) : null;
+    const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+    const studentIdsRaw = Array.isArray(req.body?.studentIds)
+      ? req.body.studentIds.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n > 0)
+      : [];
+
+    if (!Number.isInteger(examId) || examId <= 0) {
+      res.status(400).json({ error: 'يرجى تحديد الامتحان المطلوب اعتماد نشره.' });
+      return;
+    }
+
+    const db = getDb();
+    const conditions: string[] = [
+      'academic_year_id = ?',
+      'exam_id = ?',
+      'score IS NOT NULL',
+      "status IN ('ready', 'draft', 'in_review')",
+    ];
+    const params: Array<number | string> = [yearId, examId];
+
+    if (subjectId && Number.isInteger(subjectId)) {
+      conditions.push('subject_id = ?');
+      params.push(subjectId);
+    }
+
+    if (studentIdsRaw.length > 0) {
+      const placeholders = studentIdsRaw.map(() => '?').join(', ');
+      conditions.push(`student_id IN (${placeholders})`);
+      params.push(...studentIdsRaw);
+    } else if (classId && Number.isInteger(classId)) {
+      if (sectionId && Number.isInteger(sectionId)) {
+        conditions.push(
+          'student_id IN (SELECT id FROM students WHERE academic_year_id = ? AND class_id = ? AND section_id = ? AND is_active = 1)'
+        );
+        params.push(yearId, classId, sectionId);
+      } else {
+        conditions.push(
+          'student_id IN (SELECT id FROM students WHERE academic_year_id = ? AND class_id = ? AND is_active = 1)'
+        );
+        params.push(yearId, classId);
+      }
+    } else {
+      conditions.push(
+        'student_id IN (SELECT id FROM students WHERE academic_year_id = ? AND is_active = 1)'
+      );
+      params.push(yearId);
+    }
+
+    const sql = `
+      UPDATE grades
+      SET status = 'published',
+          updated_by = ?,
+          updated_at = datetime('now'),
+          published_at = datetime('now')
+      WHERE ${conditions.join(' AND ')}
+    `;
+    const info = db.prepare(sql).run(req.admin!.username, ...params);
+
+    const examName = listExams(yearId).find((e) => e.id === examId)?.name || `امتحان ${examId}`;
+    const subjectName = subjectId
+      ? listSubjects(yearId).find((s) => s.id === subjectId)?.name || 'المادة'
+      : 'جميع المواد';
+
+    recordAuditLog(
+      req.admin!.username,
+      'CONTROL_PUBLISH_GRADES',
+      'exam',
+      `${examId}:${subjectId ?? 'all'}`,
+      `اعتماد نشر درجات الكونترول (${subjectName} — ${examName}): ${info.changes} درجة`
+    );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'CONTROL_PUBLISH_GRADES',
+      admin: req.admin,
+      isPublished: true,
+      ...(classId ? { classId } : {}),
+      examId,
+      ...(subjectId ? { subjectId } : {}),
+      summary: `تم اعتماد ونشر ${info.changes} درجة من قسم الكونترول (${subjectName} — ${examName})`,
+    });
+    triggerAutoBackupSnapshot();
+
+    res.json({
+      ok: true,
+      publishedCount: info.changes,
+      examName,
+      subjectName,
     });
   });
 
@@ -4041,6 +4864,19 @@ async function startServer() {
         ? `تعديل درجة الاعتراض #${id} إلى ${correctedScore} (غير مطابقة)`
         : `اعتماد مطابقة الدرجة للاعتراض #${id}`
     );
+    emitSyncEvent({
+      academicYearId: existing.academic_year_id,
+      category: 'grades',
+      action: 'RESOLVE_OBJECTION',
+      admin: req.admin,
+      isPublished: false,
+      examId: existing.exam_id,
+      subjectId: existing.subject_id,
+      summary:
+        status === 'mismatching'
+          ? `حسم اعتراض درجة #${id} بتعديل الدرجة (غير مطابقة)`
+          : `حسم اعتراض درجة #${id} باعتماد المطابقة`,
+    });
     triggerAutoBackupSnapshot();
     res.json({ ok: true });
   });
@@ -4071,6 +4907,14 @@ async function startServer() {
     }
 
     recordAuditLog(req.admin!.username, 'PUBLISH_OBJECTIONS', 'grade_objection', yearId, `نشر نتائج ${changes} اعتراض للطلبة`);
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'PUBLISH_OBJECTIONS',
+      admin: req.admin,
+      isPublished: true,
+      summary: `نشر نتائج ${changes} اعتراض للطلبة عبر البوابة`,
+    });
     res.json({ ok: true, publishedCount: changes });
   });
 
@@ -4177,6 +5021,14 @@ async function startServer() {
         'batch',
         `استيراد ${validRows.length} طالب دفعة واحدة (مرفوض: ${preview.invalidCount})`
       );
+      emitSyncEvent({
+        academicYearId: yearId,
+        category: 'students',
+        action: 'IMPORT_STUDENTS',
+        admin: req.admin,
+        isPublished: true,
+        summary: `استيراد وتحديث بيانات ${validRows.length} طالب دفعة واحدة`,
+      });
       triggerAutoBackupSnapshot();
       res.json({
         importedCount: validRows.length,
@@ -4272,6 +5124,14 @@ async function startServer() {
       'batch',
       `استيراد ${validRows.length} درجة (${requestedStatus === 'published' ? 'نشر مباشر' : 'مسودة'}) — مرفوض: ${preview.invalidCount}`
     );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'grades',
+      action: 'IMPORT_GRADES',
+      admin: req.admin,
+      isPublished: requestedStatus === 'published',
+      summary: `استيراد ${validRows.length} درجة من ملف إكسل (${requestedStatus === 'published' ? 'نشر مباشر' : 'مسودة'})`,
+    });
     triggerAutoBackupSnapshot();
     res.json({
       importedCount: validRows.length,
@@ -5217,6 +6077,1099 @@ async function startServer() {
     );
   });
 
+  // =========================================================================
+  // ATTENDANCE & ABSENCE WARNINGS (6-LESSON SYSTEM)
+  // =========================================================================
+
+  app.get('/api/admin/attendance/config', requireAdmin, requireManager, (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    res.json({ config: getAttendanceConfig(yearId), yearId });
+  });
+
+  app.put('/api/admin/attendance/config', requireAdmin, requireManager, (req: AdminRequest, res) => {
+    if (
+      req.admin!.role !== 'owner' &&
+      !hasPermission(req.admin!, 'manageSettings') &&
+      !hasPermission(req.admin!, 'manageStudents')
+    ) {
+      res.status(403).json({ error: 'ليست لديك صلاحية تعديل ضوابط الغياب والإنذارات.' });
+      return;
+    }
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const lessonsPerDay = Number(req.body?.lessonsPerDay ?? 6);
+    const absentLessonsToFullDay = Number(req.body?.absentLessonsToFullDay ?? 4);
+    const warning1Days = Number(req.body?.warning1Days ?? 5);
+    const warning2Days = Number(req.body?.warning2Days ?? 10);
+    const warning3Days = Number(req.body?.warning3Days ?? 15);
+
+    if (!Number.isFinite(lessonsPerDay) || lessonsPerDay < 1 || lessonsPerDay > 10) {
+      res.status(400).json({ error: 'عدد الدروس اليومية يجب أن يكون بين 1 و 10 دروس.' });
+      return;
+    }
+    if (
+      !Number.isFinite(absentLessonsToFullDay) ||
+      absentLessonsToFullDay < 1 ||
+      absentLessonsToFullDay > lessonsPerDay
+    ) {
+      res.status(400).json({
+        error: `عدد دروس الغياب المحتسبة كيوم واحد يجب أن يكون بين 1 و ${Math.round(lessonsPerDay)}.`,
+      });
+      return;
+    }
+    if (!Number.isFinite(warning1Days) || warning1Days < 1 || warning1Days > 180) {
+      res.status(400).json({ error: 'عدد أيام الإنذار الأولي غير صالح.' });
+      return;
+    }
+    if (!Number.isFinite(warning2Days) || warning2Days < warning1Days || warning2Days > 365) {
+      res.status(400).json({
+        error: 'عدد أيام الإنذار الثاني يجب أن يكون مساوياً أو أكبر من أيام الإنذار الأولي.',
+      });
+      return;
+    }
+    if (!Number.isFinite(warning3Days) || warning3Days < warning2Days || warning3Days > 365) {
+      res.status(400).json({
+        error: 'عدد أيام الإنذار الثالث النهائي يجب أن يكون مساوياً أو أكبر من أيام الإنذار الثاني.',
+      });
+      return;
+    }
+
+    const updated = updateAttendanceConfig(yearId, {
+      lessonsPerDay,
+      absentLessonsToFullDay,
+      warning1Days,
+      warning2Days,
+      warning3Days,
+    });
+    recordAuditLog(
+      req.admin!.username,
+      'UPDATE_ATTENDANCE_CONFIG',
+      'academic_year',
+      yearId,
+      `تحديث ضوابط الغياب: ${updated.lessonsPerDay} دروس يومياً، كل ${updated.absentLessonsToFullDay} دروس = يوم، إنذار أول (${updated.warning1Days} يوم)، إنذار ثانٍ (${updated.warning2Days} يوم)، إنذار ثالث نهائي (${updated.warning3Days} يوم)`
+    );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'attendance',
+      action: 'UPDATE_ATTENDANCE_CONFIG',
+      admin: req.admin,
+      isPublished: true,
+      summary: `تحديث ضوابط الغياب والإنذارات (إنذار أول ${updated.warning1Days}، ثانٍ ${updated.warning2Days}، ثالث نهائي ${updated.warning3Days} يوماً)`,
+    });
+    res.json({ config: updated });
+  });
+
+  app.get('/api/admin/attendance/daily', requireAdmin, requireManager, (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const dateParam = parseAttendanceDate(req.query.date) || new Date().toISOString().slice(0, 10);
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const rawSectionId = String(req.query.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+
+    const config = getAttendanceConfig(yearId);
+    let students = listStudents(yearId).filter((s) => s.isActive);
+    if (classId) students = students.filter((s) => s.classId === classId);
+    if (sectionId) students = students.filter((s) => s.sectionId === sectionId);
+    students = sortStudentsAlphabetically(students);
+
+    const allYearRows = listAttendanceRows(yearId, { classId, sectionId });
+    const allDirectRows = listAttendanceDirectRows(yearId, { classId, sectionId });
+    const directByStudent = new Map(allDirectRows.map((d) => [d.studentId, d]));
+    const rowsForDate = allYearRows.filter((r) => r.date === dateParam);
+
+    const rowsByStudentDate = new Map<number, typeof rowsForDate>();
+    for (const r of rowsForDate) {
+      const list = rowsByStudentDate.get(r.studentId) ?? [];
+      list.push(r);
+      rowsByStudentDate.set(r.studentId, list);
+    }
+
+    const rowsByStudentAll = new Map<number, typeof allYearRows>();
+    for (const r of allYearRows) {
+      const list = rowsByStudentAll.get(r.studentId) ?? [];
+      list.push(r);
+      rowsByStudentAll.set(r.studentId, list);
+    }
+
+    const dailyRows = students.map((st) => {
+      const dateRecords = rowsByStudentDate.get(st.id) ?? [];
+      const byLesson = new Map(dateRecords.map((r) => [r.lessonNumber, r]));
+      const lessons = Array.from({ length: config.lessonsPerDay }, (_, idx) => {
+        const lNum = idx + 1;
+        const rec = byLesson.get(lNum);
+        return rec
+          ? {
+              lessonNumber: lNum,
+              status: rec.status as 'absent' | 'leave',
+              reason: rec.reason || '',
+              publishStatus: rec.publishStatus,
+            }
+          : {
+              lessonNumber: lNum,
+              status: 'present' as const,
+              reason: '',
+            };
+      });
+      const notes = Array.from(
+        new Set(dateRecords.map((r) => r.notes?.trim()).filter(Boolean))
+      ).join(' · ');
+      const anyPublished = dateRecords.some((r) => r.publishStatus === 'published');
+      const anyDraft = dateRecords.some((r) => r.publishStatus === 'draft');
+      const publishStatus =
+        dateRecords.length === 0
+          ? 'none'
+          : anyPublished && anyDraft
+            ? 'mixed'
+            : anyPublished
+              ? 'published'
+              : 'draft';
+
+      const cumulative = computeStudentAttendanceSummary(
+        st,
+        rowsByStudentAll.get(st.id) ?? [],
+        config,
+        directByStudent.get(st.id) ?? null
+      );
+
+      return {
+        studentId: st.id,
+        fullName: st.fullName,
+        inquiryCode: st.inquiryCode,
+        classId: st.classId,
+        className: st.className || '',
+        sectionId: st.sectionId,
+        sectionName: st.sectionName || '',
+        lessons,
+        notes,
+        publishStatus,
+        cumulative: {
+          effectiveAbsentDays: cumulative.effectiveAbsentDays,
+          remainingAbsentLessons: cumulative.remainingAbsentLessons,
+          partialAbsentLessonsTotal: cumulative.partialAbsentLessonsTotal,
+          totalRawAbsentLessons: cumulative.totalRawAbsentLessons,
+          leaveDaysCount: cumulative.leaveDaysCount,
+          warningLevel: cumulative.warningLevel,
+          warningLabel: cumulative.warningLabel,
+        },
+      };
+    });
+
+    res.json({
+      date: dateParam,
+      dayName: getArabicDayName(dateParam),
+      config,
+      rows: dailyRows,
+    });
+  });
+
+  app.post('/api/admin/attendance/daily', requireAdmin, requireManager, requirePerm('manageStudents'), (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const parsedDate = parseAttendanceDate(req.body?.date);
+    if (!parsedDate) {
+      res.status(400).json({ error: 'تاريخ اليوم غير صالح.' });
+      return;
+    }
+
+    const publishNow = Boolean(req.body?.publishNow);
+    if (publishNow && !hasPermission(req.admin!, 'publishGrades')) {
+      res.status(403).json({ error: 'لا تملك صلاحية نشر الغيابات للبوابة العامة.' });
+      return;
+    }
+
+    const entriesRaw = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const config = getAttendanceConfig(yearId);
+    const validStudentIds = new Set(
+      listStudents(yearId)
+        .filter((s) => s.isActive)
+        .map((s) => s.id)
+    );
+
+    const cleanEntries: Array<{
+      studentId: number;
+      date: string;
+      notes?: string;
+      lessons: Array<{ lessonNumber: number; status: 'present' | 'absent' | 'leave'; reason?: string }>;
+    }> = [];
+
+    for (const item of entriesRaw) {
+      const sid = Number(item?.studentId);
+      if (!validStudentIds.has(sid)) continue;
+      const lessonsRaw = Array.isArray(item?.lessons) ? item.lessons : [];
+      const cleanLessons: Array<{
+        lessonNumber: number;
+        status: 'present' | 'absent' | 'leave';
+        reason?: string;
+      }> = [];
+      for (const l of lessonsRaw) {
+        const lNum = Math.round(Number(l?.lessonNumber));
+        if (lNum < 1 || lNum > config.lessonsPerDay) continue;
+        const st =
+          l?.status === 'absent' ? 'absent' : l?.status === 'leave' ? 'leave' : 'present';
+        cleanLessons.push({
+          lessonNumber: lNum,
+          status: st,
+          reason: st === 'present' ? '' : String(l?.reason ?? '').trim().slice(0, 120),
+        });
+      }
+      cleanEntries.push({
+        studentId: sid,
+        date: parsedDate,
+        notes: String(item?.notes ?? '').trim().slice(0, 200),
+        lessons: cleanLessons,
+      });
+    }
+
+    const result = upsertAttendanceBatch({
+      academicYearId: yearId,
+      actorUsername: req.admin!.username,
+      entries: cleanEntries,
+      publishStatus: publishNow ? 'published' : 'draft',
+    });
+
+    recordAuditLog(
+      req.admin!.username,
+      'SAVE_DAILY_ATTENDANCE',
+      'student_attendance',
+      parsedDate,
+      `حفظ سجل الغياب ليوم ${getArabicDayName(parsedDate)} (${parsedDate}): ${result.updatedExceptions} حصة غياب/إجازة (${publishNow ? 'منشور' : 'مسودة'})`
+    );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'attendance',
+      action: 'SAVE_DAILY_ATTENDANCE',
+      admin: req.admin,
+      isPublished: publishNow,
+      summary: `تحديث سجل الغياب اليومي ليوم ${getArabicDayName(parsedDate)} (${parsedDate}) — ${result.updatedExceptions} حصة (${publishNow ? 'منشور' : 'مسودة'})`,
+    });
+
+    res.json({ ok: true, date: parsedDate, ...result });
+  });
+
+  app.get('/api/admin/attendance/direct', requireAdmin, requireManager, (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const rawSectionId = String(req.query.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+
+    const config = getAttendanceConfig(yearId);
+    let students = listStudents(yearId).filter((s) => s.isActive);
+    if (classId) students = students.filter((s) => s.classId === classId);
+    if (sectionId) students = students.filter((s) => s.sectionId === sectionId);
+    students = sortStudentsAlphabetically(students);
+
+    const rawRows = listAttendanceRows(yearId, { classId, sectionId });
+    const directRows = listAttendanceDirectRows(yearId, { classId, sectionId });
+    const byStudentDaily = new Map<number, typeof rawRows>();
+    for (const r of rawRows) {
+      const list = byStudentDaily.get(r.studentId) ?? [];
+      list.push(r);
+      byStudentDaily.set(r.studentId, list);
+    }
+    const directByStudent = new Map(directRows.map((d) => [d.studentId, d]));
+
+    const rows = students.map((st) => {
+      const direct = directByStudent.get(st.id) ?? null;
+      const sum = computeStudentAttendanceSummary(
+        st,
+        byStudentDaily.get(st.id) ?? [],
+        config,
+        direct
+      );
+      return {
+        studentId: st.id,
+        fullName: st.fullName,
+        inquiryCode: st.inquiryCode,
+        classId: st.classId,
+        className: st.className || '',
+        sectionId: st.sectionId,
+        sectionName: st.sectionName || '',
+        fullAbsentDays: direct?.fullAbsentDays ?? 0,
+        absentLessons: direct?.absentLessons ?? 0,
+        leaveDays: direct?.leaveDays ?? 0,
+        notes: direct?.notes ?? '',
+        publishStatus: sum.directPublishStatus,
+        dailyFullAbsentDays: sum.dailyFullAbsentDays,
+        dailyPartialAbsentLessons: sum.dailyPartialAbsentLessons,
+      };
+    });
+
+    res.json({ config, rows });
+  });
+
+  app.post('/api/admin/attendance/direct', requireAdmin, requireManager, requirePerm('manageStudents'), (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const publishNow = Boolean(req.body?.publishNow);
+    if (publishNow && !hasPermission(req.admin!, 'publishGrades')) {
+      res.status(403).json({ error: 'لا تملك صلاحية نشر الغيابات للبوابة العامة.' });
+      return;
+    }
+
+    const entriesRaw = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const validStudentIds = new Set(
+      listStudents(yearId)
+        .filter((s) => s.isActive)
+        .map((s) => s.id)
+    );
+
+    const cleanEntries: Array<{
+      studentId: number;
+      fullAbsentDays: number;
+      absentLessons: number;
+      leaveDays: number;
+      notes?: string;
+    }> = [];
+
+    for (const item of entriesRaw) {
+      const sid = Number(item?.studentId);
+      if (!validStudentIds.has(sid)) continue;
+      const fullAbsentDays = Math.max(0, Math.min(365, Math.floor(Number(item?.fullAbsentDays) || 0)));
+      const absentLessons = Math.max(0, Math.min(2000, Math.floor(Number(item?.absentLessons) || 0)));
+      const leaveDays = Math.max(0, Math.min(365, Math.floor(Number(item?.leaveDays) || 0)));
+      cleanEntries.push({
+        studentId: sid,
+        fullAbsentDays,
+        absentLessons,
+        leaveDays,
+        notes: String(item?.notes ?? '').trim().slice(0, 200),
+      });
+    }
+
+    const result = upsertAttendanceDirectBatch({
+      academicYearId: yearId,
+      actorUsername: req.admin!.username,
+      entries: cleanEntries,
+      publishStatus: publishNow ? 'published' : 'draft',
+    });
+
+    recordAuditLog(
+      req.admin!.username,
+      'SAVE_DIRECT_ATTENDANCE',
+      'student_attendance_direct',
+      String(yearId),
+      `حفظ الرفع المباشر للغيابات (${result.upsertedCount} طالب مضاف/محدث، ${result.clearedCount} مسحوب — ${publishNow ? 'منشور' : 'مسودة'})`
+    );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'attendance',
+      action: 'SAVE_DIRECT_ATTENDANCE',
+      admin: req.admin,
+      isPublished: publishNow,
+      summary: `تحديث الرفع المباشر للغياب (${result.upsertedCount} طالب محدث، ${result.clearedCount} مسحوب — ${publishNow ? 'منشور' : 'مسودة'})`,
+    });
+
+    res.json({ ok: true, ...result });
+  });
+
+  app.get('/api/admin/attendance/direct/template.xlsx', requireAdmin, requireManager, (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const yearObj = getAcademicYearById(yearId) ?? getCurrentAcademicYear();
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const rawSectionId = String(req.query.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+
+    const config = getAttendanceConfig(yearId);
+    let scopedStudents = listStudents(yearId).filter((s) => s.isActive);
+    if (classId) scopedStudents = scopedStudents.filter((s) => s.classId === classId);
+    if (sectionId) scopedStudents = scopedStudents.filter((s) => s.sectionId === sectionId);
+    scopedStudents = sortStudentsAlphabetically(scopedStudents);
+
+    const directRows = listAttendanceDirectRows(yearId, { classId, sectionId });
+    const directByStudent = new Map(directRows.map((d) => [d.studentId, d]));
+
+    const sourceList =
+      scopedStudents.length > 0
+        ? scopedStudents
+        : [
+            {
+              id: 0,
+              fullName: 'حيدر علي حسين الكعبي',
+              inquiryCode: '2026101',
+              className: 'السادس العلمي',
+              sectionName: 'أ',
+            },
+          ];
+
+    const sheetRows = sourceList.map((st, idx) => {
+      const existing = st.id ? directByStudent.get(st.id) : undefined;
+      return {
+        'ت': idx + 1,
+        'اسم الطالب': st.fullName,
+        'رقم الهوية الوطنية': st.inquiryCode,
+        'الصف': st.className || '',
+        'الشعبة': st.sectionName || '',
+        'أيام الغياب الكاملة': existing ? existing.fullAbsentDays : 0,
+        'دروس الغياب (دون يوم كامل)': existing ? existing.absentLessons : 0,
+        'أيام الإجازة': existing ? existing.leaveDays : 0,
+        'السبب / ملاحظات': existing ? existing.notes : '',
+      };
+    });
+
+    const guideRows = [
+      {
+        'العمود': 'أيام الغياب الكاملة',
+        'الشرح': 'عدد الأيام التي غاب فيها الطالب يوماً كاملاً (مثلاً: 6). اتركه 0 أو فارغاً إذا لم يوجد.',
+      },
+      {
+        'العمود': 'دروس الغياب (دون يوم كامل)',
+        'الشرح': `فقط عدد الدروس المفردة التي غابها الطالب في أيام لم يغب فيها يوماً كاملاً (مثلاً: 40 درساً). النظام يحوّل كل ${config.absentLessonsToFullDay} دروس إلى يوم واحد ويجمعها مع أيام الغياب الكاملة.`,
+      },
+      {
+        'العمود': 'مثال توضيحي',
+        'الشرح': `إذا كان للطالب 6 أيام غياب كاملة و42 درساً (دون يوم كامل)، وكل ${config.absentLessonsToFullDay} دروس = يوم، يصبح الغياب المحتسب الإجمالي (16 يوماً و درسان).`,
+      },
+      {
+        'العمود': 'أيام الإجازة',
+        'الشرح': 'اختياري: تُوثّق للعرض ولا تدخل ضمن حساب الغياب أو الإنذارات.',
+      },
+    ];
+
+    const wb = XLSX.utils.book_new();
+    createArabicWorksheet(wb, 'رفع_الغياب_المباشر', sheetRows);
+    createArabicWorksheet(wb, 'تعليمات_الرفع_المباشر', guideRows);
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const fallbackClassName =
+      (classId ? listClasses().find((c) => c.id === classId)?.name : undefined) || 'جميع الصفوف';
+    const fallbackSectionName =
+      (sectionId ? listSections(yearId).find((s) => s.id === sectionId)?.name : undefined) || 'جميع الشعب';
+    const fname = buildScopedArabicFilename({
+      prefix: 'قالب_رفع_الغياب_المباشر',
+      academicYear: yearObj.name,
+      className: classId ? fallbackClassName : undefined,
+      sectionName: sectionId ? fallbackSectionName : undefined,
+      ext: 'xlsx',
+    });
+    sendAttachmentBuffer(
+      res,
+      buf,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      fname,
+      'attendance_direct_template.xlsx'
+    );
+  });
+
+  app.post('/api/admin/attendance/direct/import/preview', requireAdmin, requireManager, requirePerm('manageImportExport'), (req, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const classId = req.body?.classId ? Number(req.body.classId) : null;
+    const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+
+    const scopedStudents = listStudents(yearId).filter(
+      (st) => st.isActive && (!classId || st.classId === classId) && (!sectionId || st.sectionId === sectionId)
+    );
+
+    const preview = validateDirectAttendanceImportRows(rows, scopedStudents);
+    res.json({
+      totalRows: preview.rows.length,
+      validCount: preview.rows.filter((r) => r.valid).length,
+      invalidCount: preview.rows.filter((r) => !r.valid).length,
+      rows: preview.rows,
+    });
+  });
+
+  app.post('/api/admin/attendance/direct/import/commit', requireAdmin, requireManager, requirePerm('manageImportExport'), (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const classId = req.body?.classId ? Number(req.body.classId) : null;
+    const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const targetStatus: 'draft' | 'published' =
+      req.body?.targetStatus === 'published' && hasPermission(req.admin!, 'publishGrades')
+        ? 'published'
+        : 'draft';
+
+    if (req.body?.targetStatus === 'published' && !hasPermission(req.admin!, 'publishGrades')) {
+      res.status(403).json({ error: 'لا تملك صلاحية نشر سجلات الغياب مباشرة عند الاستيراد.' });
+      return;
+    }
+
+    const scopedStudents = listStudents(yearId).filter(
+      (st) => st.isActive && (!classId || st.classId === classId) && (!sectionId || st.sectionId === sectionId)
+    );
+
+    const preview = validateDirectAttendanceImportRows(rows, scopedStudents);
+    const validRows = preview.rows.filter((r) => r.valid && r.normalized);
+
+    const result = upsertAttendanceDirectBatch({
+      academicYearId: yearId,
+      actorUsername: req.admin!.username,
+      entries: validRows.map((r) => ({
+        studentId: r.normalized!.studentId,
+        fullAbsentDays: r.normalized!.fullAbsentDays,
+        absentLessons: r.normalized!.absentLessons,
+        leaveDays: r.normalized!.leaveDays,
+        notes: r.normalized!.notes,
+      })),
+      publishStatus: targetStatus,
+    });
+
+    recordAuditLog(
+      req.admin!.username,
+      'IMPORT_DIRECT_ATTENDANCE_EXCEL',
+      'student_attendance_direct',
+      String(classId || 'all'),
+      `استيراد الرفع المباشر للغياب (${validRows.length} طالب — ${result.upsertedCount} محدث — ${targetStatus === 'published' ? 'منشور' : 'مسودة'})`
+    );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'attendance',
+      action: 'IMPORT_DIRECT_ATTENDANCE_EXCEL',
+      admin: req.admin,
+      isPublished: targetStatus === 'published',
+      classId,
+      summary: `استيراد الرفع المباشر للغياب (${validRows.length} طالب — ${targetStatus === 'published' ? 'منشور' : 'مسودة'})`,
+    });
+
+    res.json({
+      ok: true,
+      importedStudents: validRows.length,
+      ...result,
+    });
+  });
+
+  app.get('/api/admin/attendance/summary', requireAdmin, requireManager, (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const rawSectionId = String(req.query.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+    const warningFilter = String(req.query.warningFilter ?? 'all').trim();
+    const search = String(req.query.search ?? '').trim();
+
+    const config = getAttendanceConfig(yearId);
+    let students = listStudents(yearId).filter((s) => s.isActive);
+    if (classId) students = students.filter((s) => s.classId === classId);
+    if (sectionId) students = students.filter((s) => s.sectionId === sectionId);
+    students = sortStudentsAlphabetically(students);
+
+    const rawRows = listAttendanceRows(yearId, { classId, sectionId });
+    const directRows = listAttendanceDirectRows(yearId, { classId, sectionId });
+    const directByStudent = new Map(directRows.map((d) => [d.studentId, d]));
+    const byStudent = new Map<number, typeof rawRows>();
+    for (const r of rawRows) {
+      const list = byStudent.get(r.studentId) ?? [];
+      list.push(r);
+      byStudent.set(r.studentId, list);
+    }
+
+    let summaries = students.map((st) =>
+      computeStudentAttendanceSummary(
+        st,
+        byStudent.get(st.id) ?? [],
+        config,
+        directByStudent.get(st.id) ?? null
+      )
+    );
+
+    const stats = {
+      totalStudents: summaries.length,
+      studentsWithAbsence: summaries.filter(
+        (s) => s.effectiveAbsentDays > 0 || s.remainingAbsentLessons > 0 || s.partialAbsentLessonsTotal > 0
+      ).length,
+      warning1Count: summaries.filter((s) => s.warningLevel === 'warning1').length,
+      warning2Count: summaries.filter((s) => s.warningLevel === 'warning2').length,
+      warning3Count: summaries.filter((s) => s.warningLevel === 'warning3').length,
+      warnedTotalCount: summaries.filter((s) => s.warningLevel !== 'none').length,
+      totalLeavesStudents: summaries.filter((s) => s.leaveDaysCount > 0 || s.totalLeaveLessons > 0).length,
+      draftCount: summaries.filter(
+        (s) => s.publishStatus === 'draft' || s.publishStatus === 'mixed'
+      ).length,
+    };
+
+    if (warningFilter === 'warning1') {
+      summaries = summaries.filter((s) => s.warningLevel === 'warning1');
+    } else if (warningFilter === 'warning2') {
+      summaries = summaries.filter((s) => s.warningLevel === 'warning2');
+    } else if (warningFilter === 'warning3') {
+      summaries = summaries.filter((s) => s.warningLevel === 'warning3');
+    } else if (warningFilter === 'any_warning') {
+      summaries = summaries.filter((s) => s.warningLevel !== 'none');
+    } else if (warningFilter === 'has_absence') {
+      summaries = summaries.filter(
+        (s) =>
+          s.effectiveAbsentDays > 0 ||
+          s.remainingAbsentLessons > 0 ||
+          s.partialAbsentLessonsTotal > 0 ||
+          s.leaveDaysCount > 0 ||
+          s.totalLeaveLessons > 0
+      );
+    } else if (warningFilter === 'unpublished') {
+      summaries = summaries.filter(
+        (s) => s.publishStatus === 'draft' || s.publishStatus === 'mixed'
+      );
+    }
+
+    if (search) {
+      const normSearch = normalizeArabicText(normalizeArabicIndicDigits(search));
+      summaries = summaries.filter(
+        (s) =>
+          normalizeArabicText(s.fullName).includes(normSearch) ||
+          normalizeArabicIndicDigits(s.inquiryCode).includes(normSearch)
+      );
+    }
+
+    res.json({ config, summaries, stats });
+  });
+
+  app.get('/api/admin/attendance/student/:id', requireAdmin, requireManager, (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const yearObj = getAcademicYearById(yearId) ?? getCurrentAcademicYear();
+    const studentId = Number(req.params.id);
+    const student = listStudents(yearId).find((s) => s.id === studentId);
+    if (!student) {
+      res.status(404).json({ error: 'الطالب غير موجود في هذا العام الدراسي.' });
+      return;
+    }
+
+    const config = getAttendanceConfig(yearId);
+    const rows = listAttendanceRows(yearId, { studentId: student.id });
+    const directRow = listAttendanceDirectRows(yearId, { studentId: student.id })[0] ?? null;
+    const summary = computeStudentAttendanceSummary(student, rows, config, directRow);
+    const settings = getSettings();
+
+    const report: PublicAttendanceReport = {
+      schoolName: settings.schoolName,
+      republicHeader: settings.republicHeader,
+      ministryHeader: settings.ministryHeader,
+      directorate: settings.directorate,
+      academicYear: yearObj.name,
+      footerText: settings.footerText,
+      emblemUrl: settings.emblemUrl,
+      student: {
+        fullName: student.fullName,
+        inquiryCode: student.inquiryCode,
+        className: student.className || '',
+        sectionName: student.sectionName || '',
+      },
+      config,
+      summary,
+    };
+
+    res.json({ report });
+  });
+
+  app.post('/api/admin/attendance/publish', requireAdmin, requireManager, requirePerm('publishGrades'), (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const publishStatus: 'published' | 'draft' =
+      req.body?.publishStatus === 'draft' ? 'draft' : 'published';
+    const classId = req.body?.classId ? Number(req.body.classId) : null;
+    const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+    const date = req.body?.date ? parseAttendanceDate(req.body.date) || undefined : undefined;
+    const onlyWarned = String(req.body?.onlyWarned ?? '').trim();
+
+    let targetStudentIds: number[] | undefined = Array.isArray(req.body?.studentIds)
+      ? req.body.studentIds.map((id: unknown) => Number(id)).filter((n: number) => n > 0)
+      : undefined;
+
+    if (onlyWarned) {
+      const config = getAttendanceConfig(yearId);
+      let students = listStudents(yearId).filter((s) => s.isActive);
+      if (classId) students = students.filter((s) => s.classId === classId);
+      if (sectionId) students = students.filter((s) => s.sectionId === sectionId);
+      const allRows = listAttendanceRows(yearId, { classId, sectionId });
+      const allDirect = listAttendanceDirectRows(yearId, { classId, sectionId });
+      const directByStudent = new Map(allDirect.map((d) => [d.studentId, d]));
+      targetStudentIds = students
+        .filter((st) => {
+          const sum = computeStudentAttendanceSummary(
+            st,
+            allRows.filter((r) => r.studentId === st.id),
+            config,
+            directByStudent.get(st.id) ?? null
+          );
+          if (onlyWarned === 'warning1') return sum.warningLevel === 'warning1';
+          if (onlyWarned === 'warning2') return sum.warningLevel === 'warning2';
+          if (onlyWarned === 'warning3') return sum.warningLevel === 'warning3';
+          return sum.warningLevel !== 'none';
+        })
+        .map((st) => st.id);
+
+      if (targetStudentIds.length === 0) {
+        res.json({ ok: true, updatedCount: 0, message: 'لا يوجد طلبة ضمن نطاق الإنذار المحدد.' });
+        return;
+      }
+    }
+
+    const updatedCount = setAttendancePublishStatus({
+      academicYearId: yearId,
+      publishStatus,
+      studentIds: targetStudentIds,
+      date,
+      classId,
+      sectionId,
+    });
+
+    recordAuditLog(
+      req.admin!.username,
+      publishStatus === 'published' ? 'PUBLISH_ATTENDANCE' : 'UNPUBLISH_ATTENDANCE',
+      'student_attendance',
+      String(classId || 'all'),
+      `${publishStatus === 'published' ? 'نشر' : 'سحب نشر'} سجلات الغياب (${updatedCount} سجل)`
+    );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'attendance',
+      action: publishStatus === 'published' ? 'PUBLISH_ATTENDANCE' : 'UNPUBLISH_ATTENDANCE',
+      admin: req.admin,
+      isPublished: publishStatus === 'published',
+      classId,
+      summary: `${publishStatus === 'published' ? 'نشر' : 'سحب نشر'} سجلات الغياب والإنذارات (${updatedCount} سجل)`,
+    });
+
+    res.json({ ok: true, updatedCount });
+  });
+
+  app.get('/api/admin/attendance/template.xlsx', requireAdmin, requireManager, (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const yearObj = getAcademicYearById(yearId) ?? getCurrentAcademicYear();
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const rawSectionId = String(req.query.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+    const targetDate = parseAttendanceDate(req.query.date) || new Date().toISOString().slice(0, 10);
+
+    const config = getAttendanceConfig(yearId);
+    let scopedStudents = listStudents(yearId).filter((s) => s.isActive);
+    if (classId) scopedStudents = scopedStudents.filter((s) => s.classId === classId);
+    if (sectionId) scopedStudents = scopedStudents.filter((s) => s.sectionId === sectionId);
+    scopedStudents = sortStudentsAlphabetically(scopedStudents);
+
+    const fallbackClassName =
+      (classId ? listClasses().find((c) => c.id === classId)?.name : undefined) || 'جميع الصفوف';
+    const fallbackSectionName =
+      (sectionId ? listSections(yearId).find((s) => s.id === sectionId)?.name : undefined) || 'جميع الشعب';
+
+    const existingForDate = listAttendanceRows(yearId, {
+      date: targetDate,
+      classId,
+      sectionId,
+    });
+
+    const sourceList =
+      scopedStudents.length > 0
+        ? scopedStudents
+        : [
+            {
+              id: 0,
+              fullName: 'حيدر علي حسين الكعبي',
+              inquiryCode: '2026101',
+              className: 'السادس العلمي',
+              sectionName: 'أ',
+            },
+          ];
+
+    const sheetRows = sourceList.map((st, idx) => {
+      const dateRows = st.id ? existingForDate.filter((r) => r.studentId === st.id) : [];
+      const row: Record<string, string | number> = {
+        'ت': idx + 1,
+        'اسم الطالب': st.fullName,
+        'رقم الهوية الوطنية': st.inquiryCode,
+        'الصف': st.className || '',
+        'الشعبة': st.sectionName || '',
+        'التاريخ': targetDate,
+      };
+      for (let l = 1; l <= config.lessonsPerDay; l++) {
+        const rec = dateRows.find((r) => r.lessonNumber === l);
+        row[`الدرس ${l}`] = rec
+          ? rec.status === 'leave'
+            ? rec.reason
+              ? `إجازة: ${rec.reason}`
+              : 'إجازة'
+            : rec.reason
+              ? `غ - ${rec.reason}`
+              : 'غ'
+          : '';
+      }
+      row['الغياب اليومي'] = '';
+      row['السبب'] = '';
+      row['ملاحظات'] = Array.from(new Set(dateRows.map((r) => r.notes).filter(Boolean))).join(' · ');
+      return row;
+    });
+
+    const guideRows = [
+      {
+        'الحقل / الرمز': 'خلية فارغة أو ح أو حاضر',
+        'طريقة العمل في النظام': 'يُسجل الطالب حاضراً تلقائياً في ذلك الدرس دون الحاجة لكتابة أي شيء.',
+      },
+      {
+        'الحقل / الرمز': 'غ أو غياب',
+        'طريقة العمل في النظام': 'يُسجل غياباً في الدرس المحدد (مثال: غ أو غياب أو غ - هروب أو غياب: طرد).',
+      },
+      {
+        'الحقل / الرمز': 'هروب أو طرد أو تأخر',
+        'طريقة العمل في النظام': 'تُسجل مباشرة كغياب مع تثبيت السبب تلقائياً في ذلك الدرس.',
+      },
+      {
+        'الحقل / الرمز': 'إجازة أو إجازة مرضية أو إجازة رسمية',
+        'طريقة العمل في النظام': 'تُسجل كإجازة رسمية وتظهر للطالب ولا تُحسب ضمن أيام أو دروس الغياب ولا تؤثر على الإنذار.',
+      },
+      {
+        'الحقل / الرمز': 'عمود الغياب اليومي',
+        'طريقة العمل في النظام': 'اختياري: اكتب «غ» أو «إجازة» أو عدد الدروس (1-6) لتطبيقه على جميع الدروس ما لم تُحدد خلايا الدروس.',
+      },
+      {
+        'الحقل / الرمز': 'قاعدة احتساب اليوم',
+        'طريقة العمل في النظام': `كل ${config.absentLessonsToFullDay} دروس غياب تُحتسب يوماً واحداً، والإنذار الأولي عند ${config.warning1Days} أيام، والثاني عند ${config.warning2Days} أيام، والثالث النهائي عند ${config.warning3Days} يوماً.`,
+      },
+    ];
+
+    const wb = XLSX.utils.book_new();
+    createArabicWorksheet(wb, 'سجل الغياب للاستيراد', sheetRows);
+    createArabicWorksheet(wb, 'تعليمات_الاستيراد', guideRows);
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const fname = buildScopedArabicFilename({
+      prefix: `قالب_غياب_${targetDate}`,
+      academicYear: yearObj.name,
+      className: classId ? fallbackClassName : undefined,
+      sectionName: sectionId ? fallbackSectionName : undefined,
+      ext: 'xlsx',
+    });
+    sendAttachmentBuffer(
+      res,
+      buf,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      fname,
+      `attendance_template_${targetDate}.xlsx`
+    );
+  });
+
+  app.post('/api/admin/attendance/import/preview', requireAdmin, requireManager, requirePerm('manageImportExport'), (req, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const classId = req.body?.classId ? Number(req.body.classId) : null;
+    const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+    const defaultDate = parseAttendanceDate(req.body?.defaultDate) || undefined;
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+
+    const config = getAttendanceConfig(yearId);
+    const scopedStudents = listStudents(yearId).filter(
+      (st) => st.isActive && (!classId || st.classId === classId) && (!sectionId || st.sectionId === sectionId)
+    );
+
+    const preview = validateAttendanceImportRows(rows, scopedStudents, config, defaultDate);
+    res.json({
+      totalRows: preview.rows.length,
+      validCount: preview.rows.filter((r) => r.valid).length,
+      invalidCount: preview.rows.filter((r) => !r.valid).length,
+      rows: preview.rows,
+    });
+  });
+
+  app.post('/api/admin/attendance/import/commit', requireAdmin, requireManager, requirePerm('manageImportExport'), (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const classId = req.body?.classId ? Number(req.body.classId) : null;
+    const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+    const defaultDate = parseAttendanceDate(req.body?.defaultDate) || undefined;
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const targetStatus: 'draft' | 'published' =
+      req.body?.targetStatus === 'published' && hasPermission(req.admin!, 'publishGrades')
+        ? 'published'
+        : 'draft';
+
+    if (req.body?.targetStatus === 'published' && !hasPermission(req.admin!, 'publishGrades')) {
+      res.status(403).json({ error: 'لا تملك صلاحية نشر سجلات الغياب مباشرة عند الاستيراد.' });
+      return;
+    }
+
+    const config = getAttendanceConfig(yearId);
+    const scopedStudents = listStudents(yearId).filter(
+      (st) => st.isActive && (!classId || st.classId === classId) && (!sectionId || st.sectionId === sectionId)
+    );
+
+    const preview = validateAttendanceImportRows(rows, scopedStudents, config, defaultDate);
+    const validRows = preview.rows.filter((r) => r.valid && r.normalized);
+
+    const result = upsertAttendanceBatch({
+      academicYearId: yearId,
+      actorUsername: req.admin!.username,
+      entries: validRows.map((r) => ({
+        studentId: r.normalized!.studentId,
+        date: r.normalized!.date,
+        notes: r.normalized!.notes,
+        lessons: r.normalized!.lessons,
+      })),
+      publishStatus: targetStatus,
+    });
+
+    recordAuditLog(
+      req.admin!.username,
+      'IMPORT_ATTENDANCE_EXCEL',
+      'student_attendance',
+      String(classId || 'all'),
+      `استيراد سجل الغياب (${validRows.length} سجل يومي — ${result.updatedExceptions} حصة غياب/إجازة — ${targetStatus === 'published' ? 'منشور' : 'مسودة'})`
+    );
+    emitSyncEvent({
+      academicYearId: yearId,
+      category: 'attendance',
+      action: 'IMPORT_ATTENDANCE_EXCEL',
+      admin: req.admin,
+      isPublished: targetStatus === 'published',
+      classId,
+      summary: `استيراد سجل الغياب اليومي (${validRows.length} يوم — ${targetStatus === 'published' ? 'منشور' : 'مسودة'})`,
+    });
+
+    res.json({
+      ok: true,
+      importedDays: validRows.length,
+      ...result,
+    });
+  });
+
+  app.get('/api/admin/attendance/export.xlsx', requireAdmin, requireManager, requirePerm('manageImportExport'), (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const yearObj = getAcademicYearById(yearId) ?? getCurrentAcademicYear();
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const rawSectionId = String(req.query.sectionId ?? 'all').trim();
+    const sectionId = rawSectionId && rawSectionId !== 'all' ? Number(rawSectionId) : null;
+
+    const config = getAttendanceConfig(yearId);
+    let students = listStudents(yearId).filter((s) => s.isActive);
+    if (classId) students = students.filter((s) => s.classId === classId);
+    if (sectionId) students = students.filter((s) => s.sectionId === sectionId);
+    students = sortStudentsAlphabetically(students);
+
+    const rawRows = listAttendanceRows(yearId, { classId, sectionId });
+    const directRows = listAttendanceDirectRows(yearId, { classId, sectionId });
+    const directByStudent = new Map(directRows.map((d) => [d.studentId, d]));
+    const byStudent = new Map<number, typeof rawRows>();
+    for (const r of rawRows) {
+      const list = byStudent.get(r.studentId) ?? [];
+      list.push(r);
+      byStudent.set(r.studentId, list);
+    }
+
+    const summaries = students.map((st) =>
+      computeStudentAttendanceSummary(
+        st,
+        byStudent.get(st.id) ?? [],
+        config,
+        directByStudent.get(st.id) ?? null
+      )
+    );
+
+    const summarySheetRows = summaries.map((sum, idx) => ({
+      'ت': idx + 1,
+      'اسم الطالب': sum.fullName,
+      'رقم الهوية الوطنية': sum.inquiryCode,
+      'الصف': sum.className,
+      'الشعبة': sum.sectionName,
+      'الغياب المحتسب (الإجمالي)': formatAbsenceDurationArabic(
+        sum.effectiveAbsentDays,
+        sum.remainingAbsentLessons
+      ),
+      'أيام الغياب المحتسبة': sum.effectiveAbsentDays,
+      'دروس الغياب المتبقية': sum.remainingAbsentLessons,
+      'أيام الغياب الكاملة': sum.fullAbsentDays,
+      'دروس الغياب (دون يوم كامل)': sum.partialAbsentLessonsTotal,
+      'أيام الإجازة (غير محتسبة)': sum.leaveDaysCount,
+      'حالة الإنذار': sum.warningLabel,
+      'حالة النشر':
+        sum.publishStatus === 'published'
+          ? 'منشور'
+          : sum.publishStatus === 'mixed'
+            ? 'منشور جزئياً'
+            : sum.publishStatus === 'draft'
+              ? 'مسودة'
+              : '—',
+    }));
+
+    const detailSheetRows: Array<Record<string, string | number>> = [];
+    for (const sum of summaries) {
+      for (const day of sum.days) {
+        const row: Record<string, string | number> = {
+          'اسم الطالب': sum.fullName,
+          'رقم الهوية الوطنية': sum.inquiryCode,
+          'الصف': sum.className,
+          'الشعبة': sum.sectionName,
+          'اليوم': day.dayName,
+          'التاريخ': day.date,
+        };
+        for (const l of day.lessons) {
+          row[`الدرس ${l.lessonNumber}`] =
+            l.status === 'absent'
+              ? l.reason
+                ? `غياب (${l.reason})`
+                : 'غياب'
+              : l.status === 'leave'
+                ? l.reason
+                  ? `إجازة (${l.reason})`
+                  : 'إجازة'
+                : 'حاضر';
+        }
+        row['الاحتساب'] = day.countedAsFullDay
+          ? 'يوم غياب كامل'
+          : day.partialAbsentLessons > 0
+            ? `${day.partialAbsentLessons} دروس غياب`
+            : 'إجازة (لا تُحسب غياباً)';
+        row['الأسباب'] = day.reasonsText || '—';
+        row['حالة النشر'] =
+          day.publishStatus === 'published'
+            ? 'منشور'
+            : day.publishStatus === 'mixed'
+              ? 'جزئي'
+              : 'مسودة';
+        detailSheetRows.push(row);
+      }
+    }
+
+    const directExportRows = summaries
+      .filter((sum) => sum.hasDirectRecord)
+      .map((sum) => ({
+        'اسم الطالب': sum.fullName,
+        'رقم الهوية الوطنية': sum.inquiryCode,
+        'الصف': sum.className,
+        'الشعبة': sum.sectionName,
+        'أيام الغياب الكاملة (مباشر)': sum.directFullAbsentDays,
+        'دروس الغياب دون يوم كامل (مباشر)': sum.directAbsentLessons,
+        'أيام الإجازة (مباشر)': sum.directLeaveDays,
+        'السبب / ملاحظات': sum.directNotes || '—',
+        'حالة النشر': sum.directPublishStatus === 'published' ? 'منشور' : 'مسودة',
+      }));
+
+    const wb = XLSX.utils.book_new();
+    createArabicWorksheet(wb, 'ملخص الغياب والإنذارات', summarySheetRows, [
+      'ت',
+      'اسم الطالب',
+      'رقم الهوية الوطنية',
+      'الصف',
+      'الشعبة',
+      'الغياب المحتسب (الإجمالي)',
+      'أيام الغياب الكاملة',
+      'دروس الغياب (دون يوم كامل)',
+      'حالة الإنذار',
+    ]);
+    createArabicWorksheet(wb, 'التفاصيل اليومية للدروس', detailSheetRows, [
+      'اسم الطالب',
+      'رقم الهوية الوطنية',
+      'اليوم',
+      'التاريخ',
+      'الاحتساب',
+      'الأسباب',
+    ]);
+    if (directExportRows.length > 0) {
+      createArabicWorksheet(wb, 'الرصيد المباشر للأيام والدروس', directExportRows);
+    }
+
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const clsName = classId ? listClasses().find((c) => c.id === classId)?.name : 'جميع الصفوف';
+    const secName = sectionId ? listSections(yearId).find((s) => s.id === sectionId)?.name : undefined;
+    const fname = buildScopedArabicFilename({
+      prefix: 'سجل_الغيابات_والإنذارات',
+      academicYear: yearObj.name,
+      className: clsName,
+      sectionName: secName,
+      ext: 'xlsx',
+    });
+    sendAttachmentBuffer(
+      res,
+      buf,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      fname,
+      'attendance_report.xlsx'
+    );
+  });
+
   app.post('/api/admin/upload-emblem', requireAdmin, requirePerm('manageSettings'), (req: AdminRequest, res) => {
     const dataUrl = String(req.body?.dataUrl ?? '');
     const match = /^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl);
@@ -5341,6 +7294,13 @@ async function startServer() {
       .prepare('INSERT INTO announcements (title, body, publish_date, status, created_by) VALUES (?, ?, ?, ?, ?)')
       .run(title, body, publishDate, status, req.admin!.username);
     recordAuditLog(req.admin!.username, 'CREATE_ANNOUNCEMENT', 'announcement', Number(info.lastInsertRowid), title);
+    emitSyncEvent({
+      category: 'announcements',
+      action: 'CREATE_ANNOUNCEMENT',
+      admin: req.admin,
+      isPublished: status === 'published',
+      summary: `نشر إعلان مدرسي: ${title}`,
+    });
     res.status(201).json({ id: Number(info.lastInsertRowid) });
   });
 
@@ -5360,6 +7320,13 @@ async function startServer() {
       .prepare('UPDATE announcements SET title = ?, body = ?, publish_date = ?, status = ? WHERE id = ?')
       .run(title, body, publishDate, status, id);
     recordAuditLog(req.admin!.username, 'UPDATE_ANNOUNCEMENT', 'announcement', id, title);
+    emitSyncEvent({
+      category: 'announcements',
+      action: 'UPDATE_ANNOUNCEMENT',
+      admin: req.admin,
+      isPublished: status === 'published',
+      summary: `تحديث إعلان مدرسي: ${title}`,
+    });
     res.json({ ok: true });
   });
 
@@ -5367,6 +7334,13 @@ async function startServer() {
     const id = Number(req.params.id);
     getDb().prepare('DELETE FROM announcements WHERE id = ?').run(id);
     recordAuditLog(req.admin!.username, 'DELETE_ANNOUNCEMENT', 'announcement', id, 'حذف إعلان مدرسي');
+    emitSyncEvent({
+      category: 'announcements',
+      action: 'DELETE_ANNOUNCEMENT',
+      admin: req.admin,
+      isPublished: true,
+      summary: 'حذف إعلان مدرسي',
+    });
     res.json({ ok: true });
   });
 
@@ -5416,6 +7390,7 @@ async function startServer() {
       'ministrySealUrl',
       'primaryColor',
       'accentColor',
+      'publicSyncMode',
     ] as const;
 
     const db = getDb();
@@ -5425,12 +7400,24 @@ async function startServer() {
     const tx = db.transaction(() => {
       for (const k of allowedKeys) {
         if (typeof req.body?.[k] === 'string') {
-          stmt.run(k, req.body[k].trim());
+          let val = req.body[k].trim();
+          if (k === 'publicSyncMode' && !['all_updates', 'published_only', 'disabled'].includes(val)) {
+            val = 'all_updates';
+          }
+          stmt.run(k, val);
         }
       }
     });
     tx();
     recordAuditLog(req.admin!.username, 'UPDATE_SETTINGS', 'settings', 'school', 'تحديث إعدادات المدرسة والهوية البصرية');
+    emitSyncEvent({
+      category: 'settings',
+      action: 'UPDATE_SETTINGS',
+      admin: req.admin,
+      isPublished: true,
+      summary: 'تحديث إعدادات المدرسة وإعدادات المزامنة',
+    });
+    broadcastSettingsSync();
     res.json({ settings: getSettings() });
   });
 
@@ -5605,6 +7592,19 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // =========================================================================
+  // INFRASTRUCTURE, EXTERNAL SERVICES, GOOGLE AUTH, BACKUPS & RECOVERY ROUTES
+  // =========================================================================
+
+  registerInfrastructureRoutes({
+    app,
+    requireAdmin,
+    requireOwner,
+    verifyFirebaseGoogleToken,
+    emitSyncEvent,
+    broadcastSettingsSync,
+  });
+
   app.get('/api/admin/backups', requireAdmin, requireOwner, (_req, res) => {
     const dir = getBackupsDir();
     const files = fs
@@ -5635,6 +7635,7 @@ async function startServer() {
       res.status(404).json({ error: 'ملف النسخة الاحتياطية غير موجود.' });
       return;
     }
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     res.download(filePath, safeName);
   });
 
@@ -5643,6 +7644,14 @@ async function startServer() {
     try {
       restoreFromBackupFile(filename);
       recordAuditLog(req.admin!.username, 'RESTORE_BACKUP', 'backup', filename, `استعادة قاعدة البيانات من ${filename}`);
+      emitSyncEvent({
+        category: 'settings',
+        action: 'RESTORE_BACKUP',
+        admin: req.admin,
+        isPublished: true,
+        summary: `استعادة نسخة احتياطية لقاعدة البيانات (${filename})`,
+      });
+      broadcastSettingsSync();
       res.json({ ok: true });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'تعذر استعادة النسخة الاحتياطية.' });
@@ -5704,15 +7713,38 @@ async function startServer() {
     });
   }
 
-  // Trigger periodic automatic SQLite backup every 6 hours while server runs
+  // Trigger periodic verified automatic backup & mutation checkpoints honoring configured policy
+  const runScheduledVerifiedBackup = () => {
+    const currentPolicy = getBackupPolicy();
+    if (!currentPolicy.enabled) return;
+    void createVerifiedBackup({
+      source: 'auto_scheduled',
+      actorUsername: 'system',
+      syncCloud: currentPolicy.autoCloudSync,
+    }).catch((err) => {
+      console.error('Scheduled verified backup failed:', err);
+    });
+  };
+  // Initial baseline snapshot check cleanly on startup if needed
   triggerAutoBackupSnapshot(false);
-  const autoBackupTimer = setInterval(() => {
-    triggerAutoBackupSnapshot(true);
-  }, 1000 * 60 * 60 * 6);
-  autoBackupTimer.unref();
+  initMutationCheckpointListener();
+
+  let autoBackupTimer: ReturnType<typeof setInterval> | null = null;
+  const rescheduleAutoBackupTimer = (policy: BackupPolicy) => {
+    if (autoBackupTimer) {
+      clearInterval(autoBackupTimer);
+      autoBackupTimer = null;
+    }
+    if (!policy.enabled) return;
+    const intervalMs = Math.max(15, policy.intervalMinutes) * 60 * 1000;
+    autoBackupTimer = setInterval(runScheduledVerifiedBackup, intervalMs);
+    autoBackupTimer.unref();
+  };
+  setBackupPolicyUpdateHook(rescheduleAutoBackupTimer);
+  rescheduleAutoBackupTimer(getBackupPolicy());
 
   const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Al-Muntadhar School Portal running on http://0.0.0.0:${PORT}`);
   });
 }
