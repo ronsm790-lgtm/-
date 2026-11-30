@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
-  Download,
   Link2,
   MessageSquareWarning,
   RefreshCw,
@@ -17,7 +16,6 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
-import { triggerAppDownload } from '../lib/appDownload.ts';
 import {
   fetchAttendanceForStudentFromFirestore,
   fetchGradesForStudentFromFirestore,
@@ -695,25 +693,6 @@ export function PublicPortal({
                 <span className="inline-flex items-center gap-2">
                   <BookOpen className="w-4 h-4 text-[#C59B27]" />
                   طباعة وتصدير PDF بدقة A4
-                </span>
-              </div>
-
-              <div className="pt-2 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => triggerAppDownload()}
-                  className="group inline-flex items-center gap-2.5 px-4 sm:px-5 py-2.5 bg-[#C59B27] hover:bg-[#d6ab35] text-[#0B1F3A] font-display text-sm sm:text-base font-extrabold rounded-xl shadow-md transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-                >
-                  <img
-                    src="/assets/app-icon.png"
-                    alt="أيقونة التطبيق"
-                    className="w-7 h-7 rounded-full object-cover ring-2 ring-[#0B1F3A]/20 shadow-xs shrink-0"
-                  />
-                  <Download className="w-4 h-4 shrink-0 transition-transform group-hover:translate-y-0.5" />
-                  <span>تنزيل التطبيق</span>
-                </button>
-                <span className="text-xs text-slate-300">
-                  تطبيق أندرويد رسمي (APK)
                 </span>
               </div>
             </div>
