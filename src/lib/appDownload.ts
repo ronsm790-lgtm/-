@@ -1,5 +1,6 @@
-export const APP_DOWNLOAD_URL = '/api/public/download-app';
+export const APP_DOWNLOAD_URL = '/downloads/almuntadhar-school-app.apk';
 export const APP_DOWNLOAD_FILENAME = 'almuntadhar-school-app.apk';
+export const APP_ICON_URL = '/assets/app-icon.png';
 
 export function triggerAppDownload(
   url: string = APP_DOWNLOAD_URL,

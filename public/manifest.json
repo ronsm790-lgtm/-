@@ -1,0 +1,32 @@
+{
+  "name": "إعدادية المنتظر للبنين — بوابة النتائج المدرسية",
+  "short_name": "المنتظر",
+  "description": "الموقع المدرسي المتكامل لإدارة الدرجات والنتائج وكشوف التقييم الرسمية لإعدادية المنتظر للبنين.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B1F3A",
+  "theme_color": "#0B1F3A",
+  "dir": "rtl",
+  "lang": "ar",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/app-icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

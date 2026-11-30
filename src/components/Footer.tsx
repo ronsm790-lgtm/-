@@ -73,9 +73,13 @@ export function Footer({ settings, admin, onNavigate }: FooterProps) {
                 <button
                   type="button"
                   onClick={() => triggerAppDownload()}
-                  className="inline-flex items-center gap-1.5 text-[#C59B27] hover:text-white font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2 text-[#C59B27] hover:text-white font-semibold transition-colors cursor-pointer"
                 >
-                  <Download className="w-4 h-4" />
+                  <img
+                    src="/assets/app-icon.png"
+                    alt="أيقونة التطبيق"
+                    className="w-4 h-4 rounded-full object-cover shrink-0"
+                  />
                   <span>تنزيل التطبيق</span>
                 </button>
               </li>
