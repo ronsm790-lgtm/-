@@ -10,7 +10,14 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
-import type { GradeStatus, Student } from '../types/school.ts';
+import type {
+  AcademicYear,
+  Announcement,
+  Exam,
+  GradeStatus,
+  SchoolSettings,
+  Student,
+} from '../types/school.ts';
 
 export interface FirestoreStudentDoc {
   inquiryCode: string;
@@ -470,3 +477,102 @@ export async function saveDailyAttendanceToFirestore(
     handleFirestoreError(error, OperationType.WRITE, 'attendance');
   }
 }
+
+export async function fetchPublicBootstrapFromFirestore(yearId?: number | null): Promise<{
+  settings?: Partial<SchoolSettings>;
+  academicYears: AcademicYear[];
+  selectedYear?: AcademicYear;
+  exams: Exam[];
+  announcements: Announcement[];
+}> {
+  const [settingsSnap, structureSnap, announcementsSnap] = await Promise.all([
+    getDoc(doc(db, 'school_state', 'settings')).catch(() => null),
+    getDoc(doc(db, 'school_state', 'structure')).catch(() => null),
+    getDocs(collection(db, 'announcements')).catch(() => null),
+  ]);
+
+  const settingsData = settingsSnap?.exists() ? (settingsSnap.data() as Partial<SchoolSettings>) : undefined;
+
+  let academicYears: AcademicYear[] = [];
+  let exams: Exam[] = [];
+  if (structureSnap?.exists()) {
+    const rawJson = String((structureSnap.data() as Record<string, unknown>)?.payloadJson || '');
+    if (rawJson) {
+      try {
+        const parsed = JSON.parse(rawJson) as { years?: any[]; exams?: any[] };
+        if (Array.isArray(parsed.years)) {
+          academicYears = parsed.years
+            .filter((y) => y && y.name)
+            .map((y) => ({
+              id: Number(y.id || 1),
+              name: String(y.name),
+              isCurrent: Boolean(y.is_current ?? y.isCurrent),
+              isActive: (y.is_active ?? y.isActive ?? 1) !== 0,
+              grade6MaxFailSubjects: Number(y.grade6_max_fail_subjects ?? y.grade6MaxFailSubjects ?? 3),
+              grade6DecisionBonus: Number(y.grade6_decision_bonus ?? y.grade6DecisionBonus ?? 10),
+              exemptionGeneralMinAvg: Number(y.exemption_general_min_avg ?? y.exemptionGeneralMinAvg ?? 75),
+              exemptionMinSubject: Number(y.exemption_min_subject ?? y.exemptionMinSubject ?? 75),
+              exemptionIndividualMin: Number(y.exemption_individual_min ?? y.exemptionIndividualMin ?? 90),
+              attendanceLessonsPerDay: Number(y.attendance_lessons_per_day ?? y.attendanceLessonsPerDay ?? 6),
+              attendanceLessonsToDay: Number(y.attendance_lessons_to_day ?? y.attendanceLessonsToDay ?? 4),
+              attendanceWarning1Days: Number(y.attendance_warning1_days ?? y.attendanceWarning1Days ?? 5),
+              attendanceWarning2Days: Number(y.attendance_warning2_days ?? y.attendanceWarning2Days ?? 10),
+              attendanceWarning3Days: Number(y.attendance_warning3_days ?? y.attendanceWarning3Days ?? 15),
+              createdAt: String(y.created_at || y.createdAt || ''),
+            }));
+        }
+        if (Array.isArray(parsed.exams)) {
+          exams = parsed.exams
+            .filter((e) => e && e.name && (e.is_active ?? e.isActive ?? 1) !== 0)
+            .map((e) => ({
+              id: Number(e.id || 1),
+              academicYearId: Number(e.academic_year_id || e.academicYearId || 1),
+              name: String(e.name),
+              displayOrder: Number(e.display_order || e.displayOrder || 1),
+              isActive: true,
+              academicYear: String(e.academic_year || e.academicYear || settingsData?.academicYear || '2026 - 2027'),
+              createdAt: String(e.created_at || e.createdAt || ''),
+            }));
+        }
+      } catch {
+        // ignore parse warning
+      }
+    }
+  }
+
+  const selectedYear =
+    (yearId ? academicYears.find((y) => y.id === yearId) : undefined) ||
+    academicYears.find((y) => y.isCurrent) ||
+    academicYears[0];
+
+  if (selectedYear) {
+    exams = exams.filter((e) => !e.academicYearId || e.academicYearId === selectedYear.id);
+  }
+
+  const announcements: Announcement[] = [];
+  if (announcementsSnap) {
+    announcementsSnap.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const status = String(data.status || 'published') as Announcement['status'];
+      if (status !== 'published') return;
+      announcements.push({
+        id: Number(data.id || d.id) || announcements.length + 1,
+        title: String(data.title || '').trim(),
+        body: String(data.body || '').trim(),
+        publishDate: String(data.publishDate || ''),
+        status,
+        createdBy: String(data.createdBy || 'admin'),
+        createdAt: String(data.createdAt || ''),
+      });
+    });
+  }
+
+  return {
+    settings: settingsData,
+    academicYears,
+    selectedYear,
+    exams,
+    announcements,
+  };
+}
+

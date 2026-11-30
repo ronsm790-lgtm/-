@@ -52,6 +52,14 @@ export function setAdminSessionToken(token: string | null): void {
   }
 }
 
+export function resolveApiUrl(url: string): string {
+  const base = ((import.meta as any)?.env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (!base || !url.startsWith('/api/')) {
+    return url;
+  }
+  return `${base}${url}`;
+}
+
 export class ApiError extends Error {
   status: number;
   data: any;
@@ -64,11 +72,19 @@ export class ApiError extends Error {
   }
 }
 
+export function isStaticHostingApiError(err: unknown): boolean {
+  return Boolean(
+    err instanceof ApiError &&
+      (err.data?.staticHostingFallback || err.status === 404 || err.status === 405)
+  );
+}
+
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
   const token = getAdminSessionToken();
   const fbToken = url.startsWith('/api/admin/') ? getFirebaseIdToken() : null;
+  const targetUrl = resolveApiUrl(url);
 
-  const res = await fetch(url, {
+  const res = await fetch(targetUrl, {
     credentials: 'same-origin',
     ...options,
     headers: {
@@ -79,12 +95,32 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
     },
   });
 
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (url.startsWith('/api/') && contentType.includes('text/html')) {
+    throw new ApiError(
+      'تم توجيه الطلب إلى الواجهة الثابتة لعدم توفر خادم API على هذا النطاق.',
+      404,
+      { staticHostingFallback: true }
+    );
+  }
+
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && !url.includes('/api/admin/login')) {
     setAdminSessionToken(null);
   }
   if (!res.ok) {
-    throw new ApiError(data?.error || `تعذر إتمام الطلب (رمز ${res.status})`, res.status, data);
+    const isStaticFallback =
+      url.startsWith('/api/') &&
+      (res.status === 404 || res.status === 405) &&
+      !data?.error;
+    throw new ApiError(
+      data?.error ||
+        (isStaticFallback
+          ? 'خادم الإدارة غير متاح على الاستضافة الثابتة.'
+          : `تعذر إتمام الطلب (رمز ${res.status})`),
+      res.status,
+      isStaticFallback ? { ...data, staticHostingFallback: true } : data
+    );
   }
   return data as T;
 }
@@ -98,8 +134,10 @@ export async function downloadBinaryFile(
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 30000);
 
+  const targetUrl = resolveApiUrl(url);
+
   try {
-    const res = await fetch(url, {
+    const res = await fetch(targetUrl, {
       credentials: 'same-origin',
       signal: controller.signal,
       ...options,

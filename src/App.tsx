@@ -7,6 +7,7 @@ import { Navbar } from './components/Navbar.tsx';
 import { PublicPortal } from './components/PublicPortal.tsx';
 import { apiFetch, setAdminSessionToken, setFirebaseIdToken } from './lib/api.ts';
 import { initFirebaseIdTokenSync, testFirestoreConnection } from './lib/firebase.ts';
+import { fetchPublicBootstrapFromFirestore } from './lib/firestoreService.ts';
 import type {
   AcademicYear,
   AdminUser,
@@ -54,13 +55,26 @@ export default function App() {
         exams: Exam[];
         announcements: Announcement[];
       }>(`/api/public/bootstrap${qs}`);
-      setSettings(data.settings);
-      setExams(data.exams);
-      setAnnouncements(data.announcements);
-      if (data.academicYears) setAcademicYears(data.academicYears);
-      if (data.selectedYear) setSelectedYearId(data.selectedYear.id);
+      if (data?.settings) {
+        setSettings((prev) => ({ ...prev, ...data.settings }));
+      }
+      if (Array.isArray(data?.exams)) setExams(data.exams);
+      if (Array.isArray(data?.announcements)) setAnnouncements(data.announcements);
+      if (Array.isArray(data?.academicYears)) setAcademicYears(data.academicYears);
+      if (data?.selectedYear) setSelectedYearId(data.selectedYear.id);
     } catch {
-      // keep fallback settings while retrying
+      try {
+        const fsData = await fetchPublicBootstrapFromFirestore(yearId);
+        if (fsData.settings) {
+          setSettings((prev) => ({ ...prev, ...fsData.settings }));
+        }
+        if (fsData.exams.length > 0) setExams(fsData.exams);
+        if (fsData.announcements.length > 0) setAnnouncements(fsData.announcements);
+        if (fsData.academicYears.length > 0) setAcademicYears(fsData.academicYears);
+        if (fsData.selectedYear) setSelectedYearId(fsData.selectedYear.id);
+      } catch {
+        // keep default fallback settings
+      }
     }
   }, []);
 
@@ -91,6 +105,19 @@ export default function App() {
       unsubToken();
     };
   }, [loadPublicBootstrap]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const isAdminPath = window.location.pathname.startsWith('/admin');
+      if (isAdminPath) {
+        setView(admin ? 'admin' : 'login');
+      } else {
+        setView('public');
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [admin]);
 
   useEffect(() => {
     if (!admin) return;
@@ -125,14 +152,18 @@ export default function App() {
       setView(nextView);
     }
     if (nextView === 'public') {
-      window.history.replaceState(null, '', '/');
+      if (window.location.pathname !== '/') {
+        window.history.pushState(null, '', '/');
+      }
       if (sectionId) {
         setTimeout(() => {
           document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' });
         }, 60);
       }
     } else if (nextView === 'login' || nextView === 'admin') {
-      window.history.replaceState(null, '', '/admin');
+      if (!window.location.pathname.startsWith('/admin')) {
+        window.history.pushState(null, '', '/admin');
+      }
     }
   };
 
