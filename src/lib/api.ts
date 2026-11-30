@@ -1,8 +1,8 @@
 import { resolveFilenameFromContentDisposition } from './controlGrouping.ts';
+import { dispatchFirestoreApi, handleFirestoreDownload } from './firestoreBackend.ts';
 
 const TOKEN_KEY = 'al_muntadhar_admin_token';
 
-// In-memory Firebase ID token only (never written to localStorage or sessionStorage)
 let inMemoryFirebaseIdToken: string | null = null;
 const firebaseTokenListeners = new Set<(token: string | null) => void>();
 
@@ -53,11 +53,7 @@ export function setAdminSessionToken(token: string | null): void {
 }
 
 export function resolveApiUrl(url: string): string {
-  const base = ((import.meta as any)?.env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
-  if (!base || !url.startsWith('/api/')) {
-    return url;
-  }
-  return `${base}${url}`;
+  return url;
 }
 
 export class ApiError extends Error {
@@ -80,47 +76,20 @@ export function isStaticHostingApiError(err: unknown): boolean {
 }
 
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const token = getAdminSessionToken();
-  const fbToken = url.startsWith('/api/admin/') ? getFirebaseIdToken() : null;
-  const targetUrl = resolveApiUrl(url);
-
-  const res = await fetch(targetUrl, {
+  if (url.startsWith('/api/')) {
+    return dispatchFirestoreApi<T>(url, options);
+  }
+  const res = await fetch(url, {
     credentials: 'same-origin',
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(fbToken ? { 'X-Firebase-Id-Token': fbToken } : {}),
       ...(options?.headers ?? {}),
     },
   });
-
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
-  if (url.startsWith('/api/') && contentType.includes('text/html')) {
-    throw new ApiError(
-      'تم توجيه الطلب إلى الواجهة الثابتة لعدم توفر خادم API على هذا النطاق.',
-      404,
-      { staticHostingFallback: true }
-    );
-  }
-
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !url.includes('/api/admin/login')) {
-    setAdminSessionToken(null);
-  }
   if (!res.ok) {
-    const isStaticFallback =
-      url.startsWith('/api/') &&
-      (res.status === 404 || res.status === 405) &&
-      !data?.error;
-    throw new ApiError(
-      data?.error ||
-        (isStaticFallback
-          ? 'خادم الإدارة غير متاح على الاستضافة الثابتة.'
-          : `تعذر إتمام الطلب (رمز ${res.status})`),
-      res.status,
-      isStaticFallback ? { ...data, staticHostingFallback: true } : data
-    );
+    throw new ApiError(data?.error || `تعذر إتمام الطلب (رمز ${res.status})`, res.status, data);
   }
   return data as T;
 }
@@ -130,20 +99,21 @@ export async function downloadBinaryFile(
   fallbackFilename: string,
   options?: RequestInit
 ): Promise<void> {
-  const token = getAdminSessionToken();
+  if (url.startsWith('/api/')) {
+    await handleFirestoreDownload(url, fallbackFilename, options);
+    return;
+  }
+
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 30000);
 
-  const targetUrl = resolveApiUrl(url);
-
   try {
-    const res = await fetch(targetUrl, {
+    const res = await fetch(url, {
       credentials: 'same-origin',
       signal: controller.signal,
       ...options,
       headers: {
         ...(options?.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(options?.headers ?? {}),
       },
     });
@@ -153,19 +123,9 @@ export async function downloadBinaryFile(
       throw new ApiError(errData?.error || `تعذر تنزيل الملف (رمز ${res.status})`, res.status, errData);
     }
 
-    const contentType = res.headers.get('content-type') || '';
-    if (
-      contentType.includes('application/json') &&
-      !fallbackFilename.endsWith('.almuntadhar.enc') &&
-      !fallbackFilename.endsWith('.json')
-    ) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || 'استجابة غير متوقعة أثناء تنزيل الملف.');
-    }
-
     const blob = await res.blob();
     if (blob.size === 0) {
-      throw new Error('تم استلام ملف فارغ من الخادم.');
+      throw new Error('تم استلام ملف فارغ.');
     }
     const disp = res.headers.get('content-disposition');
     const filename = resolveFilenameFromContentDisposition(disp, fallbackFilename);
@@ -179,7 +139,7 @@ export async function downloadBinaryFile(
         reader.onloadend = () => {
           try {
             if (typeof reader.result === 'string') {
-              bridge.saveBase64File!(reader.result, filename, blob.type || contentType || 'application/octet-stream');
+              bridge.saveBase64File!(reader.result, filename, blob.type || 'application/octet-stream');
             }
             resolve();
           } catch (err) {
