@@ -1,5 +1,4 @@
-import { Download, ShieldCheck } from 'lucide-react';
-import { triggerAppDownload } from '../lib/appDownload.ts';
+import { ShieldCheck } from 'lucide-react';
 import type { AdminUser, SchoolSettings } from '../types/school.ts';
 
 interface FooterProps {
@@ -67,22 +66,6 @@ export function Footer({ settings, admin, onNavigate }: FooterProps) {
                 >
                   <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
                   <span>{admin ? 'الانتقال إلى لوحة التحكم' : 'تسجيل دخول الإدارة والمشرفين'}</span>
-                </button>
-              </li>
-              <li className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => triggerAppDownload()}
-                  className="group inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-[#C59B27] text-white hover:text-[#0B1F3A] font-bold text-xs sm:text-sm transition-all duration-200 cursor-pointer shadow-xs border border-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C59B27]"
-                  title="تنزيل تطبيق أندرويد الرسمي (APK)"
-                >
-                  <img
-                    src="/assets/app-icon.png"
-                    alt="أيقونة التطبيق"
-                    className="w-5 h-5 rounded-full object-cover ring-1 ring-white/30 shrink-0"
-                  />
-                  <Download className="w-4 h-4 transition-transform group-hover:translate-y-0.5" />
-                  <span>تنزيل تطبيق المدرسة (APK)</span>
                 </button>
               </li>
             </ul>
