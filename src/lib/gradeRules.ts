@@ -901,7 +901,7 @@ export interface StudentImportOptions {
   allowUpdateExisting?: boolean;
 }
 
-export function normalizeArabicIndicDigits(value: string | number | null | undefined): string {
+export function normalizeArabicIndicDigits(value: unknown): string {
   if (value === null || value === undefined) return '';
   return String(value)
     .replace(/[٠۰]/g, '0')

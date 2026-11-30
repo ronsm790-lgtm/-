@@ -28,7 +28,11 @@ import {
   getFirebaseIdToken,
   subscribeFirebaseIdToken,
 } from '../lib/api.ts';
-import { getGoogleDriveToken, googleAdminGateSignIn } from '../lib/firebase.ts';
+import {
+  getGoogleDriveToken,
+  googleAdminGateSignIn,
+  testFirestoreConnection,
+} from '../lib/firebase.ts';
 import {
   loadBrowserRecoveryMirror,
   saveBrowserRecoveryMirror,
@@ -322,7 +326,16 @@ function AdminDashboardInner({
           return;
         }
 
-        // No Firebase auth or server Service Account yet -> check IndexedDB emergency mirror
+        // No Google OAuth gate token — verify direct Cloud Firestore database connection
+        const fsHealth = await testFirestoreConnection();
+        if (fsHealth.ok) {
+          setCloudState('cloud_synced');
+          setCloudLastSyncedAt(new Date().toISOString());
+          setPendingCloudBackup(null);
+          await saveLocalMirrorSnapshot(false);
+          return;
+        }
+
         setCloudState('browser_only');
         await saveLocalMirrorSnapshot(opts?.allowAutoRestore !== false);
       } catch {

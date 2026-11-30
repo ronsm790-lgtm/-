@@ -4,31 +4,19 @@ import {
   doc,
   getDoc,
   getDocs,
-  onSnapshot,
   query,
   setDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase.ts';
-import type {
-  AllPublishedReportCard,
-  Exam,
-  GradeRecord,
-  GradeStatus,
-  PublicAttendanceReport,
-  PublicReportCard,
-  SchoolClass,
-  SchoolSettings,
-  Section,
-  Student,
-  Subject,
-} from '../types/school.ts';
+import { db, handleFirestoreError, OperationType } from './firebase.ts';
+import type { GradeStatus, Student } from '../types/school.ts';
 
 export interface FirestoreStudentDoc {
   inquiryCode: string;
   fullName: string;
   name?: string;
+  academicYearId?: number;
   classId?: number;
   className?: string;
   sectionId?: number;
@@ -42,6 +30,7 @@ export interface FirestoreStudentDoc {
 export interface FirestoreGradeDoc {
   inquiryCode: string;
   studentName?: string;
+  academicYearId?: number;
   subjectId: number;
   subjectName?: string;
   examId: number;
@@ -56,6 +45,8 @@ export interface FirestoreGradeDoc {
 
 export interface FirestoreAttendanceDirectDoc {
   inquiryCode: string;
+  studentName?: string;
+  academicYearId?: number;
   fullAbsentDays: number;
   absentLessons: number;
   leaveDays: number;
@@ -66,12 +57,20 @@ export interface FirestoreAttendanceDirectDoc {
 
 export interface FirestoreAttendanceLessonDoc {
   inquiryCode: string;
+  studentName?: string;
+  academicYearId?: number;
   date: string;
   lessonNumber: number;
   status: 'absent' | 'leave';
   reason?: string;
+  notes?: string;
   publishStatus?: 'draft' | 'published';
   updatedAt?: string;
+}
+
+function isPermissionDeniedError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg.toLowerCase().includes('permission') || msg.includes('PERMISSION_DENIED');
 }
 
 /**
@@ -82,7 +81,10 @@ export function normalizeFirestoreStudent(docId: string, data: Record<string, un
   const name = String(data.fullName || data.name || 'طالب').trim();
   const classId = Number(data.classId) || 3;
   const sectionId = Number(data.sectionId) || 1;
-  const className = String(data.className || (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي'));
+  const className = String(
+    data.className ||
+      (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي')
+  );
   const sectionName = String(data.sectionName || (sectionId === 2 ? 'ب' : 'أ'));
 
   return {
@@ -108,8 +110,8 @@ export async function getStudentFromFirestore(nationalId: string): Promise<Stude
   const cleanCode = String(nationalId || '').trim();
   if (!cleanCode) return null;
 
+  const docPath = `students/${cleanCode}`;
   try {
-    // 1. First attempt: Direct document lookup by national ID as document ID
     const directDocRef = doc(db, 'students', cleanCode);
     const directSnap = await getDoc(directDocRef);
 
@@ -117,7 +119,6 @@ export async function getStudentFromFirestore(nationalId: string): Promise<Stude
       return normalizeFirestoreStudent(directSnap.id, directSnap.data());
     }
 
-    // 2. Second attempt: Query by inquiryCode field
     const q = query(collection(db, 'students'), where('inquiryCode', '==', cleanCode));
     const querySnap = await getDocs(q);
 
@@ -126,7 +127,6 @@ export async function getStudentFromFirestore(nationalId: string): Promise<Stude
       return normalizeFirestoreStudent(firstDoc.id, firstDoc.data());
     }
 
-    // 3. Third attempt: Query by name field if user searched by exact name
     const qName = query(collection(db, 'students'), where('name', '==', cleanCode));
     const queryNameSnap = await getDocs(qName);
     if (!queryNameSnap.empty) {
@@ -136,6 +136,9 @@ export async function getStudentFromFirestore(nationalId: string): Promise<Stude
 
     return null;
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.GET, docPath);
+    }
     console.error('Firestore getStudentFromFirestore error:', error);
     return null;
   }
@@ -146,7 +149,9 @@ export async function getStudentFromFirestore(nationalId: string): Promise<Stude
  */
 export async function saveStudentToFirestore(studentData: {
   inquiryCode: string;
+  previousInquiryCode?: string;
   fullName: string;
+  academicYearId?: number;
   classId?: number;
   className?: string;
   sectionId?: number;
@@ -159,52 +164,78 @@ export async function saveStudentToFirestore(studentData: {
     throw new Error('رقم الهوية الوطنية مطلوب لحفظ الطالب في Firestore.');
   }
 
+  const prevCode = String(studentData.previousInquiryCode || '').trim();
   const name = String(studentData.fullName || '').trim();
   const classId = studentData.classId || 3;
   const sectionId = studentData.sectionId || 1;
-  const className = studentData.className || (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي');
+  const className =
+    studentData.className ||
+    (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي');
   const sectionName = studentData.sectionName || (sectionId === 2 ? 'ب' : 'أ');
+  const now = new Date().toISOString();
 
   const payload: FirestoreStudentDoc = {
     inquiryCode: code,
     fullName: name,
     name,
+    academicYearId: studentData.academicYearId || 1,
     classId,
     className,
     sectionId,
     sectionName,
     isActive: studentData.isActive !== false,
     notes: String(studentData.notes || '').trim(),
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
   };
 
-  const studentDocRef = doc(db, 'students', code);
-  await setDoc(studentDocRef, payload, { merge: true });
-
-  return normalizeFirestoreStudent(code, payload as Record<string, unknown>);
+  try {
+    if (prevCode && prevCode !== code) {
+      await deleteDoc(doc(db, 'students', prevCode));
+    }
+    const studentDocRef = doc(db, 'students', code);
+    await setDoc(studentDocRef, payload, { merge: true });
+    return normalizeFirestoreStudent(code, payload as unknown as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `students/${code}`);
+  }
 }
 
 /**
- * Deletes a student from Cloud Firestore
+ * Deletes a student and their linked records from Cloud Firestore
  */
 export async function deleteStudentFromFirestore(nationalId: string): Promise<void> {
   const code = String(nationalId || '').trim();
   if (!code) return;
 
-  const studentDocRef = doc(db, 'students', code);
-  await deleteDoc(studentDocRef);
-
-  // Also remove associated grades for cleanup
   try {
-    const q = query(collection(db, 'grades'), where('inquiryCode', '==', code));
-    const snap = await getDocs(q);
-    if (!snap.empty) {
-      const batch = writeBatch(db);
-      snap.docs.forEach((d) => batch.delete(d.ref));
+    const studentDocRef = doc(db, 'students', code);
+    await deleteDoc(studentDocRef);
+
+    // Also remove associated grades, direct attendance, and daily attendance
+    const [gradesSnap, dailySnap] = await Promise.all([
+      getDocs(query(collection(db, 'grades'), where('inquiryCode', '==', code))),
+      getDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', code))),
+    ]);
+    const batch = writeBatch(db);
+    let ops = 0;
+    gradesSnap.docs.forEach((d) => {
+      batch.delete(d.ref);
+      ops++;
+    });
+    dailySnap.docs.forEach((d) => {
+      batch.delete(d.ref);
+      ops++;
+    });
+    batch.delete(doc(db, 'attendance_direct', code));
+    ops++;
+    if (ops > 0) {
       await batch.commit();
     }
-  } catch {
-    // optional cleanup
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.DELETE, `students/${code}`);
+    }
+    console.warn('Firestore deleteStudentFromFirestore warning:', error);
   }
 }
 
@@ -220,6 +251,9 @@ export async function listStudentsFromFirestore(): Promise<Student[]> {
     });
     return list;
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.LIST, 'students');
+    }
     console.error('Firestore listStudentsFromFirestore error:', error);
     return [];
   }
@@ -228,7 +262,9 @@ export async function listStudentsFromFirestore(): Promise<Student[]> {
 /**
  * Fetches all grades for a specific student by national ID from Cloud Firestore
  */
-export async function fetchGradesForStudentFromFirestore(nationalId: string): Promise<FirestoreGradeDoc[]> {
+export async function fetchGradesForStudentFromFirestore(
+  nationalId: string
+): Promise<FirestoreGradeDoc[]> {
   const code = String(nationalId || '').trim();
   if (!code) return [];
 
@@ -242,6 +278,7 @@ export async function fetchGradesForStudentFromFirestore(nationalId: string): Pr
       results.push({
         ...data,
         inquiryCode: String(data.inquiryCode || code),
+        academicYearId: Number(data.academicYearId) || 1,
         subjectId: Number(data.subjectId),
         examId: Number(data.examId),
         score: data.score !== null && data.score !== undefined ? Number(data.score) : null,
@@ -251,6 +288,9 @@ export async function fetchGradesForStudentFromFirestore(nationalId: string): Pr
 
     return results;
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.GET, `grades?inquiryCode=${code}`);
+    }
     console.error('Firestore fetchGradesForStudentFromFirestore error:', error);
     return [];
   }
@@ -263,6 +303,7 @@ export async function saveGradesToFirestore(
   gradesList: Array<{
     inquiryCode: string;
     studentName?: string;
+    academicYearId?: number;
     subjectId: number;
     subjectName?: string;
     examId: number;
@@ -270,46 +311,57 @@ export async function saveGradesToFirestore(
     score: number | null;
     status: GradeStatus;
     notes?: string;
+    updatedBy?: string;
   }>
 ): Promise<void> {
   if (gradesList.length === 0) return;
 
-  const batch = writeBatch(db);
   const now = new Date().toISOString();
-
-  for (const g of gradesList) {
-    const code = String(g.inquiryCode || '').trim();
-    if (!code) continue;
-
-    const docId = `${code}_${g.subjectId}_${g.examId}`;
-    const gradeRef = doc(db, 'grades', docId);
-
-    const payload: FirestoreGradeDoc = {
-      inquiryCode: code,
-      studentName: g.studentName || '',
-      subjectId: g.subjectId,
-      subjectName: g.subjectName || '',
-      examId: g.examId,
-      examName: g.examName || '',
-      score: g.score !== null && g.score !== undefined ? Number(g.score) : null,
-      status: g.status,
-      notes: g.notes || '',
-      updatedAt: now,
-      publishedAt: g.status === 'published' ? now : null,
-    };
-
-    batch.set(gradeRef, payload, { merge: true });
+  const chunks: typeof gradesList[] = [];
+  for (let i = 0; i < gradesList.length; i += 400) {
+    chunks.push(gradesList.slice(i, i + 400));
   }
 
-  await batch.commit();
+  try {
+    for (const chunk of chunks) {
+      const batch = writeBatch(db);
+      for (const g of chunk) {
+        const code = String(g.inquiryCode || '').trim();
+        if (!code) continue;
+
+        const yearPrefix = g.academicYearId && g.academicYearId > 1 ? `y${g.academicYearId}_` : '';
+        const docId = `${yearPrefix}${code}_${g.subjectId}_${g.examId}`;
+        const gradeRef = doc(db, 'grades', docId);
+
+        const payload: FirestoreGradeDoc = {
+          inquiryCode: code,
+          studentName: g.studentName || '',
+          academicYearId: g.academicYearId || 1,
+          subjectId: g.subjectId,
+          subjectName: g.subjectName || '',
+          examId: g.examId,
+          examName: g.examName || '',
+          score: g.score !== null && g.score !== undefined ? Number(g.score) : null,
+          status: g.status,
+          notes: g.notes || '',
+          updatedBy: g.updatedBy || '',
+          updatedAt: now,
+          publishedAt: g.status === 'published' ? now : null,
+        };
+
+        batch.set(gradeRef, payload, { merge: true });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'grades');
+  }
 }
 
 /**
  * Fetches attendance summary directly from Cloud Firestore for a student
  */
-export async function fetchAttendanceForStudentFromFirestore(
-  nationalId: string
-): Promise<{
+export async function fetchAttendanceForStudentFromFirestore(nationalId: string): Promise<{
   direct?: FirestoreAttendanceDirectDoc | null;
   dailyLessons?: FirestoreAttendanceLessonDoc[];
 }> {
@@ -333,6 +385,9 @@ export async function fetchAttendanceForStudentFromFirestore(
 
     return { direct, dailyLessons };
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      handleFirestoreError(error, OperationType.GET, `attendance/${code}`);
+    }
     console.error('Firestore fetchAttendanceForStudentFromFirestore error:', error);
     return { direct: null, dailyLessons: [] };
   }
@@ -347,47 +402,71 @@ export async function saveDirectAttendanceToFirestore(
   const code = String(attendance.inquiryCode || '').trim();
   if (!code) return;
 
-  const docRef = doc(db, 'attendance_direct', code);
-  await setDoc(
-    docRef,
-    {
-      ...attendance,
-      updatedAt: new Date().toISOString(),
-    },
-    { merge: true }
-  );
+  try {
+    const docRef = doc(db, 'attendance_direct', code);
+    await setDoc(
+      docRef,
+      {
+        ...attendance,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `attendance_direct/${code}`);
+  }
 }
 
 /**
- * Initializes and enriches existing Firestore records so student 1234
- * (and baseline records) work with rich details.
+ * Saves a batch of direct attendance records to Cloud Firestore
  */
-export async function ensureFirestoreEnriched(): Promise<void> {
+export async function saveDirectAttendanceBatchToFirestore(
+  entries: FirestoreAttendanceDirectDoc[]
+): Promise<void> {
+  if (entries.length === 0) return;
+  const now = new Date().toISOString();
   try {
-    const doc1234Ref = doc(db, 'students', '1234');
-    const snap = await getDoc(doc1234Ref);
-
-    if (snap.exists()) {
-      const data = snap.data();
-      const currentName = data.fullName || data.name || 'حسين';
-      await setDoc(
-        doc1234Ref,
-        {
-          inquiryCode: '1234',
-          fullName: currentName,
-          name: currentName,
-          classId: data.classId || 3,
-          className: data.className || 'السادس العلمي',
-          sectionId: data.sectionId || 1,
-          sectionName: data.sectionName || 'أ',
-          isActive: true,
-          notes: data.notes || '',
-          updatedAt: new Date().toISOString(),
-        },
+    const batch = writeBatch(db);
+    for (const item of entries) {
+      const code = String(item.inquiryCode || '').trim();
+      if (!code) continue;
+      batch.set(
+        doc(db, 'attendance_direct', code),
+        { ...item, inquiryCode: code, updatedAt: now },
         { merge: true }
       );
     }
+    await batch.commit();
   } catch (error) {
-    console.warn('ensureFirestoreEnriched warning:', error);
+    handleFirestoreError(error, OperationType.WRITE, 'attendance_direct');
+  }
+}
+
+/**
+ * Saves daily attendance lessons to Cloud Firestore
+ */
+export async function saveDailyAttendanceToFirestore(
+  entries: FirestoreAttendanceLessonDoc[]
+): Promise<void> {
+  if (entries.length === 0) return;
+  const now = new Date().toISOString();
+  try {
+    for (let i = 0; i < entries.length; i += 400) {
+      const chunk = entries.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const code = String(item.inquiryCode || '').trim();
+        if (!code || !item.date) continue;
+        const docId = `${code}_${item.date}_${item.lessonNumber}`;
+        batch.set(
+          doc(db, 'attendance', docId),
+          { ...item, inquiryCode: code, updatedAt: now },
+          { merge: true }
+        );
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'attendance');
   }
 }

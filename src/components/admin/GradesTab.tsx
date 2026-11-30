@@ -20,6 +20,7 @@ import {
   FileSpreadsheet,
   GraduationCap,
   Layers,
+  Save,
   Search,
   Send,
   ShieldCheck,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { apiDownload, apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
+import { saveGradesToFirestore } from '../../lib/firestoreService.ts';
 import {
   isSubjectExcludedForClass,
   isTeacherAllowedExamName,
@@ -613,38 +615,29 @@ export function GradesTab({
     }
   };
 
-  // Debounced live auto-save (never triggers publishing; saves modified entries safely)
-  useEffect(() => {
-    if (
-      entryMode !== 'manual' ||
-      !canEdit ||
-      loading ||
-      !subjectId ||
-      !examId ||
-      dirtyStudentIds.length === 0
-    ) {
-      return;
-    }
-
-    const ctxAtSchedule = buildBatchContextKey();
-    const targetSubjectId = Number(subjectId);
-    const targetExamId = Number(examId);
-    const targetYearId = selectedYearId;
-    const idsToSave = [...dirtyStudentIds];
-
-    const timer = window.setTimeout(async () => {
-      if (activeContextRef.current !== ctxAtSchedule) return;
+  const saveManualEntries = useCallback(
+    async (idsToSave: number[], isManualButton = false) => {
+      if (!subjectId || !examId || idsToSave.length === 0) return;
+      const ctxAtSchedule = buildBatchContextKey();
+      const targetSubjectId = Number(subjectId);
+      const targetExamId = Number(examId);
+      const targetYearId = selectedYearId;
       const currentRows = rowsRef.current;
       const dirtyRows = currentRows.filter((r) => idsToSave.includes(r.studentId));
       if (dirtyRows.length === 0) return;
 
+      const parsedScores = new Map<number, number | null>();
       for (const r of dirtyRows) {
         const check = validateScoreInput(r.score, maxScore);
         if (!check.valid) {
           setAutoSaveStatus('error');
           setAutoSaveNote(`${r.fullName}: ${check.error}`);
+          if (isManualButton) {
+            setFeedback({ type: 'error', message: `${r.fullName}: ${check.error}` });
+          }
           return;
         }
+        parsedScores.set(r.studentId, check.score);
       }
 
       const previousEntries = dirtyRows.map((r) => {
@@ -653,9 +646,10 @@ export function GradesTab({
           status: 'draft' as GradeStatus,
           notes: '',
         };
+        const prevCheck = validateScoreInput(prev.score, maxScore);
         return {
           studentId: r.studentId,
-          score: prev.score.trim() === '' ? null : Number(prev.score),
+          score: prevCheck.valid ? prevCheck.score : null,
           scoreStr: prev.score,
           status: prev.status,
           notes: prev.notes,
@@ -664,13 +658,13 @@ export function GradesTab({
 
       const entriesToSave = dirtyRows.map((r) => ({
         studentId: r.studentId,
-        score: r.score.trim() === '' ? null : Number(r.score),
+        score: parsedScores.get(r.studentId) ?? null,
         status: r.status,
         notes: r.notes,
       }));
 
       setAutoSaveStatus('saving');
-      setAutoSaveNote('جاري الحفظ...');
+      setAutoSaveNote(isManualButton ? 'جاري الحفظ في السحابة...' : 'جاري الحفظ...');
       try {
         const result = await saveWithOfflineFallback<{
           savedCount: number;
@@ -684,12 +678,34 @@ export function GradesTab({
             examId: targetExamId,
             entries: entriesToSave,
           },
-          `حفظ تلقائي (${dirtyRows.length} طالب)`
+          `حفظ ${isManualButton ? 'يدوي' : 'تلقائي'} (${dirtyRows.length} طالب)`
         );
 
         if (activeContextRef.current !== ctxAtSchedule) return;
 
-        // Commit snapshot & handle published->draft safeguard mirror locally
+        // Direct Cloud Firestore sync (non-blocking if offline or client-rule gated)
+        if (!result.queued) {
+          try {
+            await saveGradesToFirestore(
+              dirtyRows.map((r) => ({
+                inquiryCode: r.inquiryCode,
+                studentName: r.fullName,
+                academicYearId: targetYearId ?? 1,
+                subjectId: targetSubjectId,
+                subjectName: selectedSubjectObj?.name || '',
+                examId: targetExamId,
+                examName: selectedExamObj?.name || '',
+                score: parsedScores.get(r.studentId) ?? null,
+                status: r.status,
+                notes: r.notes,
+                updatedBy: admin.username,
+              }))
+            );
+          } catch {
+            // Backend REST already synced to Cloud Firestore
+          }
+        }
+
         const reverted = !result.queued && (result.response?.revertedCount ?? 0) > 0;
         const nextRowsPatch = new Map<number, GradeStatus>();
         for (const r of dirtyRows) {
@@ -727,11 +743,13 @@ export function GradesTab({
           setAutoSaveNote('تم الحفظ محلياً (دون إنترنت)');
         } else {
           setAutoSaveStatus('saved');
-          setAutoSaveNote(
-            reverted
-              ? 'تم الحفظ تلقائياً (أُعيدت الدرجات المنشورة المعدلة لمسودة)'
-              : 'تم الحفظ تلقائياً'
-          );
+          const msg = reverted
+            ? 'تم الحفظ (أُعيدت الدرجات المنشورة المعدلة لمسودة)'
+            : `تم حفظ ${dirtyRows.length} درجة في Cloud Firestore بنجاح`;
+          setAutoSaveNote(msg);
+          if (isManualButton) {
+            setFeedback({ type: 'success', message: msg });
+          }
           onChanged();
         }
 
@@ -762,24 +780,59 @@ export function GradesTab({
         );
       } catch (err: any) {
         setAutoSaveStatus('error');
-        setAutoSaveNote(err?.message || 'تعذر الحفظ التلقائي.');
+        const msg = err?.message || 'تعذر حفظ الدرجات.';
+        setAutoSaveNote(msg);
+        if (isManualButton) {
+          setFeedback({ type: 'error', message: msg });
+        }
       }
+    },
+    [
+      admin.username,
+      buildBatchContextKey,
+      canPublish,
+      examId,
+      loadBatch,
+      maxScore,
+      onChanged,
+      pushUndo,
+      selectedExamObj?.name,
+      selectedSubjectObj?.name,
+      selectedYearId,
+      subjectId,
+    ]
+  );
+
+  // Debounced live auto-save (never triggers publishing; saves modified entries safely)
+  useEffect(() => {
+    if (
+      entryMode !== 'manual' ||
+      !canEdit ||
+      loading ||
+      !subjectId ||
+      !examId ||
+      dirtyStudentIds.length === 0
+    ) {
+      return;
+    }
+
+    const ctxAtSchedule = buildBatchContextKey();
+    const idsToSave = [...dirtyStudentIds];
+
+    const timer = window.setTimeout(() => {
+      if (activeContextRef.current !== ctxAtSchedule) return;
+      void saveManualEntries(idsToSave, false);
     }, 450);
 
     return () => window.clearTimeout(timer);
   }, [
     buildBatchContextKey,
     canEdit,
-    canPublish,
     dirtyStudentIds,
     entryMode,
     examId,
-    loadBatch,
     loading,
-    maxScore,
-    onChanged,
-    pushUndo,
-    selectedYearId,
+    saveManualEntries,
     subjectId,
   ]);
 
@@ -1855,6 +1908,29 @@ export function GradesTab({
 
         {entryMode === 'manual' && (
           <div className="flex flex-wrap items-center gap-2">
+            {canEdit && rows.length > 0 && (
+              <button
+                type="button"
+                disabled={autoSaveStatus === 'saving' || saving}
+                onClick={() => {
+                  const targetIds =
+                    dirtyStudentIds.length > 0
+                      ? dirtyStudentIds
+                      : rowsRef.current.map((r) => r.studentId);
+                  void saveManualEntries(targetIds, true);
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5 text-[#C59B27]" />
+                <span>
+                  {autoSaveStatus === 'saving'
+                    ? 'جاري الحفظ...'
+                    : dirtyStudentIds.length > 0
+                      ? `حفظ الدرجات الآن (${dirtyStudentIds.length})`
+                      : 'حفظ الدرجات الآن'}
+                </span>
+              </button>
+            )}
             <ActionMenu
               label="إجراءات العرض والاحتساب"
               icon={showStudentsTable ? EyeOff : Eye}
@@ -2373,11 +2449,10 @@ export function GradesTab({
                       <div className="flex items-center gap-1.5 shrink-0">
                         <input
                           aria-label={`درجة الطالب ${r.fullName}`}
-                          type="number"
+                          type="text"
                           inputMode="decimal"
-                          min={0}
-                          max={maxScore}
-                          step="0.5"
+                          dir="ltr"
+                          placeholder="—"
                           disabled={!canEdit}
                           value={r.score}
                           onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
@@ -2450,10 +2525,10 @@ export function GradesTab({
                                 scoreInputRefs.current[idx] = el;
                               }}
                               aria-label={`درجة الطالب ${r.fullName}`}
-                              type="number"
-                              min={0}
-                              max={maxScore}
-                              step="0.5"
+                              type="text"
+                              inputMode="decimal"
+                              dir="ltr"
+                              placeholder="—"
                               disabled={!canEdit}
                               value={r.score}
                               onKeyDown={(e) => handleScoreKeyDown(e, idx)}

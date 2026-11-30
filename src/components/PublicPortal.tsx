@@ -18,6 +18,11 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { triggerAppDownload } from '../lib/appDownload.ts';
+import {
+  fetchAttendanceForStudentFromFirestore,
+  fetchGradesForStudentFromFirestore,
+  getStudentFromFirestore,
+} from '../lib/firestoreService.ts';
 import { useRealtimeSync } from '../lib/realtimeSync.ts';
 import {
   filterPublicSyncEvents,
@@ -74,6 +79,14 @@ export function PublicPortal({
   const [reportExamId, setReportExamId] = useState<number | null>(null);
   const [allReport, setAllReport] = useState<AllPublishedReportCard | null>(null);
   const [attendanceReport, setAttendanceReport] = useState<PublicAttendanceReport | null>(null);
+  const [registeredStudentInfo, setRegisteredStudentInfo] = useState<{
+    fullName: string;
+    inquiryCode: string;
+    className: string;
+    sectionName: string;
+    examName?: string;
+    message: string;
+  } | null>(null);
   const [objectionNotices, setObjectionNotices] = useState<PublicObjectionNoticeItem[]>([]);
   const [resultYearId, setResultYearId] = useState<number | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -122,6 +135,7 @@ export function PublicPortal({
     setReportExamId(null);
     setAllReport(null);
     setAttendanceReport(null);
+    setRegisteredStudentInfo(null);
     setObjectionNotices([]);
     setShowObjectionForm(false);
     setObjSuccess(null);
@@ -146,10 +160,18 @@ export function PublicPortal({
     setLoading(true);
     try {
       const data = await apiFetch<{
-        mode?: 'single' | 'all';
+        mode?: 'single' | 'all' | 'registered_no_grades';
         report?: PublicReportCard;
         examId?: number;
+        examName?: string;
         allReport?: AllPublishedReportCard;
+        student?: {
+          fullName: string;
+          inquiryCode: string;
+          className: string;
+          sectionName: string;
+        };
+        message?: string;
         objectionNotices?: PublicObjectionNoticeItem[];
         yearId?: number;
       }>('/api/public/results', {
@@ -166,6 +188,17 @@ export function PublicPortal({
 
       if (data.mode === 'all' && data.allReport) {
         setAllReport(data.allReport);
+      } else if (data.mode === 'registered_no_grades' && data.student) {
+        setRegisteredStudentInfo({
+          fullName: data.student.fullName,
+          inquiryCode: data.student.inquiryCode,
+          className: data.student.className,
+          sectionName: data.student.sectionName,
+          examName: data.examName,
+          message:
+            data.message ||
+            'تم التحقق من تسجيل الطالب في Cloud Firestore، ولم تُنشر درجات لهذا الامتحان بعد.',
+        });
       } else if (data.report) {
         setReport(data.report);
         setReportExamId(data.examId ?? (isAll ? null : Number(targetExamValue)));
@@ -173,6 +206,79 @@ export function PublicPortal({
         setError('لا توجد نتائج منشورة مطابقة للبيانات المدخلة.');
       }
     } catch (err: any) {
+      // Fallback: check Cloud Firestore directly in case of transient API failure
+      try {
+        const fsStudent = await getStudentFromFirestore(code);
+        if (fsStudent) {
+          const fsGrades = await fetchGradesForStudentFromFirestore(fsStudent.inquiryCode);
+          const published = fsGrades.filter((g) => g.status === 'published' && g.score !== null);
+          if (published.length > 0 && !isAll) {
+            const targetExId = Number(targetExamValue);
+            const matchedExam = exams.find((e) => e.id === targetExId);
+            const examGrades = published.filter((g) => g.examId === targetExId);
+            if (examGrades.length > 0 && matchedExam) {
+              const totalScore = examGrades.reduce((sum, g) => sum + Number(g.score || 0), 0);
+              const avg = Number((totalScore / examGrades.length).toFixed(2));
+              const scoreRating = (val: number) =>
+                val >= 90 ? 'امتياز' : val >= 80 ? 'جيد جداً' : val >= 70 ? 'جيد' : val >= 60 ? 'متوسط' : val >= 50 ? 'مقبول' : 'راسب';
+              setReport({
+                schoolName: settings.schoolName,
+                republicHeader: settings.republicHeader,
+                ministryHeader: settings.ministryHeader,
+                directorate: settings.directorate,
+                academicYear: settings.academicYear,
+                footerText: settings.footerText,
+                emblemUrl: settings.emblemUrl,
+                ministrySealUrl: settings.ministrySealUrl,
+                primaryColor: settings.primaryColor,
+                accentColor: settings.accentColor,
+                examName: matchedExam.name,
+                issuedAt: new Date().toISOString(),
+                student: {
+                  fullName: fsStudent.fullName,
+                  inquiryCode: fsStudent.inquiryCode,
+                  className: fsStudent.className || 'السادس العلمي',
+                  sectionName: fsStudent.sectionName || 'أ',
+                },
+                hasNotesColumn: examGrades.some((g) => Boolean(g.notes?.trim())),
+                hasMaxScoreColumn: true,
+                rows: examGrades.map((g, idx) => {
+                  const sc = Number(g.score ?? 0);
+                  return {
+                    sequence: idx + 1,
+                    subjectId: g.subjectId,
+                    subjectName: g.subjectName || `مادة ${g.subjectId}`,
+                    maxScore: 100,
+                    score: sc,
+                    rating: scoreRating(sc),
+                    notes: g.notes || '',
+                  };
+                }),
+                summary: {
+                  subjectCount: examGrades.length,
+                  totalScore,
+                  totalMaxScore: examGrades.length * 100,
+                  average: avg,
+                  overallRating: scoreRating(avg),
+                },
+              });
+              setReportExamId(targetExId);
+              return;
+            }
+          }
+          setRegisteredStudentInfo({
+            fullName: fsStudent.fullName,
+            inquiryCode: fsStudent.inquiryCode,
+            className: fsStudent.className || '',
+            sectionName: fsStudent.sectionName || '',
+            message:
+              'تم التحقق من بيانات الطالب مباشرة من Cloud Firestore. لم تُنشر نتائج معتمدة لهذا الامتحان بعد.',
+          });
+          return;
+        }
+      } catch {
+        // Ignore Firestore fallback error and show original API message
+      }
       setError(err?.message || 'تعذر الاستعلام عن النتيجة.');
     } finally {
       setLoading(false);
@@ -185,6 +291,7 @@ export function PublicPortal({
     setReportExamId(null);
     setAllReport(null);
     setAttendanceReport(null);
+    setRegisteredStudentInfo(null);
     setObjectionNotices([]);
     setShowObjectionForm(false);
 
@@ -209,6 +316,85 @@ export function PublicPortal({
       setAttendanceReport(data.report);
       setResultYearId(data.yearId ?? selectedYearId ?? null);
     } catch (err: any) {
+      try {
+        const fsStudent = await getStudentFromFirestore(code);
+        if (fsStudent) {
+          const fsAtt = await fetchAttendanceForStudentFromFirestore(fsStudent.inquiryCode);
+          const directDays = fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.fullAbsentDays : 0;
+          const directLessons = fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.absentLessons : 0;
+          const publishedDaily = (fsAtt.dailyLessons || []).filter((l) => l.publishStatus === 'published');
+          if (directDays > 0 || directLessons > 0 || publishedDaily.length > 0) {
+            const convertedDays = Math.floor(directLessons / 4);
+            const remainingLessons = directLessons % 4;
+            setAttendanceReport({
+              schoolName: settings.schoolName,
+              republicHeader: settings.republicHeader,
+              ministryHeader: settings.ministryHeader,
+              directorate: settings.directorate,
+              academicYear: settings.academicYear,
+              footerText: settings.footerText,
+              emblemUrl: settings.emblemUrl,
+              student: {
+                fullName: fsStudent.fullName,
+                inquiryCode: fsStudent.inquiryCode,
+                className: fsStudent.className || '',
+                sectionName: fsStudent.sectionName || '',
+              },
+              config: {
+                academicYearId: selectedYearId || 1,
+                lessonsPerDay: 6,
+                absentLessonsToFullDay: 4,
+                warning1Days: 5,
+                warning2Days: 10,
+                warning3Days: 15,
+              },
+              summary: {
+                studentId: fsStudent.id,
+                fullName: fsStudent.fullName,
+                inquiryCode: fsStudent.inquiryCode,
+                classId: fsStudent.classId,
+                className: fsStudent.className || '',
+                sectionId: fsStudent.sectionId,
+                sectionName: fsStudent.sectionName || '',
+                dailyFullAbsentDays: 0,
+                dailyPartialAbsentLessons: 0,
+                directFullAbsentDays: directDays,
+                directAbsentLessons: directLessons,
+                directLeaveDays: fsAtt.direct?.leaveDays || 0,
+                directNotes: fsAtt.direct?.notes || '',
+                directPublishStatus: 'published',
+                hasDirectRecord: Boolean(fsAtt.direct),
+                fullAbsentDays: directDays,
+                partialAbsentLessonsTotal: directLessons,
+                convertedDaysFromLessons: convertedDays,
+                effectiveAbsentDays: directDays + convertedDays,
+                remainingAbsentLessons: remainingLessons,
+                totalRawAbsentLessons: publishedDaily.filter((l) => l.status === 'absent').length + directLessons,
+                leaveDaysCount: fsAtt.direct?.leaveDays || 0,
+                totalLeaveLessons: publishedDaily.filter((l) => l.status === 'leave').length,
+                warningLevel: 'none',
+                warningLabel: 'منضبط (مزامنة Firestore)',
+                publishStatus: 'published',
+                publishedDaysCount: directDays,
+                draftDaysCount: 0,
+                days: [],
+              },
+            });
+            return;
+          }
+          setRegisteredStudentInfo({
+            fullName: fsStudent.fullName,
+            inquiryCode: fsStudent.inquiryCode,
+            className: fsStudent.className || '',
+            sectionName: fsStudent.sectionName || '',
+            message:
+              'الطالب مسجل في قاعدة بيانات Cloud Firestore ولا توجد غيابات منشورة مسجلة عليه حالياً.',
+          });
+          return;
+        }
+      } catch {
+        // fallback ignored
+      }
       setError(err?.message || 'تعذر الاستعلام عن سجل الغيابات.');
     } finally {
       setLoading(false);
@@ -633,6 +819,7 @@ export function PublicPortal({
                             setReport(null);
                             setAllReport(null);
                             setAttendanceReport(null);
+                            setRegisteredStudentInfo(null);
                             setObjectionNotices([]);
                             setError(null);
                             onSelectYear(val);
@@ -794,6 +981,45 @@ export function PublicPortal({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Registered Student Verification Card (no published grades yet) */}
+      {registeredStudentInfo && !report && !allReport && !attendanceReport && (
+        <section
+          aria-label="بطاقة التحقق من تسجيل الطالب"
+          className="no-print max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8"
+        >
+          <div className="bg-white border-2 border-[#C59B27]/60 rounded-2xl p-6 shadow-md space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
+                  <UserCheck className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="font-display text-lg font-extrabold text-[#0B1F3A]">
+                    {registeredStudentInfo.fullName}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 font-semibold tabular-nums">
+                    رقم الهوية: <span className="font-mono text-[#1E4E8C]">{registeredStudentInfo.inquiryCode}</span> ·{' '}
+                    {registeredStudentInfo.className} — شعبة {registeredStudentInfo.sectionName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRegisteredStudentInfo(null)}
+                aria-label="إغلاق البطاقة"
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-sm">
+              <Clock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <p className="leading-relaxed font-medium">{registeredStudentInfo.message}</p>
             </div>
           </div>
         </section>

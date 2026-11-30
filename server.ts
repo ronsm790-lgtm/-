@@ -27,13 +27,17 @@ import {
 } from './server/auth.ts';
 import { registerInfrastructureRoutes } from './server/adminInfrastructureRoutes.ts';
 import {
-  fetchFirestoreStudent,
-  saveFirestoreStudent,
+  deleteFirestoreAnnouncement,
   deleteFirestoreStudent,
-  listFirestoreStudents,
-  saveFirestoreGrade,
-  fetchFirestoreGrades,
-  ensureStudentInDatabase,
+  hydrateStudentFromFirestoreByCode,
+  pushSqliteAttendancePublishStatusToFirestore,
+  pushSqliteGradesToFirestore,
+  saveFirestoreAnnouncement,
+  saveFirestoreDirectAttendanceBatch,
+  saveFirestoreSettings,
+  saveFirestoreStructure,
+  saveFirestoreStudent,
+  syncDailyAttendanceEntriesToFirestore,
   syncFirestoreOnBoot,
 } from './server/firestoreSync.ts';
 import {
@@ -786,15 +790,13 @@ async function startServer() {
       )
       .get(inquiryCode, yearId) as any;
 
-    if (!studentRow) {
-      try {
-        const fsStu = await fetchFirestoreStudent(inquiryCode);
-        if (fsStu) {
-          studentRow = ensureStudentInDatabase(db, fsStu, yearId);
-        }
-      } catch (fsErr) {
-        console.warn('Firestore student inquiry fallback warning:', fsErr);
+    try {
+      const hydrated = await hydrateStudentFromFirestoreByCode(db, inquiryCode, yearId);
+      if (hydrated) {
+        studentRow = hydrated;
       }
+    } catch (fsErr) {
+      console.warn('Firestore student inquiry hydration warning:', fsErr);
     }
 
     if (!studentRow) {
@@ -969,13 +971,11 @@ async function startServer() {
       )
       .get(inquiryCode, yearId) as any;
 
-    if (!studentRow) {
-      try {
-        const fsStu = await fetchFirestoreStudent(inquiryCode);
-        if (fsStu) studentRow = ensureStudentInDatabase(db, fsStu, yearId);
-      } catch (fsErr) {
-        console.warn('Firestore pdf sync warning:', fsErr);
-      }
+    try {
+      const hydrated = await hydrateStudentFromFirestoreByCode(db, inquiryCode, yearId);
+      if (hydrated) studentRow = hydrated;
+    } catch (fsErr) {
+      console.warn('Firestore pdf hydration warning:', fsErr);
     }
 
     if (!studentRow) {
@@ -1097,15 +1097,13 @@ async function startServer() {
         }
       | undefined;
 
-    if (!studentRow) {
-      try {
-        const fsStu = await fetchFirestoreStudent(inquiryCode);
-        if (fsStu) {
-          studentRow = ensureStudentInDatabase(db, fsStu, yearId);
-        }
-      } catch (fsErr) {
-        console.warn('Firestore attendance sync warning:', fsErr);
+    try {
+      const hydrated = await hydrateStudentFromFirestoreByCode(db, inquiryCode, yearId);
+      if (hydrated) {
+        studentRow = hydrated;
       }
+    } catch (fsErr) {
+      console.warn('Firestore attendance hydration warning:', fsErr);
     }
 
     if (!studentRow) {
@@ -1621,16 +1619,17 @@ async function startServer() {
 
       const cls = db.prepare('SELECT name FROM classes WHERE id = ?').get(classId) as any;
       const secRow = db.prepare('SELECT name FROM sections WHERE id = ?').get(sectionId) as any;
-      saveFirestoreStudent({
+      await saveFirestoreStudent({
         inquiryCode,
         fullName,
+        academicYearId: yearId,
         classId,
         className: cls?.name,
         sectionId,
         sectionName: secRow?.name,
         isActive: Boolean(isActive),
         notes,
-      }).catch((err) => console.warn('Firestore save student error:', err));
+      });
 
       recordAuditLog(req.admin!.username, 'CREATE_STUDENT', 'student', Number(info.lastInsertRowid), `إضافة الطالب: ${fullName}`);
       emitSyncEvent({
@@ -1667,8 +1666,10 @@ async function startServer() {
     }
 
     const db = getDb();
-    const existingStudent = db.prepare('SELECT academic_year_id as academicYearId FROM students WHERE id = ?').get(id) as
-      | { academicYearId: number }
+    const existingStudent = db
+      .prepare('SELECT academic_year_id as academicYearId, inquiry_code as inquiryCode FROM students WHERE id = ?')
+      .get(id) as
+      | { academicYearId: number; inquiryCode: string }
       | undefined;
     if (!existingStudent) {
       res.status(404).json({ error: 'الطالب غير موجود.' });
@@ -1692,16 +1693,26 @@ async function startServer() {
 
       const cls = db.prepare('SELECT name FROM classes WHERE id = ?').get(classId) as any;
       const secRow = db.prepare('SELECT name FROM sections WHERE id = ?').get(sectionId) as any;
-      saveFirestoreStudent({
+      if (existingStudent.inquiryCode && existingStudent.inquiryCode !== inquiryCode) {
+        await deleteFirestoreStudent(existingStudent.inquiryCode);
+      }
+      await saveFirestoreStudent({
         inquiryCode,
         fullName,
+        academicYearId: existingStudent.academicYearId,
         classId,
         className: cls?.name,
         sectionId,
         sectionName: secRow?.name,
         isActive: Boolean(isActive),
         notes,
-      }).catch((err) => console.warn('Firestore update student error:', err));
+      });
+      if (existingStudent.inquiryCode && existingStudent.inquiryCode !== inquiryCode) {
+        await pushSqliteGradesToFirestore(db, {
+          yearId: existingStudent.academicYearId,
+          studentIds: [id],
+        });
+      }
 
       recordAuditLog(req.admin!.username, 'UPDATE_STUDENT', 'student', id, `تعديل بيانات الطالب: ${fullName}`);
       emitSyncEvent({
@@ -1736,9 +1747,7 @@ async function startServer() {
     db.prepare('DELETE FROM students WHERE id = ?').run(id);
 
     if (student.inquiryCode) {
-      deleteFirestoreStudent(student.inquiryCode).catch((err) =>
-        console.warn('Firestore delete student error:', err)
-      );
+      await deleteFirestoreStudent(student.inquiryCode);
     }
 
     recordAuditLog(req.admin!.username, 'DELETE_STUDENT', 'student', id, `حذف الطالب: ${student.fullName}`);
@@ -1763,7 +1772,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/academic-years', requireAdmin, requireManager, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.post('/api/admin/academic-years', requireAdmin, requireManager, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const name = String(req.body?.name ?? '').trim();
     const setAsCurrent = Boolean(req.body?.setAsCurrent);
     const cloneFromYearId = req.body?.cloneFromYearId ? Number(req.body.cloneFromYearId) : null;
@@ -1885,6 +1894,7 @@ async function startServer() {
       });
       tx();
 
+      await saveFirestoreStructure(db);
       recordAuditLog(
         req.admin!.username,
         'CREATE_ACADEMIC_YEAR',
@@ -1902,7 +1912,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/academic-years/:id', requireAdmin, requireManager, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.put('/api/admin/academic-years/:id', requireAdmin, requireManager, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const existing = getAcademicYearById(id);
     if (!existing) {
@@ -1971,6 +1981,7 @@ async function startServer() {
         }
       })();
 
+      await saveFirestoreStructure(db);
       recordAuditLog(
         req.admin!.username,
         'UPDATE_ACADEMIC_YEAR',
@@ -1984,7 +1995,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/admin/academic-years/:id', requireAdmin, requireManager, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.delete('/api/admin/academic-years/:id', requireAdmin, requireManager, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       res.status(400).json({ error: 'معرّف العام الدراسي غير صالح.' });
@@ -2030,6 +2041,7 @@ async function startServer() {
       }
     })();
 
+    await saveFirestoreStructure(db);
     recordAuditLog(
       req.admin!.username,
       'DELETE_ACADEMIC_YEAR',
@@ -2203,7 +2215,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/classes', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.post('/api/admin/classes', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const name = String(req.body?.name ?? '').trim();
     const displayOrder = Number(req.body?.displayOrder ?? 1);
     const isMinisterial = name.includes('السادس');
@@ -2216,9 +2228,11 @@ async function startServer() {
       return;
     }
     try {
-      const info = getDb()
+      const db = getDb();
+      const info = db
         .prepare('INSERT INTO classes (name, display_order, is_ministerial) VALUES (?, ?, ?)')
         .run(name, Number.isFinite(displayOrder) ? displayOrder : 1, isMinisterial ? 1 : 0);
+      await saveFirestoreStructure(db);
       recordAuditLog(req.admin!.username, 'CREATE_CLASS', 'class', Number(info.lastInsertRowid), `إضافة الصف: ${name}`);
       res.status(201).json({ id: Number(info.lastInsertRowid) });
     } catch {
@@ -2226,7 +2240,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/classes/:id', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.put('/api/admin/classes/:id', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const name = String(req.body?.name ?? '').trim();
     const displayOrder = Number(req.body?.displayOrder ?? 1);
@@ -2240,9 +2254,10 @@ async function startServer() {
       return;
     }
     try {
-      getDb()
-        .prepare('UPDATE classes SET name = ?, display_order = ?, is_ministerial = ? WHERE id = ?')
+      const db = getDb();
+      db.prepare('UPDATE classes SET name = ?, display_order = ?, is_ministerial = ? WHERE id = ?')
         .run(name, Number.isFinite(displayOrder) ? displayOrder : 1, isMinisterial ? 1 : 0, id);
+      await saveFirestoreStructure(db);
       recordAuditLog(req.admin!.username, 'UPDATE_CLASS', 'class', id, `تعديل الصف: ${name}`);
       res.json({ ok: true });
     } catch {
@@ -2250,7 +2265,7 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/admin/classes/:id', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.delete('/api/admin/classes/:id', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const db = getDb();
     const linkedStudents = (db.prepare('SELECT COUNT(*) as c FROM students WHERE class_id = ?').get(id) as { c: number }).c;
@@ -2262,11 +2277,12 @@ async function startServer() {
       return;
     }
     db.prepare('DELETE FROM classes WHERE id = ?').run(id);
+    await saveFirestoreStructure(db);
     recordAuditLog(req.admin!.username, 'DELETE_CLASS', 'class', id, 'حذف صف دراسي');
     res.json({ ok: true });
   });
 
-  app.post('/api/admin/sections', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.post('/api/admin/sections', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const classId = Number(req.body?.classId);
     const name = String(req.body?.name ?? '').trim();
@@ -2275,9 +2291,11 @@ async function startServer() {
       return;
     }
     try {
-      const info = getDb()
+      const db = getDb();
+      const info = db
         .prepare('INSERT INTO sections (academic_year_id, class_id, name, is_active) VALUES (?, ?, ?, 1)')
         .run(yearId, classId, name);
+      await saveFirestoreStructure(db);
       recordAuditLog(req.admin!.username, 'CREATE_SECTION', 'section', Number(info.lastInsertRowid), `إضافة الشعبة: ${name}`);
       res.status(201).json({ id: Number(info.lastInsertRowid) });
     } catch {
@@ -2285,7 +2303,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/sections/:id', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.put('/api/admin/sections/:id', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const name = String(req.body?.name ?? '').trim();
     const isActive = req.body?.isActive !== false ? 1 : 0;
@@ -2293,12 +2311,14 @@ async function startServer() {
       res.status(400).json({ error: 'يرجى إدخال اسم الشعبة.' });
       return;
     }
-    getDb().prepare('UPDATE sections SET name = ?, is_active = ? WHERE id = ?').run(name, isActive, id);
+    const db = getDb();
+    db.prepare('UPDATE sections SET name = ?, is_active = ? WHERE id = ?').run(name, isActive, id);
+    await saveFirestoreStructure(db);
     recordAuditLog(req.admin!.username, 'UPDATE_SECTION', 'section', id, `تعديل الشعبة: ${name}`);
     res.json({ ok: true });
   });
 
-  app.delete('/api/admin/sections/:id', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.delete('/api/admin/sections/:id', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const db = getDb();
     const linked = (db.prepare('SELECT COUNT(*) as c FROM students WHERE section_id = ?').get(id) as { c: number }).c;
@@ -2307,11 +2327,12 @@ async function startServer() {
       return;
     }
     db.prepare('DELETE FROM sections WHERE id = ?').run(id);
+    await saveFirestoreStructure(db);
     recordAuditLog(req.admin!.username, 'DELETE_SECTION', 'section', id, 'حذف شعبة');
     res.json({ ok: true });
   });
 
-  app.post('/api/admin/subjects', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.post('/api/admin/subjects', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const name = String(req.body?.name ?? '').trim();
     const maxScore = Number(req.body?.maxScore ?? 100);
@@ -2329,14 +2350,16 @@ async function startServer() {
         return;
       }
     }
-    const info = getDb()
+    const db = getDb();
+    const info = db
       .prepare('INSERT INTO subjects (academic_year_id, name, max_score, display_order, class_id, section_id, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)')
       .run(yearId, name, maxScore, displayOrder, classId, sectionId);
+    await saveFirestoreStructure(db);
     recordAuditLog(req.admin!.username, 'CREATE_SUBJECT', 'subject', Number(info.lastInsertRowid), `إضافة المادة: ${name}`);
     res.status(201).json({ id: Number(info.lastInsertRowid) });
   });
 
-  app.put('/api/admin/subjects/:id', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.put('/api/admin/subjects/:id', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const name = String(req.body?.name ?? '').trim();
     const maxScore = Number(req.body?.maxScore ?? 100);
@@ -2355,14 +2378,15 @@ async function startServer() {
         return;
       }
     }
-    getDb()
-      .prepare('UPDATE subjects SET name = ?, max_score = ?, display_order = ?, class_id = ?, section_id = ?, is_active = ? WHERE id = ?')
+    const db = getDb();
+    db.prepare('UPDATE subjects SET name = ?, max_score = ?, display_order = ?, class_id = ?, section_id = ?, is_active = ? WHERE id = ?')
       .run(name, maxScore, displayOrder, classId, sectionId, isActive, id);
+    await saveFirestoreStructure(db);
     recordAuditLog(req.admin!.username, 'UPDATE_SUBJECT', 'subject', id, `تعديل المادة: ${name}`);
     res.json({ ok: true });
   });
 
-  app.delete('/api/admin/subjects/:id', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.delete('/api/admin/subjects/:id', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const db = getDb();
     const linked = (db.prepare('SELECT COUNT(*) as c FROM grades WHERE subject_id = ?').get(id) as { c: number }).c;
@@ -2371,11 +2395,12 @@ async function startServer() {
       return;
     }
     db.prepare('DELETE FROM subjects WHERE id = ?').run(id);
+    await saveFirestoreStructure(db);
     recordAuditLog(req.admin!.username, 'DELETE_SUBJECT', 'subject', id, 'حذف مادة');
     res.json({ ok: true });
   });
 
-  app.post('/api/admin/exams', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.post('/api/admin/exams', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const yearObj = getAcademicYearById(yearId);
     const name = String(req.body?.name ?? '').trim();
@@ -2386,9 +2411,11 @@ async function startServer() {
       return;
     }
     try {
-      const info = getDb()
+      const db = getDb();
+      const info = db
         .prepare('INSERT INTO exams (academic_year_id, name, display_order, is_active, academic_year) VALUES (?, ?, ?, 1, ?)')
         .run(yearId, name, displayOrder, academicYear);
+      await saveFirestoreStructure(db);
       recordAuditLog(req.admin!.username, 'CREATE_EXAM', 'exam', Number(info.lastInsertRowid), `إضافة تقييم مستقل: ${name}`);
       res.status(201).json({ id: Number(info.lastInsertRowid) });
     } catch {
@@ -2396,7 +2423,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/exams/:id', requireAdmin, requirePerm('manageStructure'), (req: AdminRequest, res) => {
+  app.put('/api/admin/exams/:id', requireAdmin, requirePerm('manageStructure'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const name = String(req.body?.name ?? '').trim();
     const displayOrder = Number(req.body?.displayOrder ?? 1);
@@ -2406,9 +2433,10 @@ async function startServer() {
       res.status(400).json({ error: 'يرجى إدخال اسم التقييم.' });
       return;
     }
-    getDb()
-      .prepare('UPDATE exams SET name = ?, display_order = ?, academic_year = ?, is_active = ? WHERE id = ?')
+    const db = getDb();
+    db.prepare('UPDATE exams SET name = ?, display_order = ?, academic_year = ?, is_active = ? WHERE id = ?')
       .run(name, displayOrder, academicYear, isActive, id);
+    await saveFirestoreStructure(db);
     recordAuditLog(req.admin!.username, 'UPDATE_EXAM', 'exam', id, `تعديل التقييم: ${name}`);
     res.json({ ok: true });
   });
@@ -2546,7 +2574,7 @@ async function startServer() {
     );
   }
 
-  app.post('/api/admin/grades/save', requireAdmin, requirePerm('manageGrades'), (req: AdminRequest, res) => {
+  app.post('/api/admin/grades/save', requireAdmin, requirePerm('manageGrades'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const subjectId = Number(req.body?.subjectId);
     const examId = Number(req.body?.examId);
@@ -2652,6 +2680,7 @@ async function startServer() {
         published_at = excluded.published_at
     `);
 
+    const savedStatuses = new Map<number, GradeStatus>();
     const tx = db.transaction(() => {
       for (const entry of validated) {
         const prev = selectExisting.get(entry.studentId, subjectId, examId) as
@@ -2673,6 +2702,7 @@ async function startServer() {
         if (resolution.status === 'published') {
           publishedCount += 1;
         }
+        savedStatuses.set(entry.studentId, resolution.status);
 
         const publishedAt =
           resolution.status === 'published'
@@ -2703,27 +2733,16 @@ async function startServer() {
           });
         }
       }
+    });
     tx();
 
-    // Sync saved grades to Cloud Firestore
+    // Sync saved grades to Cloud Firestore synchronously (awaited)
     try {
-      const getStudentCode = db.prepare('SELECT inquiry_code as inquiryCode, full_name as fullName FROM students WHERE id = ?');
-      for (const entry of validated) {
-        const sRow = getStudentCode.get(entry.studentId) as any;
-        if (sRow?.inquiryCode) {
-          saveFirestoreGrade({
-            inquiryCode: sRow.inquiryCode,
-            studentName: sRow.fullName,
-            subjectId,
-            subjectName: subject.name,
-            examId,
-            examName: exam.name,
-            score: entry.score,
-            status: entry.requestedStatus,
-            notes: entry.notes,
-          }).catch((err) => console.warn('Firestore grade sync error:', err));
-        }
-      }
+      await pushSqliteGradesToFirestore(db, {
+        yearId,
+        subjectId,
+        studentIds: validated.map((e) => e.studentId),
+      });
     } catch (fsGradeErr) {
       console.warn('Firestore grade save sync error:', fsGradeErr);
     }
@@ -2759,7 +2778,7 @@ async function startServer() {
     res.json({ ok: true, savedCount: validated.length, revertedCount });
   });
 
-  app.post('/api/admin/grades/status', requireAdmin, (req: AdminRequest, res) => {
+  app.post('/api/admin/grades/status', requireAdmin, async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const classId = Number(req.body?.classId);
     const rawSectionId = String(req.body?.sectionId ?? '').trim();
@@ -2859,6 +2878,13 @@ async function startServer() {
       })();
     }
 
+    await pushSqliteGradesToFirestore(db, {
+      yearId,
+      subjectId,
+      classId,
+      sectionId: isAllSections ? null : sectionId,
+    });
+
     recordAuditLog(
       req.admin!.username,
       'BATCH_GRADE_STATUS',
@@ -2882,7 +2908,7 @@ async function startServer() {
     res.json({ ok: true, updatedCount: info.changes });
   });
 
-  app.post('/api/admin/grades/publish-all-subjects', requireAdmin, requireManager, requirePerm('publishGrades'), (req: AdminRequest, res) => {
+  app.post('/api/admin/grades/publish-all-subjects', requireAdmin, requireManager, requirePerm('publishGrades'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const classId = Number(req.body?.classId);
     const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
@@ -2934,6 +2960,13 @@ async function startServer() {
             .get(yearId, examId, yearId, classId, sectionId)
     ) as { c: number };
 
+    await pushSqliteGradesToFirestore(db, {
+      yearId,
+      examId,
+      classId,
+      sectionId: isAllSections ? null : sectionId,
+    });
+
     recordAuditLog(
       req.admin!.username,
       'PUBLISH_ALL_SUBJECTS',
@@ -2960,7 +2993,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/grades/calculate-efforts', requireAdmin, requireManager, requirePerm('manageGrades'), (req: AdminRequest, res) => {
+  app.post('/api/admin/grades/calculate-efforts', requireAdmin, requireManager, requirePerm('manageGrades'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const validTargets: EffortCalculationTarget[] = [
       'sem1Average',
@@ -3042,6 +3075,15 @@ async function startServer() {
       }
     });
     tx();
+
+    if (calc.entries.length > 0) {
+      await pushSqliteGradesToFirestore(db, {
+        yearId,
+        classId,
+        sectionId,
+        subjectId,
+      });
+    }
 
     recordAuditLog(
       req.admin!.username,
@@ -4594,7 +4636,7 @@ async function startServer() {
     res.json({ student, existingGrade });
   });
 
-  app.post('/api/admin/control/scan-grade', requireAdmin, requireManager, requirePerm('manageGrades'), (req: AdminRequest, res) => {
+  app.post('/api/admin/control/scan-grade', requireAdmin, requireManager, requirePerm('manageGrades'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const studentId = Number(req.body?.studentId);
     const subjectId = Number(req.body?.subjectId);
@@ -4650,6 +4692,12 @@ async function startServer() {
       }
     })();
 
+    await pushSqliteGradesToFirestore(db, {
+      yearId,
+      subjectId: subject.id,
+      studentIds: [student.id],
+    });
+
     recordAuditLog(
       req.admin!.username,
       'CONTROL_SCAN_GRADE',
@@ -4685,7 +4733,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/control/publish', requireAdmin, requireManager, requirePerm('publishGrades'), (req: AdminRequest, res) => {
+  app.post('/api/admin/control/publish', requireAdmin, requireManager, requirePerm('publishGrades'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const examId = Number(req.body?.examId);
     const subjectId = req.body?.subjectId ? Number(req.body.subjectId) : null;
@@ -4748,6 +4796,15 @@ async function startServer() {
     `;
     const info = db.prepare(sql).run(req.admin!.username, ...params);
 
+    await pushSqliteGradesToFirestore(db, {
+      yearId,
+      examId,
+      subjectId,
+      classId,
+      sectionId,
+      studentIds: studentIdsRaw.length > 0 ? studentIdsRaw : undefined,
+    });
+
     const examName = listExams(yearId).find((e) => e.id === examId)?.name || `امتحان ${examId}`;
     const subjectName = subjectId
       ? listSubjects(yearId).find((s) => s.id === subjectId)?.name || 'المادة'
@@ -4790,7 +4847,7 @@ async function startServer() {
     res.json({ objections: listGradeObjections(yearId) });
   });
 
-  app.put('/api/admin/objections/:id/resolve', requireAdmin, requireManager, requirePerm('manageGrades'), (req: AdminRequest, res) => {
+  app.put('/api/admin/objections/:id/resolve', requireAdmin, requireManager, requirePerm('manageGrades'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const status = req.body?.status === 'mismatching' ? 'mismatching' : req.body?.status === 'matching' ? 'matching' : null;
     const adminNote = String(req.body?.adminNote ?? '').trim();
@@ -4854,6 +4911,15 @@ async function startServer() {
         );
       }
     })();
+
+    if (status === 'mismatching' && correctedScore !== null) {
+      await pushSqliteGradesToFirestore(db, {
+        yearId: existing.academic_year_id,
+        examId: existing.exam_id,
+        subjectId: existing.subject_id,
+        studentIds: [existing.student_id],
+      });
+    }
 
     recordAuditLog(
       req.admin!.username,
@@ -4975,7 +5041,7 @@ async function startServer() {
     res.json(preview);
   });
 
-  app.post('/api/admin/import/commit', requireAdmin, requirePerm('manageImportExport'), (req: AdminRequest, res) => {
+  app.post('/api/admin/import/commit', requireAdmin, requirePerm('manageImportExport'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const type = req.body?.type === 'grades' ? 'grades' : 'students';
     const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
@@ -5013,6 +5079,25 @@ async function startServer() {
         }
       });
       tx();
+
+      const clsById = new Map(listClasses().map((c) => [c.id, c.name]));
+      const secById = new Map(listSections(yearId).map((s) => [s.id, s.name]));
+      await Promise.all(
+        validRows.map((row) => {
+          const n = row.normalized!;
+          return saveFirestoreStudent({
+            inquiryCode: n.inquiryCode,
+            fullName: n.fullName,
+            academicYearId: yearId,
+            classId: n.classId,
+            className: clsById.get(n.classId),
+            sectionId: n.sectionId,
+            sectionName: secById.get(n.sectionId),
+            isActive: true,
+            notes: n.notes,
+          });
+        })
+      );
 
       recordAuditLog(
         req.admin!.username,
@@ -5116,6 +5201,14 @@ async function startServer() {
       }
     });
     tx();
+
+    const importedStudentIds = Array.from(new Set(validRows.map((r) => r.normalized!.studentId)));
+    if (importedStudentIds.length > 0) {
+      await pushSqliteGradesToFirestore(db, {
+        yearId,
+        studentIds: importedStudentIds,
+      });
+    }
 
     recordAuditLog(
       req.admin!.username,
@@ -6086,7 +6179,7 @@ async function startServer() {
     res.json({ config: getAttendanceConfig(yearId), yearId });
   });
 
-  app.put('/api/admin/attendance/config', requireAdmin, requireManager, (req: AdminRequest, res) => {
+  app.put('/api/admin/attendance/config', requireAdmin, requireManager, async (req: AdminRequest, res) => {
     if (
       req.admin!.role !== 'owner' &&
       !hasPermission(req.admin!, 'manageSettings') &&
@@ -6140,6 +6233,7 @@ async function startServer() {
       warning2Days,
       warning3Days,
     });
+    await saveFirestoreStructure(getDb());
     recordAuditLog(
       req.admin!.username,
       'UPDATE_ATTENDANCE_CONFIG',
@@ -6261,7 +6355,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/attendance/daily', requireAdmin, requireManager, requirePerm('manageStudents'), (req: AdminRequest, res) => {
+  app.post('/api/admin/attendance/daily', requireAdmin, requireManager, requirePerm('manageStudents'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const parsedDate = parseAttendanceDate(req.body?.date);
     if (!parsedDate) {
@@ -6323,6 +6417,17 @@ async function startServer() {
       actorUsername: req.admin!.username,
       entries: cleanEntries,
       publishStatus: publishNow ? 'published' : 'draft',
+    });
+
+    const studentMap = new Map(
+      listStudents(yearId).map((s) => [s.id, { inquiryCode: s.inquiryCode, fullName: s.fullName }])
+    );
+    await syncDailyAttendanceEntriesToFirestore({
+      academicYearId: yearId,
+      actorUsername: req.admin!.username,
+      publishStatus: publishNow ? 'published' : 'draft',
+      studentMap,
+      entries: cleanEntries,
     });
 
     recordAuditLog(
@@ -6395,7 +6500,7 @@ async function startServer() {
     res.json({ config, rows });
   });
 
-  app.post('/api/admin/attendance/direct', requireAdmin, requireManager, requirePerm('manageStudents'), (req: AdminRequest, res) => {
+  app.post('/api/admin/attendance/direct', requireAdmin, requireManager, requirePerm('manageStudents'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const publishNow = Boolean(req.body?.publishNow);
     if (publishNow && !hasPermission(req.admin!, 'publishGrades')) {
@@ -6439,6 +6544,29 @@ async function startServer() {
       entries: cleanEntries,
       publishStatus: publishNow ? 'published' : 'draft',
     });
+
+    const directStuMap = new Map(
+      listStudents(yearId).map((s) => [s.id, { inquiryCode: s.inquiryCode, fullName: s.fullName }])
+    );
+    await saveFirestoreDirectAttendanceBatch(
+      cleanEntries
+        .map((e) => {
+          const st = directStuMap.get(e.studentId);
+          if (!st?.inquiryCode) return null;
+          return {
+            inquiryCode: st.inquiryCode,
+            studentName: st.fullName,
+            academicYearId: yearId,
+            fullAbsentDays: e.fullAbsentDays,
+            absentLessons: e.absentLessons,
+            leaveDays: e.leaveDays,
+            notes: e.notes || '',
+            publishStatus: (publishNow ? 'published' : 'draft') as 'draft' | 'published',
+            updatedBy: req.admin!.username,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+    );
 
     recordAuditLog(
       req.admin!.username,
@@ -6567,7 +6695,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/attendance/direct/import/commit', requireAdmin, requireManager, requirePerm('manageImportExport'), (req: AdminRequest, res) => {
+  app.post('/api/admin/attendance/direct/import/commit', requireAdmin, requireManager, requirePerm('manageImportExport'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const classId = req.body?.classId ? Number(req.body.classId) : null;
     const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
@@ -6602,6 +6730,20 @@ async function startServer() {
       })),
       publishStatus: targetStatus,
     });
+
+    await saveFirestoreDirectAttendanceBatch(
+      validRows.map((r) => ({
+        inquiryCode: r.normalized!.inquiryCode,
+        studentName: r.normalized!.fullName,
+        academicYearId: yearId,
+        fullAbsentDays: r.normalized!.fullAbsentDays,
+        absentLessons: r.normalized!.absentLessons,
+        leaveDays: r.normalized!.leaveDays,
+        notes: r.normalized!.notes,
+        publishStatus: targetStatus,
+        updatedBy: req.admin!.username,
+      }))
+    );
 
     recordAuditLog(
       req.admin!.username,
@@ -6747,7 +6889,7 @@ async function startServer() {
     res.json({ report });
   });
 
-  app.post('/api/admin/attendance/publish', requireAdmin, requireManager, requirePerm('publishGrades'), (req: AdminRequest, res) => {
+  app.post('/api/admin/attendance/publish', requireAdmin, requireManager, requirePerm('publishGrades'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const publishStatus: 'published' | 'draft' =
       req.body?.publishStatus === 'draft' ? 'draft' : 'published';
@@ -6793,6 +6935,14 @@ async function startServer() {
     const updatedCount = setAttendancePublishStatus({
       academicYearId: yearId,
       publishStatus,
+      studentIds: targetStudentIds,
+      date,
+      classId,
+      sectionId,
+    });
+
+    await pushSqliteAttendancePublishStatusToFirestore(getDb(), {
+      academicYearId: yearId,
       studentIds: targetStudentIds,
       date,
       classId,
@@ -6955,7 +7105,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/attendance/import/commit', requireAdmin, requireManager, requirePerm('manageImportExport'), (req: AdminRequest, res) => {
+  app.post('/api/admin/attendance/import/commit', requireAdmin, requireManager, requirePerm('manageImportExport'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const classId = req.body?.classId ? Number(req.body.classId) : null;
     const rawSectionId = String(req.body?.sectionId ?? 'all').trim();
@@ -6990,6 +7140,22 @@ async function startServer() {
         lessons: r.normalized!.lessons,
       })),
       publishStatus: targetStatus,
+    });
+
+    const impStuMap = new Map(
+      listStudents(yearId).map((s) => [s.id, { inquiryCode: s.inquiryCode, fullName: s.fullName }])
+    );
+    await syncDailyAttendanceEntriesToFirestore({
+      academicYearId: yearId,
+      actorUsername: req.admin!.username,
+      publishStatus: targetStatus,
+      studentMap: impStuMap,
+      entries: validRows.map((r) => ({
+        studentId: r.normalized!.studentId,
+        date: r.normalized!.date,
+        notes: r.normalized!.notes,
+        lessons: r.normalized!.lessons,
+      })),
     });
 
     recordAuditLog(
@@ -7279,7 +7445,7 @@ async function startServer() {
     res.json({ announcements: listAnnouncements(false) });
   });
 
-  app.post('/api/admin/announcements', requireAdmin, requirePerm('manageAnnouncements'), (req: AdminRequest, res) => {
+  app.post('/api/admin/announcements', requireAdmin, requirePerm('manageAnnouncements'), async (req: AdminRequest, res) => {
     const title = String(req.body?.title ?? '').trim();
     const body = String(req.body?.body ?? '').trim();
     const publishDate = String(req.body?.publishDate ?? new Date().toISOString().slice(0, 10)).trim();
@@ -7293,7 +7459,16 @@ async function startServer() {
     const info = getDb()
       .prepare('INSERT INTO announcements (title, body, publish_date, status, created_by) VALUES (?, ?, ?, ?, ?)')
       .run(title, body, publishDate, status, req.admin!.username);
-    recordAuditLog(req.admin!.username, 'CREATE_ANNOUNCEMENT', 'announcement', Number(info.lastInsertRowid), title);
+    const annId = Number(info.lastInsertRowid);
+    await saveFirestoreAnnouncement({
+      id: annId,
+      title,
+      body,
+      publishDate,
+      status,
+      createdBy: req.admin!.username,
+    });
+    recordAuditLog(req.admin!.username, 'CREATE_ANNOUNCEMENT', 'announcement', annId, title);
     emitSyncEvent({
       category: 'announcements',
       action: 'CREATE_ANNOUNCEMENT',
@@ -7301,10 +7476,10 @@ async function startServer() {
       isPublished: status === 'published',
       summary: `نشر إعلان مدرسي: ${title}`,
     });
-    res.status(201).json({ id: Number(info.lastInsertRowid) });
+    res.status(201).json({ id: annId });
   });
 
-  app.put('/api/admin/announcements/:id', requireAdmin, requirePerm('manageAnnouncements'), (req: AdminRequest, res) => {
+  app.put('/api/admin/announcements/:id', requireAdmin, requirePerm('manageAnnouncements'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const title = String(req.body?.title ?? '').trim();
     const body = String(req.body?.body ?? '').trim();
@@ -7319,6 +7494,14 @@ async function startServer() {
     getDb()
       .prepare('UPDATE announcements SET title = ?, body = ?, publish_date = ?, status = ? WHERE id = ?')
       .run(title, body, publishDate, status, id);
+    await saveFirestoreAnnouncement({
+      id,
+      title,
+      body,
+      publishDate,
+      status,
+      createdBy: req.admin!.username,
+    });
     recordAuditLog(req.admin!.username, 'UPDATE_ANNOUNCEMENT', 'announcement', id, title);
     emitSyncEvent({
       category: 'announcements',
@@ -7330,9 +7513,10 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.delete('/api/admin/announcements/:id', requireAdmin, requirePerm('manageAnnouncements'), (req: AdminRequest, res) => {
+  app.delete('/api/admin/announcements/:id', requireAdmin, requirePerm('manageAnnouncements'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     getDb().prepare('DELETE FROM announcements WHERE id = ?').run(id);
+    await deleteFirestoreAnnouncement(id);
     recordAuditLog(req.admin!.username, 'DELETE_ANNOUNCEMENT', 'announcement', id, 'حذف إعلان مدرسي');
     emitSyncEvent({
       category: 'announcements',
@@ -7376,7 +7560,7 @@ async function startServer() {
     res.json({ settings: getSettings() });
   });
 
-  app.put('/api/admin/settings', requireAdmin, requirePerm('manageSettings'), (req: AdminRequest, res) => {
+  app.put('/api/admin/settings', requireAdmin, requirePerm('manageSettings'), async (req: AdminRequest, res) => {
     const allowedKeys = [
       'schoolName',
       'republicHeader',
@@ -7409,6 +7593,8 @@ async function startServer() {
       }
     });
     tx();
+    const updatedSettings = getSettings();
+    await saveFirestoreSettings(updatedSettings);
     recordAuditLog(req.admin!.username, 'UPDATE_SETTINGS', 'settings', 'school', 'تحديث إعدادات المدرسة والهوية البصرية');
     emitSyncEvent({
       category: 'settings',
@@ -7418,7 +7604,7 @@ async function startServer() {
       summary: 'تحديث إعدادات المدرسة وإعدادات المزامنة',
     });
     broadcastSettingsSync();
-    res.json({ settings: getSettings() });
+    res.json({ settings: updatedSettings });
   });
 
   app.get('/api/admin/users', requireAdmin, requireOwner, (req, res) => {

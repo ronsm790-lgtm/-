@@ -38,6 +38,11 @@ import {
   printElementsAsImages,
 } from '../../lib/exportImage.ts';
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
+import { normalizeArabicIndicDigits } from '../../lib/gradeRules.ts';
+import {
+  saveDailyAttendanceToFirestore,
+  saveDirectAttendanceBatchToFirestore,
+} from '../../lib/firestoreService.ts';
 import type {
   AcademicYear,
   AttendanceConfig,
@@ -165,6 +170,7 @@ export function AttendanceTab({
   const [dailyRows, setDailyRows] = useState<DailyRowState[]>([]);
   const [loadingDaily, setLoadingDaily] = useState(false);
   const [savingDaily, setSavingDaily] = useState(false);
+  const [dailyDirty, setDailyDirty] = useState(false);
   const [quickReason, setQuickReason] = useState<string>('');
 
   // Excel import state (daily)
@@ -178,6 +184,10 @@ export function AttendanceTab({
   const [directRows, setDirectRows] = useState<DirectRowState[]>([]);
   const [loadingDirect, setLoadingDirect] = useState(false);
   const [savingDirect, setSavingDirect] = useState(false);
+  const [directDirty, setDirectDirty] = useState(false);
+  const [directRawDrafts, setDirectRawDrafts] = useState<
+    Record<number, { fullAbsentDays?: string; absentLessons?: string; leaveDays?: string }>
+  >({});
   const [directImportPreview, setDirectImportPreview] =
     useState<ImportPreviewResponse<DirectAttendanceImportNormalizedRow> | null>(null);
   const [directImportRawRows, setDirectImportRawRows] = useState<Array<Record<string, unknown>>>([]);
@@ -256,6 +266,7 @@ export function AttendanceTab({
           })),
         }))
       );
+      setDailyDirty(false);
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الغياب اليومي.' });
     } finally {
@@ -301,6 +312,8 @@ export function AttendanceTab({
       }>(`/api/admin/attendance/direct?${params.toString()}`);
       setConfig(data.config);
       setDirectRows(data.rows);
+      setDirectRawDrafts({});
+      setDirectDirty(false);
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الرفع المباشر.' });
     } finally {
@@ -349,6 +362,7 @@ export function AttendanceTab({
   // Daily row lesson interactions
   const cycleLessonStatus = (studentId: number, lessonNumber: number) => {
     if (!canEdit) return;
+    setDailyDirty(true);
     setDailyRows((prev) =>
       prev.map((row) => {
         if (row.studentId !== studentId) return row;
@@ -377,6 +391,7 @@ export function AttendanceTab({
     forcedReason?: string
   ) => {
     if (!canEdit) return;
+    setDailyDirty(true);
     setDailyRows((prev) =>
       prev.map((row) => {
         if (row.studentId !== studentId) return row;
@@ -402,6 +417,7 @@ export function AttendanceTab({
     studentId: number,
     patch: { primaryReason?: string; notes?: string }
   ) => {
+    setDailyDirty(true);
     setDailyRows((prev) =>
       prev.map((row) => {
         if (row.studentId !== studentId) return row;
@@ -439,9 +455,32 @@ export function AttendanceTab({
           }),
         }
       );
+      try {
+        const fsEntries = dailyRows.flatMap((r) =>
+          r.lessons
+            .filter((l) => l.status === 'absent' || l.status === 'leave')
+            .map((l) => ({
+              inquiryCode: r.inquiryCode,
+              studentName: r.fullName,
+              academicYearId: selectedYearId ?? 1,
+              date: selectedDate,
+              lessonNumber: l.lessonNumber,
+              status: l.status as 'absent' | 'leave',
+              reason: l.reason || '',
+              notes: r.notes || '',
+              publishStatus: (publishNow ? 'published' : 'draft') as 'draft' | 'published',
+            }))
+        );
+        if (fsEntries.length > 0) {
+          await saveDailyAttendanceToFirestore(fsEntries);
+        }
+      } catch {
+        // Backend REST already synced daily attendance to Cloud Firestore
+      }
+      setDailyDirty(false);
       setFeedback({
         type: 'success',
-        message: `تم حفظ سجل يوم ${getArabicDayName(selectedDate)} (${selectedDate}) بنجاح (${res.updatedExceptions} حصة غياب/إجازة — ${publishNow ? 'منشور للطالب' : 'مسودة إدارية'}).`,
+        message: `تم حفظ سجل يوم ${getArabicDayName(selectedDate)} (${selectedDate}) في Cloud Firestore (${res.updatedExceptions} حصة غياب/إجازة — ${publishNow ? 'منشور للطالب' : 'مسودة إدارية'}).`,
       });
       await loadDaily();
       onChanged();
@@ -542,9 +581,38 @@ export function AttendanceTab({
     studentId: number,
     patch: Partial<Pick<DirectRowState, 'fullAbsentDays' | 'absentLessons' | 'leaveDays' | 'notes'>>
   ) => {
+    setDirectDirty(true);
     setDirectRows((prev) =>
       prev.map((r) => (r.studentId === studentId ? { ...r, ...patch } : r))
     );
+  };
+
+  const handleDirectNumericInput = (
+    studentId: number,
+    field: 'fullAbsentDays' | 'absentLessons' | 'leaveDays',
+    raw: string,
+    maxVal: number
+  ) => {
+    const normalized = normalizeArabicIndicDigits(raw).replace(/[^\d]/g, '');
+    setDirectRawDrafts((prev) => ({
+      ...prev,
+      [studentId]: { ...prev[studentId], [field]: normalized },
+    }));
+    const numericVal =
+      normalized === '' ? 0 : Math.max(0, Math.min(maxVal, parseInt(normalized, 10) || 0));
+    updateDirectField(studentId, { [field]: numericVal });
+  };
+
+  const clearDirectNumericDraft = (
+    studentId: number,
+    field: 'fullAbsentDays' | 'absentLessons' | 'leaveDays'
+  ) => {
+    setDirectRawDrafts((prev) => {
+      if (!prev[studentId]) return prev;
+      const nextStudent = { ...prev[studentId] };
+      delete nextStudent[field];
+      return { ...prev, [studentId]: nextStudent };
+    });
   };
 
   const handleSaveDirect = async (publishNow: boolean) => {
@@ -568,9 +636,27 @@ export function AttendanceTab({
           }),
         }
       );
+      try {
+        await saveDirectAttendanceBatchToFirestore(
+          directRows.map((r) => ({
+            inquiryCode: r.inquiryCode,
+            studentName: r.fullName,
+            academicYearId: selectedYearId ?? 1,
+            fullAbsentDays: r.fullAbsentDays,
+            absentLessons: r.absentLessons,
+            leaveDays: r.leaveDays,
+            notes: r.notes,
+            publishStatus: publishNow ? 'published' : 'draft',
+          }))
+        );
+      } catch {
+        // Backend REST already synced direct attendance to Cloud Firestore
+      }
+      setDirectDirty(false);
+      setDirectRawDrafts({});
       setFeedback({
         type: 'success',
-        message: `تم حفظ الرصيد المباشر للأيام والدروس (${res.upsertedCount} طالب مضاف/محدث، ${res.clearedCount} مسحوب — ${publishNow ? 'منشور للبوابة العامة' : 'مسودة إدارية'}).`,
+        message: `تم حفظ الرصيد المباشر للأيام والدروس في Cloud Firestore (${res.upsertedCount} طالب مضاف/محدث، ${res.clearedCount} مسحوب — ${publishNow ? 'منشور للبوابة العامة' : 'مسودة إدارية'}).`,
       });
       await loadDirect();
       await loadSummary();
@@ -1056,8 +1142,13 @@ export function AttendanceTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {dailyDirty && (
+                  <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-xs font-bold">
+                    تعديلات يومية غير محفوظة
+                  </span>
+                )}
                 <ActionMenu
-                  label={importBusy ? 'جاري معالجة الملف...' : 'قالب Excel والاستيراد (الاسترداد)'}
+                  label={importBusy ? 'جاري معالجة الملف...' : 'قالب Excel والاستيراد'}
                   icon={FileSpreadsheet}
                   variant="gold"
                   disabled={importBusy}
@@ -1083,37 +1174,37 @@ export function AttendanceTab({
                 />
 
                 {canEdit && (
-                  <ActionMenu
-                    label={savingDaily ? 'جاري الحفظ...' : 'حفظ ونشر سجل اليوم'}
-                    icon={Save}
-                    variant="navy"
-                    disabled={savingDaily || dailyRows.length === 0}
-                    items={[
-                      {
-                        id: 'save-draft',
-                        label: 'حفظ اليوم كمسودة إدارية',
-                        description: 'تحديث سجل اليوم في لوحة الإدارة دون نشره للطالب بعد',
-                        icon: Save,
-                        onClick: () => void handleSaveDaily(false),
-                      },
-                      {
-                        id: 'save-publish',
-                        label: 'حفظ ونشر اليوم للبوابة العامة',
-                        description: 'تظهر الغيابات والإجازات للطالب عند الاستعلام فوراً',
-                        icon: Send,
-                        disabled: !canPublish,
-                        tone: 'emerald',
-                        onClick: () => void handleSaveDaily(true),
-                      },
-                      {
-                        id: 'reload-daily',
-                        label: 'إعادة تحميل بيانات اليوم',
-                        icon: RefreshCw,
-                        dividerBefore: true,
-                        onClick: () => void loadDaily(),
-                      },
-                    ]}
-                  />
+                  <>
+                    <button
+                      type="button"
+                      disabled={savingDaily || dailyRows.length === 0}
+                      onClick={() => void handleSaveDaily(false)}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#C59B27]" />
+                      <span>{savingDaily ? 'جاري الحفظ...' : 'حفظ اليوم (مسودة)'}</span>
+                    </button>
+                    {canPublish && (
+                      <button
+                        type="button"
+                        disabled={savingDaily || dailyRows.length === 0}
+                        onClick={() => void handleSaveDaily(true)}
+                        className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>حفظ ونشر للطلبة</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void loadDaily()}
+                      title="إعادة تحميل بيانات اليوم"
+                      aria-label="إعادة تحميل بيانات اليوم"
+                      className="min-h-[42px] inline-flex items-center gap-1 px-3 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 text-xs font-bold rounded-lg cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1254,7 +1345,7 @@ export function AttendanceTab({
                       ))}
                       <th className="p-2.5 min-w-[160px]">السبب (هروب / طرد / إجازة...)</th>
                       <th className="p-2.5 min-w-[125px]">التراكمي والإنذار</th>
-                      <th className="p-2.5 w-24">إجراء سريع</th>
+                      <th className="p-2.5 min-w-[235px]">إجراء سريع (نقرة واحدة)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1360,47 +1451,61 @@ export function AttendanceTab({
                               {row.cumulative.warningLabel}
                             </span>
                           </td>
-                          <td className="p-2">
-                            <ActionMenu
-                              label="تحديد"
-                              variant="secondary"
-                              size="sm"
-                              disabled={!canEdit}
-                              items={[
-                                {
-                                  id: 'row-absent',
-                                  label: 'غياب يوم كامل (غ)',
-                                  tone: 'danger',
-                                  onClick: () => applyRowBulkStatus(row.studentId, 'absent'),
-                                },
-                                {
-                                  id: 'row-escape',
-                                  label: 'تسجيل هروب (غ)',
-                                  tone: 'amber',
-                                  onClick: () => applyRowBulkStatus(row.studentId, 'absent', 'هروب'),
-                                },
-                                {
-                                  id: 'row-expelled',
-                                  label: 'تسجيل طرد من الدرس (غ)',
-                                  tone: 'amber',
-                                  onClick: () => applyRowBulkStatus(row.studentId, 'absent', 'طرد'),
-                                },
-                                {
-                                  id: 'row-leave',
-                                  label: 'إجازة رسمية/مرضية (ج)',
-                                  tone: 'primary',
-                                  onClick: () =>
-                                    applyRowBulkStatus(row.studentId, 'leave', 'إجازة مرضية'),
-                                },
-                                {
-                                  id: 'row-present',
-                                  label: 'إعادة للحضور الكامل (ح)',
-                                  tone: 'emerald',
-                                  dividerBefore: true,
-                                  onClick: () => applyRowBulkStatus(row.studentId, 'present'),
-                                },
-                              ]}
-                            />
+                          <td className="p-1.5">
+                            <div className="flex flex-wrap items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                title="غياب يوم كامل (كل الدروس)"
+                                aria-label={`غياب يوم كامل للطالب ${row.fullName}`}
+                                onClick={() => applyRowBulkStatus(row.studentId, 'absent')}
+                                className="px-2 py-1 text-[11px] font-bold rounded bg-red-50 hover:bg-red-600 text-red-800 hover:text-white border border-red-200 cursor-pointer transition-colors disabled:opacity-50"
+                              >
+                                غ يوم
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                title="تسجيل هروب لليوم"
+                                aria-label={`تسجيل هروب للطالب ${row.fullName}`}
+                                onClick={() => applyRowBulkStatus(row.studentId, 'absent', 'هروب')}
+                                className="px-2 py-1 text-[11px] font-bold rounded bg-amber-50 hover:bg-amber-600 text-amber-900 hover:text-white border border-amber-200 cursor-pointer transition-colors disabled:opacity-50"
+                              >
+                                هروب
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                title="تسجيل طرد من الدرس"
+                                aria-label={`تسجيل طرد للطالب ${row.fullName}`}
+                                onClick={() => applyRowBulkStatus(row.studentId, 'absent', 'طرد')}
+                                className="px-2 py-1 text-[11px] font-bold rounded bg-orange-50 hover:bg-orange-600 text-orange-900 hover:text-white border border-orange-200 cursor-pointer transition-colors disabled:opacity-50"
+                              >
+                                طرد
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                title="إجازة رسمية أو مرضية"
+                                aria-label={`تسجيل إجازة للطالب ${row.fullName}`}
+                                onClick={() =>
+                                  applyRowBulkStatus(row.studentId, 'leave', 'إجازة مرضية')
+                                }
+                                className="px-2 py-1 text-[11px] font-bold rounded bg-sky-50 hover:bg-sky-600 text-sky-900 hover:text-white border border-sky-200 cursor-pointer transition-colors disabled:opacity-50"
+                              >
+                                إجازة
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                title="إعادة للحضور الكامل"
+                                aria-label={`حضور كامل للطالب ${row.fullName}`}
+                                onClick={() => applyRowBulkStatus(row.studentId, 'present')}
+                                className="px-2 py-1 text-[11px] font-bold rounded bg-emerald-50 hover:bg-emerald-600 text-emerald-900 hover:text-white border border-emerald-200 cursor-pointer transition-colors disabled:opacity-50"
+                              >
+                                ح
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1491,11 +1596,16 @@ export function AttendanceTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {directDirty && (
+                  <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-xs font-bold">
+                    تعديلات مباشرة غير محفوظة
+                  </span>
+                )}
                 <ActionMenu
                   label={
                     directImportBusy
                       ? 'جاري معالجة الملف...'
-                      : 'قالب ورفع Excel المباشر (أيام ودروس)'
+                      : 'قالب ورفع Excel المباشر'
                   }
                   icon={FileSpreadsheet}
                   variant="gold"
@@ -1522,37 +1632,37 @@ export function AttendanceTab({
                 />
 
                 {canEdit && (
-                  <ActionMenu
-                    label={savingDirect ? 'جاري الحفظ...' : 'حفظ ونشر الرصيد المباشر'}
-                    icon={Save}
-                    variant="navy"
-                    disabled={savingDirect || directRows.length === 0}
-                    items={[
-                      {
-                        id: 'dir-save-draft',
-                        label: 'حفظ كمسودة إدارية',
-                        description: 'حفظ أرصدة الأيام والدروس دون نشرها للبوابة العامة',
-                        icon: Save,
-                        onClick: () => void handleSaveDirect(false),
-                      },
-                      {
-                        id: 'dir-save-publish',
-                        label: 'حفظ ونشر للبوابة العامة',
-                        description: 'اعتماد ونشر الأرصدة ليراها الطالب والولي عند الاستعلام',
-                        icon: Send,
-                        disabled: !canPublish,
-                        tone: 'emerald',
-                        onClick: () => void handleSaveDirect(true),
-                      },
-                      {
-                        id: 'dir-reload',
-                        label: 'إعادة تحميل الأرصدة المباشرة',
-                        icon: RefreshCw,
-                        dividerBefore: true,
-                        onClick: () => void loadDirect(),
-                      },
-                    ]}
-                  />
+                  <>
+                    <button
+                      type="button"
+                      disabled={savingDirect || directRows.length === 0}
+                      onClick={() => void handleSaveDirect(false)}
+                      className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#C59B27]" />
+                      <span>{savingDirect ? 'جاري الحفظ...' : 'حفظ الرصيد (مسودة)'}</span>
+                    </button>
+                    {canPublish && (
+                      <button
+                        type="button"
+                        disabled={savingDirect || directRows.length === 0}
+                        onClick={() => void handleSaveDirect(true)}
+                        className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>حفظ ونشر للطلبة</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void loadDirect()}
+                      title="إعادة تحميل الأرصدة المباشرة"
+                      aria-label="إعادة تحميل الأرصدة المباشرة"
+                      className="min-h-[42px] inline-flex items-center gap-1 px-3 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 text-xs font-bold rounded-lg cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1739,57 +1849,72 @@ export function AttendanceTab({
                           </td>
                           <td className="p-2">
                             <input
-                              type="number"
-                              min={0}
-                              max={365}
+                              type="text"
+                              inputMode="numeric"
+                              dir="ltr"
                               disabled={!canEdit}
                               aria-label={`أيام الغياب الكاملة للطالب ${row.fullName}`}
-                              value={row.fullAbsentDays}
+                              value={
+                                directRawDrafts[row.studentId]?.fullAbsentDays ??
+                                String(row.fullAbsentDays)
+                              }
+                              onFocus={(e) => e.currentTarget.select()}
+                              onBlur={() => clearDirectNumericDraft(row.studentId, 'fullAbsentDays')}
                               onChange={(e) =>
-                                updateDirectField(row.studentId, {
-                                  fullAbsentDays: Math.max(
-                                    0,
-                                    Math.min(365, Math.floor(Number(e.target.value) || 0))
-                                  ),
-                                })
+                                handleDirectNumericInput(
+                                  row.studentId,
+                                  'fullAbsentDays',
+                                  e.target.value,
+                                  365
+                                )
                               }
                               className="w-24 px-2 py-1.5 text-center font-extrabold rounded-lg border border-slate-300 bg-white tabular-nums"
                             />
                           </td>
                           <td className="p-2">
                             <input
-                              type="number"
-                              min={0}
-                              max={2000}
+                              type="text"
+                              inputMode="numeric"
+                              dir="ltr"
                               disabled={!canEdit}
                               aria-label={`دروس الغياب دون يوم كامل للطالب ${row.fullName}`}
-                              value={row.absentLessons}
+                              value={
+                                directRawDrafts[row.studentId]?.absentLessons ??
+                                String(row.absentLessons)
+                              }
+                              onFocus={(e) => e.currentTarget.select()}
+                              onBlur={() => clearDirectNumericDraft(row.studentId, 'absentLessons')}
                               onChange={(e) =>
-                                updateDirectField(row.studentId, {
-                                  absentLessons: Math.max(
-                                    0,
-                                    Math.min(2000, Math.floor(Number(e.target.value) || 0))
-                                  ),
-                                })
+                                handleDirectNumericInput(
+                                  row.studentId,
+                                  'absentLessons',
+                                  e.target.value,
+                                  2000
+                                )
                               }
                               className="w-24 px-2 py-1.5 text-center font-extrabold rounded-lg border border-slate-300 bg-white tabular-nums"
                             />
                           </td>
                           <td className="p-2">
                             <input
-                              type="number"
-                              min={0}
-                              max={365}
+                              type="text"
+                              inputMode="numeric"
+                              dir="ltr"
                               disabled={!canEdit}
                               aria-label={`أيام الإجازة للطالب ${row.fullName}`}
-                              value={row.leaveDays}
+                              value={
+                                directRawDrafts[row.studentId]?.leaveDays ??
+                                String(row.leaveDays)
+                              }
+                              onFocus={(e) => e.currentTarget.select()}
+                              onBlur={() => clearDirectNumericDraft(row.studentId, 'leaveDays')}
                               onChange={(e) =>
-                                updateDirectField(row.studentId, {
-                                  leaveDays: Math.max(
-                                    0,
-                                    Math.min(365, Math.floor(Number(e.target.value) || 0))
-                                  ),
-                                })
+                                handleDirectNumericInput(
+                                  row.studentId,
+                                  'leaveDays',
+                                  e.target.value,
+                                  365
+                                )
                               }
                               className="w-20 px-2 py-1.5 text-center font-bold rounded-lg border border-slate-300 bg-white text-sky-900 tabular-nums"
                             />

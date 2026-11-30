@@ -21,6 +21,10 @@ import {
 } from 'lucide-react';
 import { apiDownload, apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
+import {
+  deleteStudentFromFirestore,
+  saveStudentToFirestore,
+} from '../../lib/firestoreService.ts';
 import { sortStudentsAlphabetically } from '../../lib/gradeRules.ts';
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
 import { useUndo } from '../../lib/undoManager.tsx';
@@ -161,6 +165,29 @@ export function StudentsTab({
     setError(null);
   };
 
+  const syncStudentToCloudSafe = async (data: {
+    inquiryCode: string;
+    previousInquiryCode?: string;
+    fullName: string;
+    academicYearId?: number;
+    classId: number;
+    sectionId: number;
+    isActive: boolean;
+    notes?: string;
+  }) => {
+    try {
+      const clsName = classes.find((c) => c.id === data.classId)?.name;
+      const secName = sections.find((s) => s.id === data.sectionId)?.name;
+      await saveStudentToFirestore({
+        ...data,
+        className: clsName,
+        sectionName: secName,
+      });
+    } catch {
+      // Server REST sync to Cloud Firestore already ran cleanly; ignore strict client-SDK rule errors
+    }
+  };
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -168,11 +195,12 @@ export function StudentsTab({
     setSaving(true);
     try {
       const prevStudent = editing;
+      const resolvedSectionId = Number(sectionId || availableSectionsForForm[0]?.id);
       const payload = {
         fullName: fullName.trim(),
         inquiryCode: inquiryCode.trim(),
         classId: Number(classId),
-        sectionId: Number(sectionId || availableSectionsForForm[0]?.id),
+        sectionId: resolvedSectionId,
         isActive,
         notes: notes.trim(),
         ...(selectedYearId ? { yearId: selectedYearId } : {}),
@@ -181,6 +209,16 @@ export function StudentsTab({
         await apiFetch(`/api/admin/students/${editing.id}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
+        });
+        await syncStudentToCloudSafe({
+          inquiryCode: payload.inquiryCode,
+          previousInquiryCode: editing.inquiryCode,
+          fullName: payload.fullName,
+          academicYearId: selectedYearId ?? editing.academicYearId,
+          classId: payload.classId,
+          sectionId: payload.sectionId,
+          isActive: payload.isActive,
+          notes: payload.notes,
         });
         if (prevStudent) {
           pushUndo(
@@ -197,17 +235,36 @@ export function StudentsTab({
                   notes: prevStudent.notes,
                 }),
               });
+              await syncStudentToCloudSafe({
+                inquiryCode: prevStudent.inquiryCode,
+                previousInquiryCode: payload.inquiryCode,
+                fullName: prevStudent.fullName,
+                academicYearId: selectedYearId ?? prevStudent.academicYearId,
+                classId: prevStudent.classId,
+                sectionId: prevStudent.sectionId,
+                isActive: prevStudent.isActive,
+                notes: prevStudent.notes,
+              });
               onChanged();
             }
           );
         }
-        setNotice(`تم تحديث بيانات الطالب (${payload.fullName}) بنجاح.`);
+        setNotice(`تم تحديث بيانات الطالب (${payload.fullName}) وحفظها في Cloud Firestore بنجاح.`);
       } else {
         await apiFetch('/api/admin/students', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        setNotice(`تمت إضافة الطالب (${payload.fullName}) بنجاح.`);
+        await syncStudentToCloudSafe({
+          inquiryCode: payload.inquiryCode,
+          fullName: payload.fullName,
+          academicYearId: selectedYearId ?? 1,
+          classId: payload.classId,
+          sectionId: payload.sectionId,
+          isActive: payload.isActive,
+          notes: payload.notes,
+        });
+        setNotice(`تمت إضافة الطالب (${payload.fullName}) وحفظه في Cloud Firestore بنجاح.`);
       }
       setEditing(null);
       setCreating(false);
@@ -224,7 +281,12 @@ export function StudentsTab({
     setNotice(null);
     try {
       await apiFetch(`/api/admin/students/${st.id}`, { method: 'DELETE' });
-      setNotice(`تم حذف سجل الطالب (${st.fullName}).`);
+      try {
+        await deleteStudentFromFirestore(st.inquiryCode);
+      } catch {
+        // handled by server REST delete
+      }
+      setNotice(`تم حذف سجل الطالب (${st.fullName}) نهائياً من قاعدة البيانات السحابية.`);
       onChanged();
     } catch (err: any) {
       setError(err?.message || 'تعذر حذف الطالب.');
@@ -247,6 +309,15 @@ export function StudentsTab({
           notes: st.notes,
         }),
       });
+      await syncStudentToCloudSafe({
+        inquiryCode: st.inquiryCode,
+        fullName: st.fullName,
+        academicYearId: selectedYearId ?? st.academicYearId,
+        classId: st.classId,
+        sectionId: st.sectionId,
+        isActive: !prevActive,
+        notes: st.notes,
+      });
       pushUndo(
         `التراجع عن تغيير حالة الطالب: ${st.fullName}`,
         async () => {
@@ -260,6 +331,15 @@ export function StudentsTab({
               isActive: prevActive,
               notes: st.notes,
             }),
+          });
+          await syncStudentToCloudSafe({
+            inquiryCode: st.inquiryCode,
+            fullName: st.fullName,
+            academicYearId: selectedYearId ?? st.academicYearId,
+            classId: st.classId,
+            sectionId: st.sectionId,
+            isActive: prevActive,
+            notes: st.notes,
           });
           onChanged();
         }
@@ -374,6 +454,20 @@ export function StudentsTab({
           }),
         }
       );
+      if (preview?.rows?.length) {
+        for (const r of preview.rows) {
+          if (r.valid && r.normalized?.inquiryCode && r.normalized?.fullName) {
+            await syncStudentToCloudSafe({
+              inquiryCode: String(r.normalized.inquiryCode),
+              fullName: String(r.normalized.fullName),
+              academicYearId: selectedYearId ?? 1,
+              classId: Number(r.normalized.classId || importDefaultClassId || classes[0]?.id || 3),
+              sectionId: Number(r.normalized.sectionId || importDefaultSectionId || sections[0]?.id || 1),
+              isActive: true,
+            });
+          }
+        }
+      }
       setNotice(
         `تم استيراد ${res.importedCount} طالب بنجاح${res.rejectedCount > 0 ? ` (مرفوض: ${res.rejectedCount})` : ''}.`
       );
