@@ -1,13 +1,25 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   onIdTokenChanged,
+  setPersistence,
   signInWithPopup,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  enableIndexedDbPersistence,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
+import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
 import { setFirebaseIdToken } from './api.ts';
 
 export const firebaseConfig = {
@@ -20,11 +32,109 @@ export const firebaseConfig = {
 };
 
 export const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app);
+
+function createPersistentFirestore(): Firestore {
+  try {
+    return initializeFirestore(app, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  } catch {
+    const fallbackDb = getFirestore(app);
+    enableIndexedDbPersistence(fallbackDb).catch(() => {
+      // Multi-tab or unsupported browser fallback handled gracefully
+    });
+    return fallbackDb;
+  }
+}
+
+export const db = createPersistentFirestore();
 export const auth = getAuth(app);
+setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Ignore persistence error in restricted private modes
+});
+export const storage = getStorage(app);
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('https://www.googleapis.com/auth/spreadsheets');
+
+async function compressImageFileToBlobAndDataUrl(
+  file: File,
+  maxDim = 1100,
+  quality = 0.8
+): Promise<{ blob: Blob; dataUrl: string }> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة المحدد.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (typeof document === 'undefined') {
+    const fallbackBlob = new Blob([await file.arrayBuffer()], { type: file.type || 'image/jpeg' });
+    return { blob: fallbackBlob, dataUrl: rawDataUrl };
+  }
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('تعذر معالجة الصورة المرفوعة.'));
+    el.src = rawDataUrl;
+  });
+
+  let width = img.naturalWidth || img.width || 800;
+  let height = img.naturalHeight || img.height || 600;
+  if (width > maxDim || height > maxDim) {
+    if (width >= height) {
+      height = Math.round((height * maxDim) / width);
+      width = maxDim;
+    } else {
+      width = Math.round((width * maxDim) / height);
+      height = maxDim;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, width);
+  canvas.height = Math.max(1, height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return { blob: file, dataUrl: rawDataUrl };
+  }
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+  const compressedBlob = await new Promise<Blob>((resolve) => {
+    canvas.toBlob(
+      (b) => resolve(b || file),
+      'image/jpeg',
+      quality
+    );
+  });
+  return { blob: compressedBlob, dataUrl: compressedDataUrl };
+}
+
+export async function uploadVerificationImage(
+  file: File,
+  requestId: string,
+  kind: 'national_id' | 'selfie'
+): Promise<string> {
+  const { blob, dataUrl } = await compressImageFileToBlobAndDataUrl(file);
+  const storageRef = ref(storage, `account_requests/${requestId}/${kind}.jpg`);
+  try {
+    const uploadPromise = uploadBytes(storageRef, blob, {
+      contentType: 'image/jpeg',
+    }).then(() => getDownloadURL(storageRef));
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      window.setTimeout(() => reject(new Error('Storage upload timeout')), 9000)
+    );
+    return await Promise.race([uploadPromise, timeoutPromise]);
+  } catch {
+    // Resilient fallback if offline or Firebase Storage rules are restricted
+    return dataUrl;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

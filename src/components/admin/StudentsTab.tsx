@@ -77,6 +77,7 @@ export function StudentsTab({
 
   const [fullName, setFullName] = useState('');
   const [inquiryCode, setInquiryCode] = useState('');
+  const [parentWhatsapp, setParentWhatsapp] = useState('');
   const [classId, setClassId] = useState<string>(classes[0] ? String(classes[0].id) : '');
   const [sectionId, setSectionId] = useState<string>('');
   const [isActive, setIsActive] = useState(true);
@@ -146,6 +147,7 @@ export function StudentsTab({
     setCreating(true);
     setFullName('');
     setInquiryCode('');
+    setParentWhatsapp('');
     setClassId(String(defaultCls));
     setSectionId(String(defaultSec));
     setIsActive(true);
@@ -158,6 +160,7 @@ export function StudentsTab({
     setEditing(st);
     setFullName(st.fullName);
     setInquiryCode(st.inquiryCode);
+    setParentWhatsapp(st.parentWhatsapp || '');
     setClassId(String(st.classId));
     setSectionId(String(st.sectionId));
     setIsActive(st.isActive);
@@ -174,6 +177,7 @@ export function StudentsTab({
     sectionId: number;
     isActive: boolean;
     notes?: string;
+    parentWhatsapp?: string;
   }) => {
     try {
       const clsName = classes.find((c) => c.id === data.classId)?.name;
@@ -199,6 +203,7 @@ export function StudentsTab({
       const payload = {
         fullName: fullName.trim(),
         inquiryCode: inquiryCode.trim(),
+        parentWhatsapp: parentWhatsapp.trim(),
         classId: Number(classId),
         sectionId: resolvedSectionId,
         isActive,
@@ -219,6 +224,7 @@ export function StudentsTab({
           sectionId: payload.sectionId,
           isActive: payload.isActive,
           notes: payload.notes,
+          parentWhatsapp: payload.parentWhatsapp,
         });
         if (prevStudent) {
           pushUndo(
@@ -229,6 +235,7 @@ export function StudentsTab({
                 body: JSON.stringify({
                   fullName: prevStudent.fullName,
                   inquiryCode: prevStudent.inquiryCode,
+                  parentWhatsapp: prevStudent.parentWhatsapp ?? '',
                   classId: prevStudent.classId,
                   sectionId: prevStudent.sectionId,
                   isActive: prevStudent.isActive,
@@ -244,6 +251,7 @@ export function StudentsTab({
                 sectionId: prevStudent.sectionId,
                 isActive: prevStudent.isActive,
                 notes: prevStudent.notes,
+                parentWhatsapp: prevStudent.parentWhatsapp,
               });
               onChanged();
             }
@@ -263,6 +271,7 @@ export function StudentsTab({
           sectionId: payload.sectionId,
           isActive: payload.isActive,
           notes: payload.notes,
+          parentWhatsapp: payload.parentWhatsapp,
         });
         setNotice(`تمت إضافة الطالب (${payload.fullName}) وحفظه في Cloud Firestore بنجاح.`);
       }
@@ -862,7 +871,7 @@ export function StudentsTab({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">الاسم الكامل</label>
               <input
@@ -874,15 +883,26 @@ export function StudentsTab({
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">رقم الهوية الوطنية</label>
+              <label className="block text-xs font-bold text-slate-700 mb-1">رقم البطاقة الوطنية (الهوية)</label>
               <input
                 type="text"
                 inputMode="numeric"
                 value={inquiryCode}
                 onChange={(e) => setInquiryCode(e.target.value)}
-                placeholder="رقم الهوية"
+                placeholder="رقم البطاقة الوطنية"
                 required
                 className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 font-mono tracking-wider tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">رقم واتساب ولي الأمر</label>
+              <input
+                type="tel"
+                dir="ltr"
+                value={parentWhatsapp}
+                onChange={(e) => setParentWhatsapp(e.target.value)}
+                placeholder="07701234567"
+                className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 font-mono text-right"
               />
             </div>
             <div>

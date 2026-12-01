@@ -5,15 +5,27 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Footer } from './components/Footer.tsx';
 import { Navbar } from './components/Navbar.tsx';
 import { PublicPortal } from './components/PublicPortal.tsx';
+import { OfflineStatusPill } from './components/PwaStatusAndInstall.tsx';
+import { StudentDashboard } from './components/StudentDashboard.tsx';
 import { apiFetch, setAdminSessionToken, setFirebaseIdToken } from './lib/api.ts';
-import { initFirebaseIdTokenSync, testFirestoreConnection } from './lib/firebase.ts';
+import {
+  googleWorkspaceSignOut,
+  initFirebaseIdTokenSync,
+  testFirestoreConnection,
+} from './lib/firebase.ts';
 import { fetchPublicBootstrapFromFirestore } from './lib/firestoreService.ts';
+import {
+  clearStoredStudentSession,
+  getStoredStudentSession,
+  saveStoredStudentSession,
+} from './lib/superAppService.ts';
 import type {
   AcademicYear,
   AdminUser,
   Announcement,
   Exam,
   SchoolSettings,
+  StudentPersistentSession,
 } from './types/school.ts';
 
 const DEFAULT_SETTINGS: SchoolSettings = {
@@ -42,6 +54,9 @@ export default function App() {
   const [exams, setExams] = useState<Exam[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [admin, setAdmin] = useState<AdminUser | null>(null);
+  const [studentSession, setStudentSession] = useState<StudentPersistentSession | null>(() =>
+    getStoredStudentSession()
+  );
   const [bootLoading, setBootLoading] = useState(true);
 
   const loadPublicBootstrap = useCallback(async (yearId?: number | null) => {
@@ -180,6 +195,28 @@ export default function App() {
     window.history.replaceState(null, '', '/');
   };
 
+  const handleStudentLogin = (session: StudentPersistentSession) => {
+    saveStoredStudentSession(session);
+    setStudentSession(session);
+    setView('public');
+    if (window.location.pathname !== '/') {
+      window.history.replaceState(null, '', '/');
+    }
+  };
+
+  const handleStudentLogout = async () => {
+    clearStoredStudentSession();
+    setStudentSession(null);
+    try {
+      await googleWorkspaceSignOut();
+    } catch {
+      // ignore sign-out failure when offline
+    }
+    setView('public');
+  };
+
+  const isStudentSuperAppActive = Boolean(studentSession) && view === 'public';
+
   return (
     <ErrorBoundary>
       <div
@@ -189,11 +226,13 @@ export default function App() {
         <Navbar
           settings={settings}
           admin={admin}
+          studentSession={studentSession}
           currentView={view}
           onNavigate={handleNavigate}
+          onStudentLogout={() => void handleStudentLogout()}
         />
 
-        {bootLoading ? (
+        {bootLoading && !isStudentSuperAppActive ? (
           <div className="flex-1 flex items-center justify-center p-12 text-sm text-slate-600">
             جاري تهيئة البوابة المدرسية...
           </div>
@@ -216,6 +255,21 @@ export default function App() {
             onLogout={handleLogout}
             onViewPublic={() => handleNavigate('public')}
           />
+        ) : isStudentSuperAppActive && studentSession ? (
+          <StudentDashboard
+            session={studentSession}
+            settings={settings}
+            exams={exams}
+            academicYears={academicYears}
+            selectedYearId={selectedYearId}
+            announcements={announcements}
+            onSelectYear={handleSelectPublicYear}
+            onSessionUpdated={(next) => {
+              saveStoredStudentSession(next);
+              setStudentSession(next);
+            }}
+            onLogout={() => void handleStudentLogout()}
+          />
         ) : (
           <PublicPortal
             settings={settings}
@@ -227,16 +281,26 @@ export default function App() {
             onRefreshBootstrap={() => loadPublicBootstrap(selectedYearId)}
             onSettingsUpdated={setSettings}
             onGoLogin={() => handleNavigate(admin ? 'admin' : 'login')}
+            onStudentLogin={handleStudentLogin}
+            onAdminLogin={(loggedAdmin) => {
+              setAdmin(loggedAdmin);
+              setView('admin');
+              if (!window.location.pathname.startsWith('/admin')) {
+                window.history.pushState(null, '', '/admin');
+              }
+            }}
           />
         )}
 
-        {view !== 'admin' && (
+        {view !== 'admin' && !isStudentSuperAppActive && (
           <Footer
             settings={settings}
             admin={admin}
             onNavigate={handleNavigate}
           />
         )}
+
+        <OfflineStatusPill />
       </div>
     </ErrorBoundary>
   );

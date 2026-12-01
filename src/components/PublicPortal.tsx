@@ -2,20 +2,33 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   AlertCircle,
   BookOpen,
+  Briefcase,
   CalendarX2,
   CheckCircle2,
   ChevronDown,
   Clock,
+  Eye,
+  EyeOff,
+  GraduationCap,
   Link2,
+  Lock,
   MessageSquareWarning,
   RefreshCw,
   Search,
   Send,
   ShieldCheck,
+  User,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api.ts';
+import {
+  ApiError,
+  apiFetch,
+  setAdminSessionToken,
+  setFirebaseIdToken,
+} from '../lib/api.ts';
+import { googleAdminGateSignIn } from '../lib/firebase.ts';
 import {
   fetchAttendanceForStudentFromFirestore,
   fetchGradesForStudentFromFirestore,
@@ -23,25 +36,31 @@ import {
 } from '../lib/firestoreService.ts';
 import { useRealtimeSync } from '../lib/realtimeSync.ts';
 import {
+  authenticateOrVerifyStudentGoogle,
+  linkStaffGoogleToFirestore,
+} from '../lib/superAppService.ts';
+import {
   filterPublicSyncEvents,
-  formatSyncActorRoleArabic,
-  formatSyncCategoryArabic,
-  formatSyncTimestampArabic,
   shouldAutoRefreshPublicInquiry,
 } from '../lib/syncLogic.ts';
 import type {
   AcademicYear,
+  AccountChangeRequest,
+  AdminUser,
   AllPublishedReportCard,
   Announcement,
   Exam,
+  PortalEntryRole,
   PublicAttendanceReport,
   PublicObjectionNoticeItem,
   PublicReportCard,
   PublishLink,
   SchoolSettings,
+  StudentPersistentSession,
   SyncEvent,
   SyncEventCategory,
 } from '../types/school.ts';
+import { AccountChangeRequestModal } from './AccountChangeRequestModal.tsx';
 import { AttendanceReportCard } from './AttendanceReportCard.tsx';
 import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 
@@ -55,6 +74,8 @@ interface PublicPortalProps {
   onRefreshBootstrap?: () => void;
   onSettingsUpdated?: (next: SchoolSettings) => void;
   onGoLogin: () => void;
+  onStudentLogin?: (session: StudentPersistentSession) => void;
+  onAdminLogin?: (admin: AdminUser) => void;
 }
 
 export function PublicPortal({
@@ -65,7 +86,43 @@ export function PublicPortal({
   onSelectYear,
   onRefreshBootstrap,
   onSettingsUpdated,
+  onStudentLogin,
+  onAdminLogin,
 }: PublicPortalProps) {
+  const [entryRole, setEntryRole] = useState<PortalEntryRole>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('pub') || params.get('n') ? 'parent' : 'student';
+  });
+
+  // Student Google login & verification mismatch state
+  const [studentNationalId, setStudentNationalId] = useState('');
+  const [studentAuthBusy, setStudentAuthBusy] = useState(false);
+  const [studentAuthError, setStudentAuthError] = useState<string | null>(null);
+  const [mismatchContext, setMismatchContext] = useState<{
+    nationalId: string;
+    studentName: string;
+    className: string;
+    sectionName: string;
+    parentWhatsapp: string;
+    previousGoogleUid: string | null;
+    previousGoogleEmail: string | null;
+    maskedExistingEmail: string | null;
+    newGoogleUid: string;
+    newGoogleEmail: string;
+    newGoogleDisplayName: string;
+    existingPendingRequest: AccountChangeRequest | null;
+  } | null>(null);
+
+  // Staff (Admin & Teacher) unified login + Google linking state
+  const [staffUsername, setStaffUsername] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [showStaffPassword, setShowStaffPassword] = useState(false);
+  const [linkGoogleWithLogin, setLinkGoogleWithLogin] = useState(true);
+  const [staffBusy, setStaffBusy] = useState(false);
+  const [staffError, setStaffError] = useState<string | null>(null);
+  const [staffNotice, setStaffNotice] = useState<string | null>(null);
+
+  // Parent Direct Inquiry state (no account/Google needed)
   const [inquiryMode, setInquiryMode] = useState<'grades' | 'attendance'>('grades');
   const [inquiryCode, setInquiryCode] = useState('');
   const [examId, setExamId] = useState<string>('all');
@@ -88,7 +145,7 @@ export function PublicPortal({
   const [objectionNotices, setObjectionNotices] = useState<PublicObjectionNoticeItem[]>([]);
   const [resultYearId, setResultYearId] = useState<number | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
-  const [syncCategoryFilter, setSyncCategoryFilter] = useState<SyncEventCategory | 'all'>('all');
+  const [syncCategoryFilter] = useState<SyncEventCategory | 'all'>('all');
 
   // Student Grade Objection Form State
   const [showObjectionForm, setShowObjectionForm] = useState(false);
@@ -98,6 +155,155 @@ export function PublicPortal({
   const [objSubmitting, setObjSubmitting] = useState(false);
   const [objSuccess, setObjSuccess] = useState<string | null>(null);
   const [objError, setObjError] = useState<string | null>(null);
+
+  const handleStudentGoogleLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setStudentAuthError(null);
+    const cleanId = studentNationalId.trim();
+    if (!cleanId) {
+      setStudentAuthError('يرجى إدخال رقم البطاقة الوطنية الخاص بك.');
+      return;
+    }
+
+    setStudentAuthBusy(true);
+    try {
+      const gRes = await googleAdminGateSignIn();
+      const result = await authenticateOrVerifyStudentGoogle({
+        nationalId: cleanId,
+        googleUid: gRes.uid,
+        googleEmail: gRes.email,
+        googleDisplayName: gRes.displayName,
+      });
+
+      if (result.status === 'not_found' || result.status === 'inactive') {
+        setStudentAuthError(result.message);
+        return;
+      }
+
+      if (result.status === 'mismatch_requires_verification') {
+        setMismatchContext({
+          nationalId: result.nationalId,
+          studentName: result.studentName,
+          className: result.className,
+          sectionName: result.sectionName,
+          parentWhatsapp: result.parentWhatsapp,
+          previousGoogleUid: result.previousGoogleUid,
+          previousGoogleEmail: result.previousGoogleEmail,
+          maskedExistingEmail: result.maskedExistingEmail,
+          newGoogleUid: gRes.uid,
+          newGoogleEmail: gRes.email,
+          newGoogleDisplayName: gRes.displayName,
+          existingPendingRequest: result.existingPendingRequest,
+        });
+        return;
+      }
+
+      onStudentLogin?.(result.session);
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (msg.includes('CONFIGURATION_NOT_FOUND')) {
+        setStudentAuthError(
+          'يرجى تفعيل مزود تسجيل الدخول بـ Google في إعدادات Firebase Authentication للمشروع أولاً.'
+        );
+      } else if (msg.includes('popup-closed-by-user')) {
+        setStudentAuthError('تم إغلاق نافذة اختيار حساب Google قبل إتمام التحقق.');
+      } else {
+        setStudentAuthError(msg || 'تعذر إتمام تسجيل الدخول بحساب Google.');
+      }
+    } finally {
+      setStudentAuthBusy(false);
+    }
+  };
+
+  const handleStaffPasswordLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setStaffError(null);
+    setStaffNotice(null);
+    setStaffBusy(true);
+    try {
+      const data = await apiFetch<{ admin: AdminUser; sessionToken?: string }>(
+        '/api/admin/login',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            username: staffUsername.trim(),
+            password: staffPassword,
+          }),
+        }
+      );
+
+      if (entryRole === 'teacher' && data.admin.role !== 'teacher') {
+        setStaffError('هذا الحساب تابع للإدارة، يرجى اختيار صفة «الإدارة (المدير والمعاونون)».');
+        return;
+      }
+      if (entryRole === 'admin' && data.admin.role === 'teacher') {
+        setStaffError('هذا الحساب خاص بالأستاذ (المدرس)، يرجى اختيار صفة «الأستاذ (المدرس)».');
+        return;
+      }
+
+      if (data.sessionToken) {
+        setAdminSessionToken(data.sessionToken);
+      }
+
+      if (linkGoogleWithLogin && !data.admin.googleEmail) {
+        try {
+          const gRes = await googleAdminGateSignIn();
+          await linkStaffGoogleToFirestore({
+            username: data.admin.username,
+            fullName: data.admin.fullName,
+            role: data.admin.role,
+            googleUid: gRes.uid,
+            googleEmail: gRes.email,
+          });
+          data.admin.googleEmail = gRes.email.toLowerCase();
+        } catch {
+          // Non-fatal: still allow login into dashboard if popup cancelled or provider unavailable
+        }
+      }
+
+      onAdminLogin?.(data.admin);
+    } catch (err: any) {
+      setStaffError(err?.message || 'اسم المستخدم أو كلمة المرور غير صحيحة.');
+    } finally {
+      setStaffBusy(false);
+    }
+  };
+
+  const handleStaffGoogleDirectLogin = async () => {
+    setStaffError(null);
+    setStaffNotice(null);
+    setStaffBusy(true);
+    try {
+      const { idToken } = await googleAdminGateSignIn();
+      const data = await apiFetch<{ admin: AdminUser; sessionToken?: string }>(
+        '/api/admin/login-google',
+        {
+          method: 'POST',
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (data.sessionToken) {
+        setAdminSessionToken(data.sessionToken);
+      }
+      setFirebaseIdToken(idToken);
+      onAdminLogin?.(data.admin);
+    } catch (err: any) {
+      if (err instanceof ApiError && err.data?.pendingApproval) {
+        setStaffNotice(err.message);
+      } else {
+        const msg = String(err?.message || '');
+        if (msg.includes('CONFIGURATION_NOT_FOUND')) {
+          setStaffError(
+            'يرجى تفعيل Google Sign-In في Firebase Authentication أو الدخول باسم المستخدم وكلمة المرور.'
+          );
+        } else {
+          setStaffError(msg || 'تعذر تسجيل الدخول عبر Google.');
+        }
+      }
+    } finally {
+      setStaffBusy(false);
+    }
+  };
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -697,221 +903,476 @@ export function PublicPortal({
               </div>
             </div>
 
-            {/* Primary Focal Anchor: Student Results Inquiry Card */}
+            {/* Primary Focal Anchor: Unified 4-Role Portal Entry Card */}
             <div id="results-portal" className="lg:col-span-6 flex items-center">
-              <div className="w-full bg-white text-[#0F172A] rounded-2xl border border-slate-200 shadow-lg p-6 sm:p-8 space-y-5">
-                <div className="border-b border-slate-100 pb-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-display text-xl sm:text-2xl font-extrabold text-[#0B1F3A]">
-                      {inquiryMode === 'attendance'
-                        ? 'استعلام الطالب عن الغيابات والإنذارات'
-                        : 'بوابة النتائج المدرسية'}
-                    </h2>
-                  </div>
+              <div className="w-full bg-white text-[#0F172A] rounded-2xl border border-slate-200 shadow-lg p-5 sm:p-7 space-y-5">
+                {/* 4-Role Selector */}
+                <div className="space-y-2 border-b border-slate-100 pb-4">
+                  <p className="text-xs font-extrabold text-[#0B1F3A]">
+                    اختر صفتك للدخول إلى بوابة إعدادية المنتظر للبنين:
+                  </p>
                   <div
                     role="tablist"
-                    aria-label="نوع الاستعلام"
-                    className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl"
+                    aria-label="تحديد صفة المستخدم"
+                    className="grid grid-cols-2 sm:grid-cols-4 gap-2"
                   >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inquiryMode === 'grades'}
-                      onClick={() => {
-                        setInquiryMode('grades');
-                        setError(null);
-                      }}
-                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-                        inquiryMode === 'grades'
-                          ? 'bg-[#0B1F3A] text-white shadow-xs'
-                          : 'text-slate-700 hover:bg-white/70'
-                      }`}
-                    >
-                      <BookOpen className="w-4 h-4 text-[#C59B27]" />
-                      <span>النتائج والدرجات</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inquiryMode === 'attendance'}
-                      onClick={() => {
-                        setInquiryMode('attendance');
-                        setError(null);
-                      }}
-                      className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-                        inquiryMode === 'attendance'
-                          ? 'bg-[#0B1F3A] text-white shadow-xs'
-                          : 'text-slate-700 hover:bg-white/70'
-                      }`}
-                    >
-                      <CalendarX2 className="w-4 h-4 text-[#C59B27]" />
-                      <span>سجل الغيابات والإنذارات</span>
-                    </button>
+                    {(
+                      [
+                        { key: 'student', label: 'الطالب', icon: GraduationCap },
+                        { key: 'parent', label: 'ولي الأمر', icon: Users },
+                        { key: 'teacher', label: 'الأستاذ', icon: Briefcase },
+                        { key: 'admin', label: 'الإدارة', icon: ShieldCheck },
+                      ] as const
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      const isActive = entryRole === item.key;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            setEntryRole(item.key);
+                            setError(null);
+                            setStudentAuthError(null);
+                            setStaffError(null);
+                            setStaffNotice(null);
+                          }}
+                          className={`min-h-[46px] flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                            isActive
+                              ? 'bg-[#0B1F3A] text-white border-[#C59B27] shadow-sm'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <Icon
+                            className={`w-4 h-4 shrink-0 ${
+                              isActive ? 'text-[#C59B27]' : 'text-[#1E4E8C]'
+                            }`}
+                          />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <p className="text-sm text-slate-600">
-                    {inquiryMode === 'attendance'
-                      ? 'أدخل رقم الهوية الوطنية للاطلاع على عدد أيام ودروس الغياب، التواريخ والأسباب، الإجازات، وموقف الإنذارات.'
-                      : 'اختر العام الدراسي أولاً ثم أدخل رقم الهوية الوطنية واختر نوع الامتحان للاطلاع على نتيجتك.'}
-                  </p>
                 </div>
 
-                {activeLink && (
-                  <div className="flex items-start justify-between gap-2 bg-[#0B1F3A] text-white rounded-xl p-3.5 text-xs sm:text-sm border border-[#C59B27]/50">
-                    <div className="flex items-start gap-2.5">
-                      <Link2 className="w-4 h-4 text-[#C59B27] shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        <p className="font-bold text-[#C59B27]">رابط نشر مخصص</p>
-                        <p className="text-slate-100 font-semibold leading-snug">
-                          {activeLink.title}
-                        </p>
-                      </div>
+                {/* ROLE 1: STUDENT (National ID + Single Google Account Binding + Persistent Session) */}
+                {entryRole === 'student' && (
+                  <div className="space-y-4">
+                    <div className="space-y-1">
+                      <h2 className="font-display text-xl font-extrabold text-[#0B1F3A]">
+                        دخول الطالب وتفعيل الجلسة الدائمة
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                        أدخل رقم البطاقة الوطنية واربطه بحساب Google الخاص بك لمرة واحدة، وسيفتح التطبيق مباشرة في كل مرة كأي تطبيق هاتف.
+                      </p>
                     </div>
+
+                    <form onSubmit={handleStudentGoogleLogin} className="space-y-4">
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="student-national-id"
+                          className="block text-sm font-bold text-[#0B1F3A]"
+                        >
+                          رقم البطاقة الوطنية للطالب
+                        </label>
+                        <input
+                          id="student-national-id"
+                          type="text"
+                          inputMode="numeric"
+                          value={studentNationalId}
+                          onChange={(e) => setStudentNationalId(e.target.value)}
+                          placeholder="أدخل رقم البطاقة الوطنية"
+                          className="w-full min-h-[46px] px-4 py-3 text-base rounded-xl border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 tracking-wider tabular-nums font-mono"
+                          required
+                        />
+                      </div>
+
+                      {studentAuthError && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm font-semibold"
+                        >
+                          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                          <span>{studentAuthError}</span>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={studentAuthBusy}
+                        className="w-full min-h-[48px] flex items-center justify-center gap-2.5 px-5 py-3 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white font-bold text-sm sm:text-base rounded-xl transition-colors cursor-pointer disabled:opacity-60 shadow-xs"
+                      >
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                        </svg>
+                        <span>
+                          {studentAuthBusy
+                            ? 'جاري التحقق من الهوية وحساب Google...'
+                            : 'الدخول وربط حساب Google الخاص بالطالب'}
+                        </span>
+                      </button>
+                    </form>
+
+                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-[11px] sm:text-xs text-amber-950 leading-relaxed">
+                      <strong>تنبيه أمان:</strong> رقم البطاقة الوطنية يرتبط بحساب Google واحد فقط. إذا حاولت الدخول بحساب جديد سيتم تحويلك تلقائياً لنموذج إثبات الهوية لمراجعة الإدارة.
+                    </div>
+                  </div>
+                )}
+
+                {/* ROLE 2: PARENT DIRECT INQUIRY (No Account / No Google Sign-In) */}
+                {entryRole === 'parent' && (
+                  <div className="space-y-4">
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="font-display text-xl font-extrabold text-[#0B1F3A]">
+                          {inquiryMode === 'attendance'
+                            ? 'استعلام ولي الأمر: الغيابات والإنذارات'
+                            : 'استعلام ولي الأمر السريع (دون حساب)'}
+                        </h2>
+                      </div>
+                      <div
+                        role="tablist"
+                        aria-label="نوع الاستعلام"
+                        className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={inquiryMode === 'grades'}
+                          onClick={() => {
+                            setInquiryMode('grades');
+                            setError(null);
+                          }}
+                          className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                            inquiryMode === 'grades'
+                              ? 'bg-[#0B1F3A] text-white shadow-xs'
+                              : 'text-slate-700 hover:bg-white/70'
+                          }`}
+                        >
+                          <BookOpen className="w-4 h-4 text-[#C59B27]" />
+                          <span>كشف الدرجات</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={inquiryMode === 'attendance'}
+                          onClick={() => {
+                            setInquiryMode('attendance');
+                            setError(null);
+                          }}
+                          className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                            inquiryMode === 'attendance'
+                              ? 'bg-[#0B1F3A] text-white shadow-xs'
+                              : 'text-slate-700 hover:bg-white/70'
+                          }`}
+                        >
+                          <CalendarX2 className="w-4 h-4 text-[#C59B27]" />
+                          <span>الغيابات والإنذارات</span>
+                        </button>
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-600">
+                        دخول مباشر لولي الأمر بدون حساب لعرض كشف الدرجات وسجل الغيابات التفصيلي والإنذارات حصراً.
+                      </p>
+                    </div>
+
+                    {activeLink && (
+                      <div className="flex items-start justify-between gap-2 bg-[#0B1F3A] text-white rounded-xl p-3.5 text-xs sm:text-sm border border-[#C59B27]/50">
+                        <div className="flex items-start gap-2.5">
+                          <Link2 className="w-4 h-4 text-[#C59B27] shrink-0 mt-0.5" />
+                          <div className="space-y-0.5">
+                            <p className="font-bold text-[#C59B27]">رابط نشر مخصص</p>
+                            <p className="text-slate-100 font-semibold leading-snug">
+                              {activeLink.title}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleClearPublishLink}
+                          title="العودة للاستعلام العام"
+                          aria-label="العودة للاستعلام العام"
+                          className="p-1.5 text-slate-300 hover:text-white rounded cursor-pointer shrink-0"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+
+                    {linkNotice && (
+                      <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                        {linkNotice}
+                      </div>
+                    )}
+
+                    <form onSubmit={handleInquiry} className="space-y-3.5">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="academic-year-select"
+                          className="block text-xs sm:text-sm font-bold text-[#0B1F3A]"
+                        >
+                          العام الدراسي
+                        </label>
+                        <div className="relative">
+                          <select
+                            id="academic-year-select"
+                            value={selectedYearId ? String(selectedYearId) : ''}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (val && onSelectYear) {
+                                setReport(null);
+                                setAllReport(null);
+                                setAttendanceReport(null);
+                                setRegisteredStudentInfo(null);
+                                setObjectionNotices([]);
+                                setError(null);
+                                onSelectYear(val);
+                              }
+                            }}
+                            className="w-full min-h-[44px] appearance-none pr-4 pl-10 py-2 text-sm font-semibold rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] cursor-pointer"
+                          >
+                            {academicYears.length > 0 ? (
+                              academicYears.map((yr) => (
+                                <option key={yr.id} value={yr.id}>
+                                  {yr.name} {yr.isCurrent ? '(العام الحالي)' : ''}
+                                </option>
+                              ))
+                            ) : (
+                              <option value="">{settings.academicYear}</option>
+                            )}
+                          </select>
+                          <ChevronDown
+                            aria-hidden="true"
+                            className="w-4 h-4 text-slate-500 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="inquiry-code"
+                          className="block text-xs sm:text-sm font-bold text-[#0B1F3A]"
+                        >
+                          رقم البطاقة الوطنية للطالب
+                        </label>
+                        <input
+                          id="inquiry-code"
+                          type="text"
+                          inputMode="numeric"
+                          value={inquiryCode}
+                          onChange={(e) => setInquiryCode(e.target.value)}
+                          placeholder="أدخل رقم الهوية الوطنية للطالب"
+                          className="w-full min-h-[44px] px-4 py-2.5 text-base rounded-lg border border-slate-300 focus:border-[#1E4E8C] tracking-wider tabular-nums font-mono"
+                          required
+                        />
+                      </div>
+
+                      {inquiryMode === 'grades' && (
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="exam-select"
+                            className="block text-xs sm:text-sm font-bold text-[#0B1F3A]"
+                          >
+                            نوع الامتحان
+                          </label>
+                          <div className="relative">
+                            <select
+                              id="exam-select"
+                              value={selectedValue}
+                              onChange={(e) => setExamId(e.target.value)}
+                              className="w-full min-h-[44px] appearance-none pr-4 pl-10 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] cursor-pointer"
+                              required
+                            >
+                              <option value="all">عرض كل النتائج</option>
+                              {exams.map((ex) => (
+                                <option key={ex.id} value={ex.id}>
+                                  {ex.name}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown
+                              aria-hidden="true"
+                              className="w-4 h-4 text-slate-500 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="w-full min-h-[46px] flex items-center justify-center gap-2 px-6 py-3 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white font-bold text-sm sm:text-base rounded-xl transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <Search className="w-5 h-5 text-[#C59B27]" />
+                        <span>
+                          {loading
+                            ? 'جاري الاستعلام...'
+                            : inquiryMode === 'attendance'
+                              ? 'عرض سجل الغيابات والإنذارات'
+                              : 'عرض كشف الدرجات'}
+                        </span>
+                      </button>
+                    </form>
+
+                    {error && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm"
+                      >
+                        <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <p className="leading-relaxed">{error}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* ROLES 3 & 4: TEACHER & MANAGEMENT (ADMIN + ASSISTANTS FULL ACCESS) */}
+                {(entryRole === 'teacher' || entryRole === 'admin') && (
+                  <div className="space-y-4">
+                    <div className="space-y-1">
+                      <h2 className="font-display text-xl font-extrabold text-[#0B1F3A]">
+                        {entryRole === 'admin'
+                          ? 'دخول الإدارة (المدير والمعاونون)'
+                          : 'دخول الأستاذ (المدرس)'}
+                      </h2>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {entryRole === 'admin'
+                          ? 'صلاحية إدارة كاملة للمدير والمعاونين: الطلبة، المدرسين، الدرجات، الغيابات، الإنذارات، التبليغات، ومراجعة طلبات تغيير الحسابات.'
+                          : 'دخول مخصص للأستاذ لإدخال الدرجات للمواد والصفوف والشعب المسندة له وإرسال التبليغات لقنواته فقط.'}
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleStaffPasswordLogin} className="space-y-3.5">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="portal-staff-username"
+                          className="block text-xs sm:text-sm font-bold text-[#0B1F3A]"
+                        >
+                          اسم المستخدم
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="portal-staff-username"
+                            type="text"
+                            autoComplete="username"
+                            dir="ltr"
+                            value={staffUsername}
+                            onChange={(e) => setStaffUsername(e.target.value)}
+                            placeholder="username"
+                            className="w-full min-h-[44px] px-4 py-2 pr-10 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] bg-white"
+                            required
+                          />
+                          <span className="absolute inset-y-0 right-0 px-3 flex items-center pointer-events-none text-slate-400">
+                            <User className="w-4 h-4" />
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="portal-staff-password"
+                          className="block text-xs sm:text-sm font-bold text-[#0B1F3A]"
+                        >
+                          كلمة المرور
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="portal-staff-password"
+                            type={showStaffPassword ? 'text' : 'password'}
+                            autoComplete="current-password"
+                            dir="ltr"
+                            value={staffPassword}
+                            onChange={(e) => setStaffPassword(e.target.value)}
+                            placeholder="••••••••"
+                            className="w-full min-h-[44px] px-4 py-2 pl-11 pr-10 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] bg-white"
+                            required
+                          />
+                          <span className="absolute inset-y-0 right-0 px-3 flex items-center pointer-events-none text-slate-400">
+                            <Lock className="w-4 h-4" />
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowStaffPassword((p) => !p)}
+                            aria-label={showStaffPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                            className="absolute inset-y-0 left-0 px-3 flex items-center text-slate-500 hover:text-[#0B1F3A] cursor-pointer"
+                          >
+                            {showStaffPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={linkGoogleWithLogin}
+                          onChange={(e) => setLinkGoogleWithLogin(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        <span>ربط حساب Google مع الدخول تلقائياً (إن لم يكن مرتبطاً)</span>
+                      </label>
+
+                      {staffNotice && (
+                        <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs font-semibold">
+                          {staffNotice}
+                        </div>
+                      )}
+
+                      {staffError && (
+                        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+                          {staffError}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={staffBusy}
+                        className="w-full min-h-[44px] flex items-center justify-center gap-2 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white font-bold text-sm rounded-xl cursor-pointer disabled:opacity-50"
+                      >
+                        <Lock className="w-4 h-4 text-[#C59B27]" />
+                        <span>{staffBusy ? 'جاري التحقق...' : 'تسجيل الدخول إلى لوحة التحكم'}</span>
+                      </button>
+                    </form>
+
+                    <div className="relative flex items-center py-0.5">
+                      <div className="flex-grow border-t border-slate-200" />
+                      <span className="mx-3 shrink text-xs font-semibold text-slate-400">
+                        أو الدخول المباشر بحساب Google المربوط
+                      </span>
+                      <div className="flex-grow border-t border-slate-200" />
+                    </div>
+
                     <button
                       type="button"
-                      onClick={handleClearPublishLink}
-                      title="العودة للاستعلام العام"
-                      aria-label="العودة للاستعلام العام"
-                      className="p-1.5 text-slate-300 hover:text-white rounded cursor-pointer shrink-0"
+                      disabled={staffBusy}
+                      onClick={() => void handleStaffGoogleDirectLogin()}
+                      className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-[#0B1F3A] font-bold text-xs sm:text-sm rounded-xl cursor-pointer disabled:opacity-50"
                     >
-                      <X className="w-4 h-4" />
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                      </svg>
+                      <span>الدخول المباشر بحساب Google المربوط</span>
                     </button>
                   </div>
                 )}
-
-                {linkNotice && (
-                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-                    {linkNotice}
-                  </div>
-                )}
-
-                <form onSubmit={handleInquiry} className="space-y-4">
-                  {/* Academic Year ALWAYS First above National ID */}
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="academic-year-select"
-                      className="block text-sm font-bold text-[#0B1F3A]"
-                    >
-                      العام الدراسي
-                    </label>
-                    <div className="relative">
-                      <select
-                        id="academic-year-select"
-                        value={selectedYearId ? String(selectedYearId) : ''}
-                        onChange={(e) => {
-                          const val = Number(e.target.value);
-                          if (val && onSelectYear) {
-                            setReport(null);
-                            setAllReport(null);
-                            setAttendanceReport(null);
-                            setRegisteredStudentInfo(null);
-                            setObjectionNotices([]);
-                            setError(null);
-                            onSelectYear(val);
-                          }
-                        }}
-                        className="w-full min-h-[44px] appearance-none pr-4 pl-10 py-2.5 text-sm sm:text-base font-semibold rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 cursor-pointer"
-                      >
-                        {academicYears.length > 0 ? (
-                          academicYears.map((yr) => (
-                            <option key={yr.id} value={yr.id}>
-                              {yr.name} {yr.isCurrent ? '(العام الحالي)' : ''}
-                            </option>
-                          ))
-                        ) : (
-                          <option value="">{settings.academicYear}</option>
-                        )}
-                      </select>
-                      <ChevronDown
-                        aria-hidden="true"
-                        className="w-4 h-4 text-slate-500 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="inquiry-code"
-                      className="block text-sm font-bold text-[#0B1F3A]"
-                    >
-                      رقم الهوية الوطنية
-                    </label>
-                    <input
-                      id="inquiry-code"
-                      type="text"
-                      inputMode="numeric"
-                      value={inquiryCode}
-                      onChange={(e) => setInquiryCode(e.target.value)}
-                      placeholder="أدخل رقم الهوية الوطنية (حتى 12 رقماً)"
-                      className="w-full min-h-[44px] px-4 py-3 text-base rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 tracking-wider tabular-nums font-mono"
-                      required
-                    />
-                  </div>
-
-                  {inquiryMode === 'grades' && (
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="exam-select"
-                        className="block text-sm font-bold text-[#0B1F3A]"
-                      >
-                        نوع الامتحان
-                      </label>
-                      <div className="relative">
-                        <select
-                          id="exam-select"
-                          value={selectedValue}
-                          onChange={(e) => setExamId(e.target.value)}
-                          className="w-full min-h-[44px] appearance-none pr-4 pl-10 py-3 text-base rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 cursor-pointer"
-                          required
-                        >
-                          <option value="all">عرض كل النتائج</option>
-                          {exams.map((ex) => (
-                            <option key={ex.id} value={ex.id}>
-                              {ex.name}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown
-                          aria-hidden="true"
-                          className="w-4 h-4 text-slate-500 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full min-h-[48px] flex items-center justify-center gap-2 px-6 py-3.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white font-bold text-base rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    <Search className="w-5 h-5 text-[#C59B27]" />
-                    <span>
-                      {loading
-                        ? 'جاري البحث...'
-                        : inquiryMode === 'attendance'
-                          ? 'عرض سجل الغيابات والإنذارات'
-                          : 'عرض النتيجة'}
-                    </span>
-                  </button>
-                </form>
-
-                {error && (
-                  <div
-                    role="alert"
-                    className="flex items-start gap-3 p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm"
-                  >
-                    <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                    <p className="leading-relaxed">{error}</p>
-                  </div>
-                )}
-
-                <p className="text-xs text-slate-500 pt-1">
-                  ملاحظة: لا تظهر في البوابة العامة إلا الدرجات المعتمدة والمنشورة رسمياً، ولا تُعرض أي مسودات أو امتحانات قيد المراجعة.
-                </p>
               </div>
             </div>
           </div>
         </div>
       </section>
+
+      {mismatchContext && (
+        <AccountChangeRequestModal
+          {...mismatchContext}
+          onClose={() => setMismatchContext(null)}
+        />
+      )}
 
       {/* Published Objection Results Notice (Rendered OUTSIDE the report card) */}
       {(report || allReport) && objectionNotices.length > 0 && (

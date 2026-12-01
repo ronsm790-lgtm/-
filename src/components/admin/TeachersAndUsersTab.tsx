@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api.ts';
+import { syncStaffUserToFirestoreUsers } from '../../lib/superAppService.ts';
 import type {
   AdminPermissions,
   AdminUser,
@@ -32,12 +33,12 @@ interface TeachersAndUsersTabProps {
 }
 
 const PERMISSION_LABELS: Record<keyof AdminPermissions, string> = {
-  manageStudents: 'إدارة الطلاب',
+  manageStudents: 'إدارة الطلاب والغياب',
   manageStructure: 'إدارة الصفوف والشعب والمواد',
   manageGrades: 'إدخال وتعديل الدرجات',
   publishGrades: 'نشر وسحب النتائج',
   manageImportExport: 'الاستيراد والتصدير',
-  manageAnnouncements: 'إدارة الإعلانات',
+  manageAnnouncements: 'إدارة الإعلانات والتبليغات',
   manageSettings: 'تعديل إعدادات المدرسة',
   manageNotes: 'إدارة المفكرة الإدارية',
 };
@@ -56,7 +57,7 @@ export function TeachersAndUsersTab({
   subjects,
   selectedYearId = null,
 }: TeachersAndUsersTabProps) {
-  const isOwner = currentAdmin.role === 'owner';
+  const isManager = currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor';
 
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(false);
@@ -69,6 +70,7 @@ export function TeachersAndUsersTab({
   const [tUsername, setTUsername] = useState('');
   const [tFullName, setTFullName] = useState('');
   const [tPassword, setTPassword] = useState('');
+  const [tGoogleEmail, setTGoogleEmail] = useState('');
   const [tIsActive, setTIsActive] = useState(true);
   const [tCanPublish, setTCanPublish] = useState(false);
   const [tAssignments, setTAssignments] = useState<AssignmentDraft[]>(() => [
@@ -80,18 +82,19 @@ export function TeachersAndUsersTab({
     },
   ]);
 
-  // Supervisor create state
+  // Supervisor (معاون المدير) create state — defaults to FULL permissions matching management requirement
   const [supUsername, setSupUsername] = useState('');
   const [supFullName, setSupFullName] = useState('');
   const [supPassword, setSupPassword] = useState('');
+  const [supGoogleEmail, setSupGoogleEmail] = useState('');
   const [supPerms, setSupPerms] = useState<AdminPermissions>({
     manageStudents: true,
-    manageStructure: false,
+    manageStructure: true,
     manageGrades: true,
-    publishGrades: false,
+    publishGrades: true,
     manageImportExport: true,
     manageAnnouncements: true,
-    manageSettings: false,
+    manageSettings: true,
     manageNotes: true,
   });
 
@@ -107,7 +110,7 @@ export function TeachersAndUsersTab({
   }, [classes, subjects]);
 
   const loadUsers = async () => {
-    if (!isOwner) return;
+    if (!isManager) return;
     setLoading(true);
     try {
       const qs = selectedYearId ? `?yearId=${selectedYearId}` : '';
@@ -122,13 +125,14 @@ export function TeachersAndUsersTab({
 
   useEffect(() => {
     loadUsers();
-  }, [isOwner, selectedYearId]);
+  }, [isManager, selectedYearId]);
 
   const resetTeacherForm = () => {
     setEditingTeacher(null);
     setTUsername('');
     setTFullName('');
     setTPassword('');
+    setTGoogleEmail('');
     setTIsActive(true);
     setTCanPublish(false);
     setTAssignments([
@@ -148,6 +152,7 @@ export function TeachersAndUsersTab({
     setTUsername(teacher.username);
     setTFullName(teacher.fullName);
     setTPassword('');
+    setTGoogleEmail(teacher.googleEmail || '');
     setTIsActive(teacher.isActive);
     setTCanPublish(Boolean(teacher.permissions.publishGrades));
     const mapped: AssignmentDraft[] = (teacher.assignments ?? []).map((a, idx) => ({
@@ -237,6 +242,7 @@ export function TeachersAndUsersTab({
 
     setSaving(true);
     try {
+      const cleanGoogleEmail = tGoogleEmail.trim().toLowerCase() || null;
       if (editingTeacher) {
         await apiFetch(`/api/admin/users/${editingTeacher.id}`, {
           method: 'PUT',
@@ -244,6 +250,7 @@ export function TeachersAndUsersTab({
             ...(selectedYearId ? { yearId: selectedYearId } : {}),
             fullName: tFullName.trim(),
             isActive: tIsActive,
+            googleEmail: cleanGoogleEmail,
             ...(tPassword ? { password: tPassword } : {}),
             permissions: {
               ...editingTeacher.permissions,
@@ -251,6 +258,13 @@ export function TeachersAndUsersTab({
             },
             assignments: validAssignments,
           }),
+        });
+        await syncStaffUserToFirestoreUsers({
+          username: editingTeacher.username,
+          fullName: tFullName.trim(),
+          role: 'teacher',
+          isActive: tIsActive,
+          googleEmail: cleanGoogleEmail,
         });
         setMessage(`تم تحديث حساب المدرس (${tFullName.trim()}) وإسناداته بنجاح.`);
       } else {
@@ -261,6 +275,7 @@ export function TeachersAndUsersTab({
             username: tUsername.trim(),
             fullName: tFullName.trim(),
             password: tPassword,
+            googleEmail: cleanGoogleEmail,
             role: 'teacher',
             isActive: tIsActive,
             permissions: {
@@ -268,6 +283,13 @@ export function TeachersAndUsersTab({
             },
             assignments: validAssignments,
           }),
+        });
+        await syncStaffUserToFirestoreUsers({
+          username: tUsername.trim(),
+          fullName: tFullName.trim(),
+          role: 'teacher',
+          isActive: tIsActive,
+          googleEmail: cleanGoogleEmail,
         });
         setMessage(`تم إنشاء حساب المدرس (${tFullName.trim()}) بنجاح.`);
       }
@@ -323,30 +345,40 @@ export function TeachersAndUsersTab({
     setMessage(null);
     setError(null);
     try {
+      const cleanGoogleEmail = supGoogleEmail.trim().toLowerCase() || null;
       await apiFetch('/api/admin/users', {
         method: 'POST',
         body: JSON.stringify({
           username: supUsername.trim(),
           fullName: supFullName.trim(),
           password: supPassword,
+          googleEmail: cleanGoogleEmail,
           role: 'supervisor',
           permissions: supPerms,
         }),
       });
+      await syncStaffUserToFirestoreUsers({
+        username: supUsername.trim(),
+        fullName: supFullName.trim(),
+        role: 'supervisor',
+        isActive: true,
+        googleEmail: cleanGoogleEmail,
+      });
       setSupUsername('');
       setSupFullName('');
       setSupPassword('');
-      setMessage('تم إنشاء حساب المشرف الإداري بنجاح.');
+      setSupGoogleEmail('');
+      setMessage('تم إنشاء حساب معاون المدير / المشرف الإداري بنجاح.');
       await loadUsers();
     } catch (err: any) {
-      setError(err?.message || 'تعذر إضافة المشرف.');
+      setError(err?.message || 'تعذر إضافة المعاون / المشرف.');
     }
   };
 
-  if (!isOwner) {
+  if (!isManager) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
-        إدارة حسابات المدرسين والمشرفين متاحة للمدير الأساسي فقط.
+        إدارة حسابات المدرسين والمعاونين متاحة للإدارة (المدير والمعاونين) فقط.
       </div>
     );
   }
@@ -424,7 +456,7 @@ export function TeachersAndUsersTab({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label htmlFor="teacher-username" className="block text-xs font-bold text-slate-700 mb-1">
                 اسم المستخدم للدخول
@@ -470,6 +502,21 @@ export function TeachersAndUsersTab({
                 value={tPassword}
                 onChange={(e) => setTPassword(e.target.value)}
                 placeholder="••••••"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="teacher-google" className="block text-xs font-bold text-slate-700 mb-1">
+                بريد Google المرتبط (اختياري)
+              </label>
+              <input
+                id="teacher-google"
+                type="email"
+                dir="ltr"
+                value={tGoogleEmail}
+                onChange={(e) => setTGoogleEmail(e.target.value)}
+                placeholder="teacher@gmail.com"
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
               />
             </div>
@@ -721,10 +768,10 @@ export function TeachersAndUsersTab({
           <SectionIconBadge icon={ShieldCheck} tone="gold" />
           <div>
             <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-              المشرفون الإداريون والصلاحيات
+              معاونو المدير والإدارة والصلاحيات
             </h3>
             <p className="text-xs text-slate-500">
-              تخصيص صلاحيات الإداريين ومعاوني المدير لإدارة الطلاب والنتائج والإعدادات.
+              تعيين المعاونين بنفس الصلاحية الكاملة لإدارة الطلاب والمدرسين والدرجات والغيابات والإنذارات وطلبات تغيير الحسابات.
             </p>
           </div>
         </div>
@@ -733,14 +780,14 @@ export function TeachersAndUsersTab({
           onSubmit={handleCreateSupervisor}
           className="border border-slate-200 rounded-lg p-4 space-y-4 bg-slate-50/50"
         >
-          <h4 className="text-sm font-bold text-[#0B1F3A]">إضافة مشرف إداري جديد</h4>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <h4 className="text-sm font-bold text-[#0B1F3A]">إضافة معاون مدير / مشرف إداري جديد</h4>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <input
               type="text"
               dir="ltr"
               value={supUsername}
               onChange={(e) => setSupUsername(e.target.value)}
-              placeholder="اسم المستخدم (مثال: supervisor1)"
+              placeholder="اسم المستخدم (مثال: assistant1)"
               required
               className="px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
             />
@@ -748,7 +795,7 @@ export function TeachersAndUsersTab({
               type="text"
               value={supFullName}
               onChange={(e) => setSupFullName(e.target.value)}
-              placeholder="الاسم الكامل للمشرف"
+              placeholder="الاسم الكامل للمعاون"
               required
               className="px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
             />
@@ -760,6 +807,14 @@ export function TeachersAndUsersTab({
               onChange={(e) => setSupPassword(e.target.value)}
               placeholder="كلمة مرور أولية (6+ أحرف)"
               required
+              className="px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+            />
+            <input
+              type="email"
+              dir="ltr"
+              value={supGoogleEmail}
+              onChange={(e) => setSupGoogleEmail(e.target.value)}
+              placeholder="بريد Google المرتبط (اختياري)"
               className="px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
             />
           </div>
@@ -782,7 +837,7 @@ export function TeachersAndUsersTab({
             className="inline-flex items-center gap-2 px-4 py-2 bg-[#0B1F3A] text-white text-xs font-bold rounded-lg hover:bg-[#1E4E8C] cursor-pointer"
           >
             <UserPlus className="w-4 h-4 text-[#C59B27]" />
-            <span>إنشاء حساب المشرف</span>
+            <span>إنشاء حساب المعاون الإداري</span>
           </button>
         </form>
 

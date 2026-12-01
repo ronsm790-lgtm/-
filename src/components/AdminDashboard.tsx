@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Bell,
   BookOpen,
   Calendar,
   CalendarX2,
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   Settings,
   ShieldCheck,
+  UserCheck,
   Users,
   WifiOff,
   X,
@@ -44,6 +46,7 @@ import {
   subscribeOfflineQueue,
 } from '../lib/offlineSync.ts';
 import { useRealtimeSync } from '../lib/realtimeSync.ts';
+import { listAccountChangeRequests } from '../lib/superAppService.ts';
 import { formatSyncActorRoleArabic, formatSyncCategoryArabic } from '../lib/syncLogic.ts';
 import { FloatingUndoButton, UndoProvider } from '../lib/undoManager.tsx';
 import type {
@@ -59,6 +62,7 @@ import type {
   Subject,
   SyncEvent,
 } from '../types/school.ts';
+import { AccountRequestsTab } from './admin/AccountRequestsTab.tsx';
 import { AnnouncementsTab } from './admin/AnnouncementsTab.tsx';
 import { AttendanceTab } from './admin/AttendanceTab.tsx';
 import { ControlTab } from './admin/ControlTab.tsx';
@@ -68,6 +72,7 @@ import { OverviewTab } from './admin/OverviewTab.tsx';
 import { SettingsAndUsersTab } from './admin/SettingsAndUsersTab.tsx';
 import { StructureTab } from './admin/StructureTab.tsx';
 import { StudentsTab } from './admin/StudentsTab.tsx';
+import { TeacherNotificationsTab } from './admin/TeacherNotificationsTab.tsx';
 import { TeachersAndUsersTab } from './admin/TeachersAndUsersTab.tsx';
 import { ActionMenu } from './ui/ActionMenu.tsx';
 
@@ -77,6 +82,8 @@ type TabKey =
   | 'grades'
   | 'control'
   | 'group_results'
+  | 'account_requests'
+  | 'notifications'
   | 'structure'
   | 'settings';
 
@@ -101,11 +108,13 @@ function AdminDashboardInner({
 }: AdminDashboardProps) {
   const isOwner = admin.role === 'owner';
   const isTeacher = admin.role === 'teacher';
+  const isManager = admin.role === 'owner' || admin.role === 'supervisor';
 
   const [activeTab, setActiveTab] = useState<TabKey>(() => (isTeacher ? 'grades' : 'overview'));
   const [studentsSubTab, setStudentsSubTab] = useState<'students' | 'attendance'>('students');
   const [structureSubTab, setStructureSubTab] = useState<'structure' | 'teachers'>('structure');
   const [settingsSubTab, setSettingsSubTab] = useState<'announcements' | 'settings'>('settings');
+  const [pendingAccountRequestsCount, setPendingAccountRequestsCount] = useState(0);
 
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [selectedYearId, setSelectedYearId] = useState<number | null>(null);
@@ -187,11 +196,18 @@ function AdminDashboardInner({
         setSubjects(str.subjects);
         setExams(str.exams);
         setAnnouncements(ann.announcements);
+        if (isManager) {
+          listAccountChangeRequests()
+            .then((reqs) => {
+              setPendingAccountRequestsCount(reqs.filter((r) => r.status === 'pending').length);
+            })
+            .catch(() => {});
+        }
       } catch {
         // handled per route
       }
     },
-    [selectedYearId]
+    [selectedYearId, isManager]
   );
 
   useEffect(() => {
@@ -386,7 +402,7 @@ function AdminDashboardInner({
 
   // Active-session scheduled Google Drive sync when browser Drive token is authorized
   useEffect(() => {
-    if (!isOwner) return;
+    if (!isManager) return;
     const timer = window.setInterval(async () => {
       const driveToken = getGoogleDriveToken();
       if (!driveToken) return;
@@ -411,7 +427,7 @@ function AdminDashboardInner({
       }
     }, 5 * 60 * 1000);
     return () => window.clearInterval(timer);
-  }, [isOwner]);
+  }, [isManager]);
 
   const handleManualQueueSync = async () => {
     setSyncingQueue(true);
@@ -526,6 +542,7 @@ function AdminDashboardInner({
     label: string;
     icon: typeof LayoutDashboard;
     accentClass: string;
+    badge?: number;
   }> = isTeacher
     ? [
         {
@@ -535,10 +552,16 @@ function AdminDashboardInner({
           accentClass: 'bg-sky-400/15 text-sky-300',
         },
         {
+          key: 'notifications',
+          label: 'التبليغات لقنواتي',
+          icon: Bell,
+          accentClass: 'bg-amber-400/15 text-[#C59B27]',
+        },
+        {
           key: 'overview',
           label: 'نظرة عامة لموادي',
           icon: LayoutDashboard,
-          accentClass: 'bg-amber-400/15 text-[#C59B27]',
+          accentClass: 'bg-indigo-400/15 text-indigo-300',
         },
         {
           key: 'settings',
@@ -579,8 +602,21 @@ function AdminDashboardInner({
           accentClass: 'bg-emerald-400/15 text-emerald-300',
         },
         {
+          key: 'account_requests',
+          label: 'طلبات تغيير الحسابات',
+          icon: UserCheck,
+          accentClass: 'bg-rose-400/15 text-rose-300',
+          badge: pendingAccountRequestsCount,
+        },
+        {
+          key: 'notifications',
+          label: 'تبليغات القنوات والصفوف',
+          icon: Bell,
+          accentClass: 'bg-amber-400/15 text-amber-300',
+        },
+        {
           key: 'structure',
-          label: isOwner ? 'الهيكل الدراسي والكادر' : 'الصفوف والمواد والامتحانات',
+          label: 'الهيكل الدراسي والكادر',
           icon: BookOpen,
           accentClass: 'bg-violet-400/15 text-violet-300',
         },
@@ -593,25 +629,48 @@ function AdminDashboardInner({
       ];
 
   const activeLabel = navItems.find((n) => n.key === activeTab)?.label ?? 'لوحة التحكم';
-  const roleLabel = isOwner ? 'المالك الأساسي (مدير المدرسة)' : isTeacher ? 'مدرس مادة' : 'مشرف إداري';
+  const roleLabel = isOwner
+    ? 'المدير الأساسي (إدارة كاملة)'
+    : isTeacher
+      ? 'الأستاذ (مدرس مادة)'
+      : 'معاون المدير (إدارة كاملة)';
 
   const navigateWithTarget = (target: string) => {
     if (target === 'attendance') {
+      if (isTeacher) return;
       setActiveTab('students');
       setStudentsSubTab('attendance');
       return;
     }
     if (target === 'structure:teachers' || target === 'teachers') {
+      if (isTeacher) return;
       setActiveTab('structure');
       setStructureSubTab('teachers');
       return;
     }
     if (target === 'announcements') {
+      if (isTeacher) return;
       setActiveTab('settings');
       setSettingsSubTab('announcements');
       return;
     }
-    if (target === 'students' || target === 'structure' || target === 'settings' || target === 'grades' || target === 'control' || target === 'group_results' || target === 'overview') {
+    if (target === 'account_requests' && isManager) {
+      setActiveTab('account_requests');
+      return;
+    }
+    if (target === 'notifications') {
+      setActiveTab('notifications');
+      return;
+    }
+    if (
+      target === 'students' ||
+      target === 'structure' ||
+      target === 'settings' ||
+      target === 'grades' ||
+      target === 'control' ||
+      target === 'group_results' ||
+      target === 'overview'
+    ) {
       setActiveTab(target);
     }
   };
@@ -641,20 +700,27 @@ function AdminDashboardInner({
                   key={item.key}
                   type="button"
                   onClick={() => setActiveTab(item.key)}
-                  className={`group min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap lg:whitespace-normal lg:w-full shrink-0 leading-snug transition-all duration-200 cursor-pointer text-right ${
+                  className={`group min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap lg:whitespace-normal lg:w-full shrink-0 leading-snug transition-all duration-200 cursor-pointer text-right ${
                     isActive
                       ? 'bg-[#1E4E8C] text-white shadow-sm ring-1 ring-white/15'
                       : 'text-slate-300 hover:bg-white/8 hover:text-white'
                   }`}
                 >
-                  <span
-                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-3 ${
-                      isActive ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs' : item.accentClass
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-3 ${
+                        isActive ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs' : item.accentClass
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <span className="truncate">{item.label}</span>
                   </span>
-                  <span>{item.label}</span>
+                  {item.badge && item.badge > 0 ? (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold tabular-nums shrink-0">
+                      {item.badge}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -831,7 +897,7 @@ function AdminDashboardInner({
                 <strong className="tabular-nums">{pendingCloudBackup.recordCount}</strong> سجل محفوظ.
               </span>
             </div>
-            {isOwner && (
+            {isManager && (
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -873,7 +939,7 @@ function AdminDashboardInner({
                 {pendingBrowserMirror.recordCount} سجل).
               </p>
             </div>
-            {isOwner && (
+            {isManager && (
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -1004,7 +1070,7 @@ function AdminDashboardInner({
                   sections={sections}
                   exams={exams}
                   selectedYearId={selectedYearId}
-                  canManage={isOwner || admin.permissions.manageStudents}
+                  canManage={isManager || admin.permissions.manageStudents}
                   onChanged={handleDataChanged}
                 />
               ) : (
@@ -1014,10 +1080,10 @@ function AdminDashboardInner({
                   selectedYearId={selectedYearId}
                   selectedYear={selectedYearObj}
                   settings={settings}
-                  canEdit={isOwner || admin.permissions.manageStudents}
-                  canPublish={isOwner || admin.permissions.publishGrades}
+                  canEdit={isManager || admin.permissions.manageStudents}
+                  canPublish={isManager || admin.permissions.publishGrades}
                   canConfigure={
-                    isOwner || admin.permissions.manageSettings || admin.permissions.manageStudents
+                    isManager || admin.permissions.manageSettings || admin.permissions.manageStudents
                   }
                   syncVersion={syncVersion}
                   onChanged={handleDataChanged}
@@ -1035,8 +1101,8 @@ function AdminDashboardInner({
               exams={exams}
               selectedYearId={selectedYearId}
               selectedYear={selectedYearObj}
-              canEdit={isOwner || isTeacher || admin.permissions.manageGrades}
-              canPublish={isOwner || admin.permissions.publishGrades}
+              canEdit={isManager || isTeacher || admin.permissions.manageGrades}
+              canPublish={isManager || admin.permissions.publishGrades}
               syncVersion={syncVersion}
               onChanged={handleDataChanged}
             />
@@ -1049,7 +1115,7 @@ function AdminDashboardInner({
               subjects={subjects}
               exams={exams}
               selectedYearId={selectedYearId}
-              canPublish={isOwner || admin.permissions.publishGrades}
+              canPublish={isManager || admin.permissions.publishGrades}
               onChanged={handleDataChanged}
             />
           )}
@@ -1064,9 +1130,26 @@ function AdminDashboardInner({
             />
           )}
 
+          {activeTab === 'account_requests' && isManager && (
+            <AccountRequestsTab
+              currentAdmin={admin}
+              onPendingCountChanged={setPendingAccountRequestsCount}
+            />
+          )}
+
+          {activeTab === 'notifications' && (
+            <TeacherNotificationsTab
+              admin={admin}
+              classes={classes}
+              sections={sections}
+              subjects={subjects}
+              selectedYearId={selectedYearId}
+            />
+          )}
+
           {activeTab === 'structure' && !isTeacher && (
             <div className="space-y-5">
-              {isOwner && (
+              {isManager && (
                 <div className="no-print bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -1098,12 +1181,12 @@ function AdminDashboardInner({
                         structureSubTab === 'teachers' ? 'text-[#C59B27]' : 'text-indigo-700'
                       }`}
                     />
-                    <span>المدرسون والمشرفون الصلاحيات</span>
+                    <span>المدرسون والمعاونون والصلاحيات</span>
                   </button>
                 </div>
               )}
 
-              {isOwner && structureSubTab === 'teachers' ? (
+              {isManager && structureSubTab === 'teachers' ? (
                 <TeachersAndUsersTab
                   currentAdmin={admin}
                   classes={classes}
@@ -1122,7 +1205,7 @@ function AdminDashboardInner({
                   onSelectYear={(nextId) => {
                     setSelectedYearId(nextId);
                   }}
-                  canManage={isOwner || admin.permissions.manageStructure}
+                  canManage={isManager || admin.permissions.manageStructure}
                   onChanged={handleDataChanged}
                 />
               )}
@@ -1176,8 +1259,8 @@ function AdminDashboardInner({
                   subjects={subjects}
                   exams={exams}
                   selectedYearId={selectedYearId}
-                  canManage={isOwner || admin.permissions.manageAnnouncements}
-                  canPublish={isOwner || admin.permissions.publishGrades}
+                  canManage={isManager || admin.permissions.manageAnnouncements}
+                  canPublish={isManager || admin.permissions.publishGrades}
                   onChanged={handleDataChanged}
                 />
               ) : (

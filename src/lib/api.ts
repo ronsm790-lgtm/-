@@ -34,7 +34,10 @@ export function subscribeFirebaseIdToken(listener: (token: string | null) => voi
 
 export function getAdminSessionToken(): string | null {
   try {
-    return window.sessionStorage.getItem(TOKEN_KEY);
+    return (
+      window.localStorage.getItem(TOKEN_KEY) ||
+      window.sessionStorage.getItem(TOKEN_KEY)
+    );
   } catch {
     return null;
   }
@@ -43,8 +46,10 @@ export function getAdminSessionToken(): string | null {
 export function setAdminSessionToken(token: string | null): void {
   try {
     if (token) {
+      window.localStorage.setItem(TOKEN_KEY, token);
       window.sessionStorage.setItem(TOKEN_KEY, token);
     } else {
+      window.localStorage.removeItem(TOKEN_KEY);
       window.sessionStorage.removeItem(TOKEN_KEY);
     }
   } catch {

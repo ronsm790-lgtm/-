@@ -1,26 +1,35 @@
 {
-  "name": "إعدادية المنتظر للبنين — بوابة النتائج المدرسية",
+  "id": "/",
+  "name": "إعدادية المنتظر للبنين — البوابة المتكاملة",
   "short_name": "المنتظر",
-  "description": "الموقع المدرسي المتكامل لإدارة الدرجات والنتائج وكشوف التقييم الرسمية لإعدادية المنتظر للبنين.",
+  "description": "التطبيق الرسمي المتكامل لبوابة إعدادية المنتظر للبنين: النتائج المدرسية، سجل الغيابات والإنذارات، والتبليغات.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "portrait-primary",
   "background_color": "#0B1F3A",
   "theme_color": "#0B1F3A",
   "dir": "rtl",
   "lang": "ar",
+  "categories": ["education", "utilities"],
   "icons": [
     {
       "src": "/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
       "src": "/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "/assets/app-icon.png",

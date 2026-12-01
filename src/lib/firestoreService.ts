@@ -29,6 +29,7 @@ export interface FirestoreStudentDoc {
   sectionId?: number;
   sectionName?: string;
   isActive?: boolean;
+  parentWhatsapp?: string;
   notes?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -104,6 +105,7 @@ export function normalizeFirestoreStudent(docId: string, data: Record<string, un
     sectionId,
     sectionName,
     isActive: data.isActive !== undefined ? Boolean(data.isActive) : true,
+    parentWhatsapp: String(data.parentWhatsapp || '').trim(),
     notes: String(data.notes || ''),
     createdAt: String(data.createdAt || new Date().toISOString()),
     updatedAt: String(data.updatedAt || new Date().toISOString()),
@@ -164,6 +166,7 @@ export async function saveStudentToFirestore(studentData: {
   sectionId?: number;
   sectionName?: string;
   isActive?: boolean;
+  parentWhatsapp?: string;
   notes?: string;
 }): Promise<Student> {
   const code = String(studentData.inquiryCode || '').trim();
@@ -180,6 +183,7 @@ export async function saveStudentToFirestore(studentData: {
     (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي');
   const sectionName = studentData.sectionName || (sectionId === 2 ? 'ب' : 'أ');
   const now = new Date().toISOString();
+  const cleanWhatsapp = String(studentData.parentWhatsapp || '').trim();
 
   const payload: FirestoreStudentDoc = {
     inquiryCode: code,
@@ -191,6 +195,7 @@ export async function saveStudentToFirestore(studentData: {
     sectionId,
     sectionName,
     isActive: studentData.isActive !== false,
+    ...(studentData.parentWhatsapp !== undefined ? { parentWhatsapp: cleanWhatsapp } : {}),
     notes: String(studentData.notes || '').trim(),
     updatedAt: now,
   };
@@ -201,6 +206,23 @@ export async function saveStudentToFirestore(studentData: {
     }
     const studentDocRef = doc(db, 'students', code);
     await setDoc(studentDocRef, payload, { merge: true });
+    await setDoc(
+      doc(db, 'users', `student_${code}`),
+      {
+        id: `student_${code}`,
+        role: 'student',
+        fullName: name,
+        nationalId: code,
+        classId,
+        className,
+        sectionId,
+        sectionName,
+        ...(studentData.parentWhatsapp !== undefined ? { parentWhatsapp: cleanWhatsapp } : {}),
+        isActive: studentData.isActive !== false,
+        updatedAt: now,
+      },
+      { merge: true }
+    ).catch(() => {});
     return normalizeFirestoreStudent(code, payload as unknown as Record<string, unknown>);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `students/${code}`);

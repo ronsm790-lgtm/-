@@ -1,0 +1,378 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { formatArabicRequestStatus, isSafeImageSource } from '../../lib/pwaAuthRules.ts';
+import {
+  approveAccountChangeRequest,
+  listAccountChangeRequests,
+  rejectAccountChangeRequest,
+} from '../../lib/superAppService.ts';
+import type { AccountChangeRequest, AccountChangeRequestStatus, AdminUser } from '../../types/school.ts';
+import { SectionIconBadge } from './SectionIconBadge.tsx';
+
+interface AccountRequestsTabProps {
+  currentAdmin: AdminUser;
+  onPendingCountChanged?: (count: number) => void;
+}
+
+export function AccountRequestsTab({
+  currentAdmin,
+  onPendingCountChanged,
+}: AccountRequestsTabProps) {
+  const [requests, setRequests] = useState<AccountChangeRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<'all' | AccountChangeRequestStatus>('pending');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
+  const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
+
+  const loadRequests = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await listAccountChangeRequests();
+      setRequests(list);
+      const pendingCount = list.filter((r) => r.status === 'pending').length;
+      onPendingCountChanged?.(pendingCount);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحميل طلبات تغيير الحسابات.');
+    } finally {
+      setLoading(false);
+    }
+  }, [onPendingCountChanged]);
+
+  useEffect(() => {
+    void loadRequests();
+  }, [loadRequests]);
+
+  const handleApprove = async (req: AccountChangeRequest) => {
+    setBusyId(req.id);
+    setMessage(null);
+    setError(null);
+    try {
+      await approveAccountChangeRequest(req.id, currentAdmin.username);
+      setMessage(
+        `تمت الموافقة وتحديث ربط حساب الطالب «${req.studentName}» إلى (${req.newGoogleEmail}) بنجاح.`
+      );
+      await loadRequests();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تنفيذ الموافقة على الطلب.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReject = async (req: AccountChangeRequest) => {
+    setBusyId(req.id);
+    setMessage(null);
+    setError(null);
+    try {
+      const reason = rejectionReasons[req.id] || 'لم تستوفِ المستندات المرفوعة شروط المطابقة.';
+      await rejectAccountChangeRequest(req.id, currentAdmin.username, reason);
+      setMessage(`تم رفض طلب الطالب «${req.studentName}» مع تثبيت سبب الرفض.`);
+      await loadRequests();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر رفض الطلب.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const visibleRequests =
+    filter === 'all' ? requests : requests.filter((r) => r.status === filter);
+  const pendingCount = requests.filter((r) => r.status === 'pending').length;
+
+  return (
+    <div className="space-y-5">
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <SectionIconBadge icon={ShieldAlert} tone="gold" />
+          <div>
+            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A]">
+              مراجعة طلبات تغيير حسابات الطلبة
+            </h2>
+            <p className="text-xs text-slate-500">
+              تدقيق صورة البطاقة الوطنية والصورة الشخصية قبل اعتماد نقل ربط الهوية إلى حساب Google الجديد.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(['pending', 'approved', 'rejected', 'all'] as const).map((statusKey) => (
+            <button
+              key={statusKey}
+              type="button"
+              onClick={() => setFilter(statusKey)}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                filter === statusKey
+                  ? 'bg-[#0B1F3A] text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {statusKey === 'pending'
+                ? `قيد المراجعة (${pendingCount})`
+                : statusKey === 'approved'
+                  ? 'الموافق عليها'
+                  : statusKey === 'rejected'
+                    ? 'المرفوضة'
+                    : `الكل (${requests.length})`}
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadRequests()}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-xs font-bold rounded-lg cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>تحديث</span>
+          </button>
+        </div>
+      </div>
+
+      {message && (
+        <div
+          role="status"
+          className="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-bold"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{message}</span>
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm font-bold"
+        >
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+          جاري تحميل طلبات تغيير الحسابات...
+        </div>
+      ) : visibleRequests.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+          لا توجد طلبات مطابقة للتصفية الحالية.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {visibleRequests.map((req) => {
+            const safeIdUrl = isSafeImageSource(req.nationalIdImageUrl)
+              ? req.nationalIdImageUrl
+              : null;
+            const safeSelfieUrl = isSafeImageSource(req.selfieImageUrl)
+              ? req.selfieImageUrl
+              : null;
+            const isPending = req.status === 'pending';
+            const isBusy = busyId === req.id;
+
+            return (
+              <article
+                key={req.id}
+                className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-xs"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-display text-base font-extrabold text-[#0B1F3A]">
+                        {req.studentName}
+                      </h3>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold ${
+                          req.status === 'approved'
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : req.status === 'rejected'
+                              ? 'bg-red-50 text-red-800 border border-red-200'
+                              : 'bg-amber-50 text-amber-900 border border-amber-300'
+                        }`}
+                      >
+                        {req.status === 'pending' && <Clock className="w-3 h-3" />}
+                        {req.status === 'approved' && <ShieldCheck className="w-3 h-3" />}
+                        {req.status === 'rejected' && <XCircle className="w-3 h-3" />}
+                        <span>{formatArabicRequestStatus(req.status)}</span>
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 tabular-nums">
+                      رقم البطاقة الوطنية:{' '}
+                      <span dir="ltr" className="font-mono font-bold text-[#1E4E8C] inline-block">
+                        {req.nationalId}
+                      </span>{' '}
+                      · {req.className} — شعبة {req.sectionName}
+                    </p>
+                  </div>
+
+                  <span dir="ltr" className="text-[11px] font-mono text-slate-400">
+                    {req.createdAt.slice(0, 16).replace('T', ' ')}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                  <div>
+                    <span className="text-slate-500 block">الحساب القديم المرتبط:</span>
+                    <span dir="ltr" className="font-mono font-bold text-slate-700 inline-block mt-0.5">
+                      {req.previousGoogleEmail || 'غير محدد'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-emerald-800 font-bold block">الحساب الجديد المطلوب ربطه:</span>
+                    <span dir="ltr" className="font-mono font-bold text-emerald-950 inline-block mt-0.5">
+                      {req.newGoogleEmail}
+                    </span>
+                  </div>
+                  {req.parentWhatsapp && (
+                    <div>
+                      <span className="text-slate-500 block">رقم واتساب ولي الأمر:</span>
+                      <span dir="ltr" className="font-mono font-bold text-[#0B1F3A] inline-block mt-0.5">
+                        {req.parentWhatsapp}
+                      </span>
+                    </div>
+                  )}
+                  {req.notes && (
+                    <div>
+                      <span className="text-slate-500 block">ملاحظات الطالب:</span>
+                      <span className="font-semibold text-slate-800 block mt-0.5">{req.notes}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Side-by-Side Proof Documents */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-bold text-[#0B1F3A]">صورة البطاقة الوطنية المرفقة:</p>
+                    {safeIdUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setZoomImageUrl(safeIdUrl)}
+                        className="group relative block w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-pointer"
+                      >
+                        <img
+                          src={safeIdUrl}
+                          alt={`البطاقة الوطنية للطالب ${req.studentName}`}
+                          className="w-full h-48 object-cover group-hover:scale-[1.02] transition-transform"
+                        />
+                        <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950/75 text-white text-[11px] font-bold">
+                          <ExternalLink className="w-3 h-3" />
+                          <span>تكبير للمطابقة</span>
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="h-32 rounded-xl bg-slate-100 flex items-center justify-center text-xs text-slate-500">
+                        صورة البطاقة غير متاحة
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-bold text-[#0B1F3A]">الصورة الشخصية الحديثة:</p>
+                    {safeSelfieUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setZoomImageUrl(safeSelfieUrl)}
+                        className="group relative block w-full rounded-xl overflow-hidden border border-slate-200 bg-slate-100 cursor-pointer"
+                      >
+                        <img
+                          src={safeSelfieUrl}
+                          alt={`الصورة الشخصية للطالب ${req.studentName}`}
+                          className="w-full h-48 object-cover group-hover:scale-[1.02] transition-transform"
+                        />
+                        <span className="absolute bottom-2 left-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-950/75 text-white text-[11px] font-bold">
+                          <ExternalLink className="w-3 h-3" />
+                          <span>تكبير للمطابقة</span>
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="h-32 rounded-xl bg-slate-100 flex items-center justify-center text-xs text-slate-500">
+                        الصورة الشخصية غير متاحة
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {isPending ? (
+                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    <input
+                      type="text"
+                      value={rejectionReasons[req.id] || ''}
+                      onChange={(e) =>
+                        setRejectionReasons((prev) => ({ ...prev, [req.id]: e.target.value }))
+                      }
+                      placeholder="سبب الرفض (عند الرفض فقط - اختياري)..."
+                      className="min-h-[40px] flex-1 min-w-[220px] px-3 py-2 text-xs rounded-lg border border-slate-300"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleReject(req)}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 bg-red-50 hover:bg-red-100 text-red-800 border border-red-200 text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+                      >
+                        <XCircle className="w-4 h-4" />
+                        <span>رفض الطلب</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleApprove(req)}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {isBusy ? 'جاري التحديث...' : 'موافقة وتحديث ربط الحساب الجديد'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="pt-2 border-t border-slate-100 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      تمت المراجعة بواسطة: <strong className="text-[#0B1F3A]">{req.reviewedBy || 'الإدارة'}</strong>
+                    </span>
+                    {req.rejectionReason && (
+                      <span className="text-red-700 font-semibold">
+                        سبب الرفض: {req.rejectionReason}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {zoomImageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setZoomImageUrl(null)}
+          className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4"
+        >
+          <div className="relative max-w-3xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setZoomImageUrl(null)}
+              aria-label="إغلاق المعاينة"
+              className="absolute top-3 left-3 p-2 bg-slate-950/70 text-white rounded-full cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img src={zoomImageUrl} alt="معاينة الوثيقة" className="w-full max-h-[85vh] object-contain bg-slate-900" />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

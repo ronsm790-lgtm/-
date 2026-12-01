@@ -670,7 +670,7 @@ function normalizeAdminRecord(raw: Record<string, unknown>, docId: string): Stor
     raw.role === 'owner' || raw.role === 'supervisor' || raw.role === 'teacher'
       ? raw.role
       : 'supervisor';
-  const basePerms = role === 'owner' ? OWNER_DEFAULT_PERMISSIONS : TEACHER_DEFAULT_PERMISSIONS;
+  const basePerms = role === 'teacher' ? TEACHER_DEFAULT_PERMISSIONS : OWNER_DEFAULT_PERMISSIONS;
   const rawPerms = (raw.permissions as Partial<AdminPermissions>) || {};
   return {
     id: Number(raw.id) || deriveDeterministicStudentId(docId),
@@ -809,6 +809,20 @@ export async function findStoredAdminByGoogleEmail(email: string): Promise<Store
 export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> {
   const key = record.username.trim().toLowerCase();
   await setDoc(doc(db, 'school_admins', key), record, { merge: true });
+  const mappedRole = record.role === 'owner' ? 'admin' : record.role === 'supervisor' ? 'assistant' : 'teacher';
+  await setDoc(
+    doc(db, 'users', `staff_${key}`),
+    {
+      id: `staff_${key}`,
+      role: mappedRole,
+      fullName: record.fullName,
+      username: key,
+      isActive: record.isActive !== false,
+      ...(record.googleEmail ? { linkedGoogleEmail: record.googleEmail.toLowerCase() } : {}),
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  ).catch(() => {});
 }
 
 export async function verifyAdminLogin(
@@ -942,6 +956,7 @@ export function normalizeStudentDoc(
     sectionId,
     sectionName: secName,
     isActive: data.isActive !== undefined ? Boolean(data.isActive) : true,
+    parentWhatsapp: String(data.parentWhatsapp || '').trim(),
     notes: String(data.notes || ''),
     createdAt: String(data.createdAt || new Date().toISOString()),
     updatedAt: String(data.updatedAt || new Date().toISOString()),
@@ -1000,6 +1015,7 @@ export async function upsertStudentDocInFirestore(params: {
   classId: number;
   sectionId: number;
   isActive: boolean;
+  parentWhatsapp?: string;
   notes: string;
   id?: number;
   structure?: StoredStructure;
@@ -1011,6 +1027,7 @@ export async function upsertStudentDocInFirestore(params: {
   const secName = stStruct.sections.find((s) => s.id === params.sectionId)?.name || 'أ';
   const now = new Date().toISOString();
   const numericId = params.id && params.id > 0 ? params.id : deriveDeterministicStudentId(code);
+  const cleanWhatsapp = params.parentWhatsapp !== undefined ? String(params.parentWhatsapp).trim() : undefined;
 
   const docPayload = {
     id: numericId,
@@ -1023,6 +1040,7 @@ export async function upsertStudentDocInFirestore(params: {
     sectionId: params.sectionId,
     sectionName: secName,
     isActive: params.isActive,
+    ...(cleanWhatsapp !== undefined ? { parentWhatsapp: cleanWhatsapp } : {}),
     notes: params.notes.trim(),
     updatedAt: now,
   };
@@ -1089,6 +1107,24 @@ export async function upsertStudentDocInFirestore(params: {
       { merge: true }
     );
   }
+
+  await setDoc(
+    doc(db, 'users', `student_${code}`),
+    {
+      id: `student_${code}`,
+      role: 'student',
+      fullName: docPayload.fullName,
+      nationalId: code,
+      classId: params.classId,
+      className: clsName,
+      sectionId: params.sectionId,
+      sectionName: secName,
+      ...(cleanWhatsapp !== undefined ? { parentWhatsapp: cleanWhatsapp } : {}),
+      isActive: params.isActive,
+      updatedAt: now,
+    },
+    { merge: true }
+  ).catch(() => {});
 
   return normalizeStudentDoc(code, docPayload, stStruct);
 }

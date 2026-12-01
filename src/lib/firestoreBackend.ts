@@ -130,7 +130,10 @@ function readSessionTokenFromStorageOrHeader(options?: RequestInit): string | nu
     return authHeader.slice(7).trim();
   }
   try {
-    return window.sessionStorage.getItem('al_muntadhar_admin_token');
+    return (
+      window.localStorage.getItem('al_muntadhar_admin_token') ||
+      window.sessionStorage.getItem('al_muntadhar_admin_token')
+    );
   } catch {
     return null;
   }
@@ -654,6 +657,22 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     }
 
     const sessionToken = await createFirestoreSession(matchedAdmin);
+    const key = matchedAdmin.username.trim().toLowerCase();
+    await setDoc(
+      doc(db, 'users', `staff_${key}`),
+      {
+        id: `staff_${key}`,
+        role: matchedAdmin.role === 'owner' ? 'admin' : matchedAdmin.role === 'supervisor' ? 'assistant' : 'teacher',
+        fullName: matchedAdmin.fullName,
+        username: key,
+        isActive: true,
+        linkedGoogleEmail: email,
+        ...(uid ? { linkedGoogleUid: uid } : {}),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch(() => {});
+
     const structure = await loadSchoolStructure();
     return {
       ok: true,
@@ -1239,7 +1258,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   // 5) USERS (TEACHERS & SUPERVISORS)
   // --------------------------------------------------------------------------
   if (path === '/api/admin/users' && method === 'GET') {
-    assertOwner(admin);
+    assertManager(admin);
     const [admins, structure] = await Promise.all([listStoredAdmins(), loadSchoolStructure()]);
     const yearId = qs.get('yearId') ? Number(qs.get('yearId')) : null;
     return {
@@ -1248,7 +1267,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   }
 
   if (path === '/api/admin/users' && method === 'POST') {
-    assertOwner(admin);
+    assertManager(admin);
     const username = String(body.username || '').trim();
     const fullName = String(body.fullName || '').trim();
     const password = String(body.password || '');
@@ -1266,6 +1285,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const allAdmins = await listStoredAdmins();
     const nextId = Math.max(1, ...allAdmins.map((a) => a.id)) + 1;
     const basePerms = role === 'teacher' ? TEACHER_DEFAULT_PERMISSIONS : OWNER_DEFAULT_PERMISSIONS;
+    const googleEmailRaw = body.googleEmail ? String(body.googleEmail).trim().toLowerCase() : null;
     const record: StoredAdminRecord = {
       id: nextId,
       username,
@@ -1274,7 +1294,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       isActive: body.isActive !== false,
       passwordSalt: salt,
       passwordHash: hash,
-      googleEmail: null,
+      googleEmail: googleEmailRaw || null,
       permissions: { ...basePerms, ...(body.permissions || {}) },
       assignments: Array.isArray(body.assignments) ? (body.assignments as TeacherAssignment[]) : [],
       createdAt: new Date().toISOString(),
@@ -1287,10 +1307,13 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
   const userIdMatch = path.match(/^\/api\/admin\/users\/(\d+)$/);
   if (userIdMatch && method === 'PUT') {
-    assertOwner(admin);
+    assertManager(admin);
     const targetId = Number(userIdMatch[1]);
     const target = await findStoredAdminById(targetId);
     if (!target) throw new ApiError('الحساب غير موجود.', 404);
+    if (target.role === 'owner' && admin.role !== 'owner') {
+      throw new ApiError('لا يمكن تعديل بيانات المدير الأساسي للنظام.', 403);
+    }
 
     let salt = target.passwordSalt;
     let hash = target.passwordHash;
@@ -1300,10 +1323,18 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       hash = nextHash.hash;
     }
 
+    const nextGoogleEmail =
+      body.googleEmail !== undefined
+        ? body.googleEmail
+          ? String(body.googleEmail).trim().toLowerCase()
+          : null
+        : target.googleEmail ?? null;
+
     const updated: StoredAdminRecord = {
       ...target,
       fullName: body.fullName ? String(body.fullName).trim() : target.fullName,
       isActive: body.isActive !== undefined ? Boolean(body.isActive) : target.isActive,
+      googleEmail: nextGoogleEmail,
       permissions:
         target.role === 'owner'
           ? { ...OWNER_DEFAULT_PERMISSIONS }
@@ -1320,7 +1351,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   }
 
   if (userIdMatch && method === 'DELETE') {
-    assertOwner(admin);
+    assertManager(admin);
     const targetId = Number(userIdMatch[1]);
     const target = await findStoredAdminById(targetId);
     if (!target) throw new ApiError('الحساب غير موجود.', 404);
@@ -1328,6 +1359,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       throw new ApiError('لا يمكن حذف حساب المالك الأساسي للنظام.', 400);
     }
     await deleteDoc(doc(db, 'school_admins', target.username.toLowerCase()));
+    await deleteDoc(doc(db, 'users', `staff_${target.username.toLowerCase()}`)).catch(() => {});
     return { ok: true } as T;
   }
 
@@ -1375,6 +1407,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       classId,
       sectionId,
       isActive: body.isActive !== false,
+      parentWhatsapp: body.parentWhatsapp !== undefined ? String(body.parentWhatsapp) : '',
       notes: String(body.notes || ''),
       structure,
     });
@@ -1451,6 +1484,10 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       classId: Number(body.classId || existing.classId),
       sectionId: Number(body.sectionId || existing.sectionId),
       isActive: body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive,
+      parentWhatsapp:
+        body.parentWhatsapp !== undefined
+          ? String(body.parentWhatsapp)
+          : existing.parentWhatsapp || '',
       notes: body.notes !== undefined ? String(body.notes) : existing.notes,
       structure,
     });
@@ -1564,6 +1601,9 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       let importedCount = 0;
       for (const r of preview.rows) {
         if (!r.valid || !r.normalized) continue;
+        const whatsappVal = String(
+          r.raw['رقم واتساب ولي الأمر'] || r.raw['واتساب ولي الأمر'] || r.raw['whatsapp'] || ''
+        ).trim();
         await upsertStudentDocInFirestore({
           inquiryCode: r.normalized.inquiryCode,
           fullName: r.normalized.fullName,
@@ -1571,6 +1611,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
           classId: r.normalized.classId,
           sectionId: r.normalized.sectionId,
           isActive: true,
+          ...(whatsappVal ? { parentWhatsapp: whatsappVal } : {}),
           notes: r.normalized.notes || '',
           structure,
         });

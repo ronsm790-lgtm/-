@@ -55,7 +55,7 @@ export function Footer({ settings, admin, onNavigate }: FooterProps) {
                   }}
                   className="text-slate-300 hover:text-white transition-colors"
                 >
-                  بوابة النتائج المدرسية (واجهة الطالب)
+                  بوابة النتائج المدرسية (الطلبة وأولياء الأمور)
                 </a>
               </li>
               <li>
@@ -65,7 +65,7 @@ export function Footer({ settings, admin, onNavigate }: FooterProps) {
                   className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white transition-colors cursor-pointer"
                 >
                   <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
-                  <span>{admin ? 'الانتقال إلى لوحة التحكم' : 'تسجيل دخول الإدارة والمشرفين'}</span>
+                  <span>{admin ? 'الانتقال إلى لوحة التحكم' : 'تسجيل دخول الإدارة والمدرسين'}</span>
                 </button>
               </li>
             </ul>

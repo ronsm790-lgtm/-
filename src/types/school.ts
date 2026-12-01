@@ -171,6 +171,7 @@ export interface Student {
   sectionName?: string;
   isActive: boolean;
   notes: string;
+  parentWhatsapp?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -691,4 +692,82 @@ export interface SyncEvent {
   createdAt: string;
 }
 
+export type PortalEntryRole = 'admin' | 'teacher' | 'student' | 'parent';
+
+export type FirestoreUserRole = 'admin' | 'assistant' | 'teacher' | 'student';
+
+export interface PortalUserDoc {
+  id: string;
+  role: FirestoreUserRole;
+  fullName: string;
+  username?: string;
+  nationalId?: string;
+  parentWhatsapp?: string;
+  classId?: number | null;
+  className?: string;
+  sectionId?: number | null;
+  sectionName?: string;
+  linkedGoogleUid?: string | null;
+  linkedGoogleEmail?: string | null;
+  googleLinkedAt?: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AccountChangeRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AccountChangeRequest {
+  id: string;
+  nationalId: string;
+  studentName: string;
+  className: string;
+  sectionName: string;
+  previousGoogleUid: string | null;
+  previousGoogleEmail: string | null;
+  newGoogleUid: string;
+  newGoogleEmail: string;
+  newGoogleDisplayName: string;
+  parentWhatsapp?: string;
+  nationalIdImageUrl: string;
+  selfieImageUrl: string;
+  notes?: string;
+  status: AccountChangeRequestStatus;
+  rejectionReason?: string;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentPersistentSession {
+  nationalId: string;
+  studentId?: number;
+  fullName: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  googleUid: string;
+  googleEmail: string;
+  parentWhatsapp?: string;
+  loggedInAt: string;
+}
+
+export interface TeacherChannelNotification {
+  id: string;
+  academicYearId: number;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+  subjectId: number | null;
+  subjectName: string | null;
+  title: string;
+  body: string;
+  senderUsername: string;
+  senderName: string;
+  senderRole: AdminRole;
+  createdAt: string;
+}
 

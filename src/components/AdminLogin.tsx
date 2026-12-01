@@ -11,7 +11,6 @@ import {
 import {
   ApiError,
   apiFetch,
-  isStaticHostingApiError,
   setAdminSessionToken,
   setFirebaseIdToken,
 } from '../lib/api.ts';
@@ -54,13 +53,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
       }
       onSuccess(data.admin);
     } catch (err: any) {
-      if (isStaticHostingApiError(err)) {
-        setError(
-          'خادم لوحة الإدارة الخلفي (/api) غير متصل على الاستضافة الثابتة في Netlify. يرجى ربط عنوان الخادم الخلفي عبر المتغير VITE_API_BASE_URL أو فتح رابط الخادم الكامل للنظام.'
-        );
-      } else {
-        setError(err?.message || 'تعذر تسجيل الدخول.');
-      }
+      setError(err?.message || 'تعذر تسجيل الدخول.');
     } finally {
       setLoading(false);
     }
@@ -87,10 +80,6 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     } catch (err: any) {
       if (err instanceof ApiError && err.data?.pendingApproval) {
         setPendingNotice(err.message);
-      } else if (isStaticHostingApiError(err)) {
-        setError(
-          'تم التحقق من حساب Google، لكن خادم لوحة الإدارة الخلفي (/api) غير متصل على هذه الاستضافة الثابتة. يرجى ضبط المتغير VITE_API_BASE_URL أو فتح رابط الخادم الكامل.'
-        );
       } else {
         setError(err?.message || 'تعذر إتمام تسجيل الدخول باستخدام حساب Google.');
       }

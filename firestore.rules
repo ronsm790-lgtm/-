@@ -116,6 +116,33 @@ service cloud.firestore {
         (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
+    function isValidPortalUser(data) {
+      return data.keys().hasAll(['id', 'role', 'fullName', 'isActive']) &&
+        data.role in ['admin', 'assistant', 'teacher', 'student'] &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 200 &&
+        data.isActive is bool;
+    }
+
+    function isValidAccountChangeRequest(data) {
+      return data.keys().hasAll(['id', 'nationalId', 'studentName', 'newGoogleUid', 'newGoogleEmail', 'idCardPhotoUrl', 'selfiePhotoUrl', 'status']) &&
+        data.nationalId is string && data.nationalId.size() >= 4 && data.nationalId.size() <= 64 &&
+        data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 200 &&
+        data.newGoogleUid is string && data.newGoogleUid.size() >= 4 && data.newGoogleUid.size() <= 128 &&
+        data.newGoogleEmail is string && data.newGoogleEmail.size() >= 3 && data.newGoogleEmail.size() <= 200 &&
+        data.idCardPhotoUrl is string && data.idCardPhotoUrl.size() >= 5 && data.idCardPhotoUrl.size() <= 900000 &&
+        data.selfiePhotoUrl is string && data.selfiePhotoUrl.size() >= 5 && data.selfiePhotoUrl.size() <= 900000 &&
+        data.status in ['pending', 'approved', 'rejected'];
+    }
+
+    function isValidTeacherNotification(data) {
+      return data.keys().hasAll(['id', 'title', 'body', 'classId', 'className', 'authorUsername', 'authorName', 'authorRole', 'createdAt']) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 200 &&
+        data.body is string && data.body.size() >= 2 && data.body.size() <= 3000 &&
+        data.classId is number &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 120 &&
+        data.authorRole in ['owner', 'supervisor', 'teacher'];
+    }
+
     // Connection test probe path (read-only health check)
     match /test/connection {
       allow get: if true;
@@ -132,6 +159,52 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'email']);
       allow delete: if isValidId(uid) && isBootstrappedOwner();
+    }
+
+    // Unified portal users registry (admins, assistants, teachers, students)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (
+        isAdmin() ||
+        existing().linkedGoogleUid == request.auth.uid ||
+        existing().linkedGoogleUid == null
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerifiedUser() && isValidPortalUser(incoming()) && (
+        isAdmin() ||
+        (incoming().role == 'student' && incoming().linkedGoogleUid == request.auth.uid)
+      );
+      allow update: if isValidId(userId) && isVerifiedUser() && isValidPortalUser(incoming()) && (
+        isAdmin() ||
+        (
+          existing().role == 'student' &&
+          incoming().role == 'student' &&
+          (existing().linkedGoogleUid == null || existing().linkedGoogleUid == request.auth.uid) &&
+          incoming().linkedGoogleUid == request.auth.uid
+        )
+      );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Student Google account change verification requests
+    match /account_requests/{requestId} {
+      allow get: if isValidId(requestId) && isVerifiedUser() && (
+        isAdmin() || existing().newGoogleUid == request.auth.uid
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.newGoogleUid == request.auth.uid);
+      allow create: if isValidId(requestId) && isVerifiedUser() &&
+        isValidAccountChangeRequest(incoming()) &&
+        incoming().newGoogleUid == request.auth.uid &&
+        incoming().status == 'pending';
+      allow update: if isValidId(requestId) && isAdmin() && isValidAccountChangeRequest(incoming());
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // Scoped teacher & management channel notifications
+    match /teacher_notifications/{notificationId} {
+      allow get: if isValidId(notificationId);
+      allow list: if resource.data.classId is number;
+      allow create, update: if isValidId(notificationId) && isAdmin() && isValidTeacherNotification(incoming());
+      allow delete: if isValidId(notificationId) && isAdmin();
     }
 
     // Announcements: published visible publicly; full management by verified admins

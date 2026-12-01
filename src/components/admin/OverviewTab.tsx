@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  Bell,
   BookOpenCheck,
   CheckCircle2,
   ClipboardCheck,
@@ -13,6 +14,7 @@ import {
   Layers,
   QrCode,
   RefreshCw,
+  UserCheck,
   Users,
   UsersRound,
 } from 'lucide-react';
@@ -55,7 +57,7 @@ export function OverviewTab({
   }
 
   const isTeacher = admin.role === 'teacher';
-  const isOwner = admin.role === 'owner';
+  const isManager = admin.role === 'owner' || admin.role === 'supervisor';
 
   if (isTeacher) {
     const assignments = admin.assignments ?? [];
@@ -72,19 +74,29 @@ export function OverviewTab({
                   أهلاً بك، {admin.fullName}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  بوابة المدرس المخصصة لرفع درجات الطلبة في المواد والصفوف الموكلة إليك
+                  بوابة المدرس المخصصة لإدخال درجات المواد والصفوف الموكلة إليك وإرسال التبليغات لقنواتك
                 </p>
               </div>
             </div>
             {onNavigate && (
-              <button
-                type="button"
-                onClick={() => onNavigate('grades')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer"
-              >
-                <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
-                <span>الانتقال لرفع الدرجات</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('grades')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
+                  <span>الانتقال لرفع الدرجات</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('notifications')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-[#0B1F3A] border border-amber-300 text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <Bell className="w-4 h-4 text-[#C59B27]" />
+                  <span>إرسال تبليغ لقنواتي</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -184,12 +196,19 @@ export function OverviewTab({
       icon: Users,
       iconBg: 'bg-indigo-600/10 text-indigo-800 group-hover:bg-indigo-700 group-hover:text-white',
     },
-    ...(isOwner
+    ...(isManager
       ? [
+          {
+            key: 'account_requests',
+            title: 'طلبات تغيير الحسابات',
+            desc: 'مراجعة البطاقة الوطنية والصورة الشخصية وتحديث ربط Google للطلبة',
+            icon: UserCheck,
+            iconBg: 'bg-rose-600/10 text-rose-700 group-hover:bg-rose-700 group-hover:text-white',
+          },
           {
             key: 'structure:teachers',
             title: 'الهيكل والكادر التدريسي',
-            desc: 'تعيين المدرسين، توزيع المواد، الصفوف والشعب',
+            desc: 'تعيين المدرسين والمعاونين وتوزيع المواد والصفوف والشعب',
             icon: GraduationCap,
             iconBg: 'bg-[#0B1F3A]/10 text-[#0B1F3A] group-hover:bg-[#0B1F3A] group-hover:text-[#C59B27]',
           },

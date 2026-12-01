@@ -96,6 +96,77 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["latestBackupId", "latestChecksum", "recordCount", "updatedByUid"]
+    },
+    "PortalUser": {
+      "title": "PortalUser",
+      "description": "Unified school user registry for admins, assistants, teachers, and students with Google binding and parent WhatsApp.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "assistant", "teacher", "student"] },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 128 },
+        "nationalId": { "type": "string", "maxLength": 64 },
+        "classId": { "type": "number" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": "number" },
+        "sectionName": { "type": "string", "maxLength": 80 },
+        "parentWhatsapp": { "type": "string", "maxLength": 40 },
+        "linkedGoogleUid": { "type": ["string", "null"], "maxLength": 128 },
+        "linkedGoogleEmail": { "type": ["string", "null"], "maxLength": 200 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "role", "fullName", "isActive"]
+    },
+    "AccountChangeRequest": {
+      "title": "AccountChangeRequest",
+      "description": "Student Google account change verification request with National ID and selfie documents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "nationalId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionName": { "type": "string", "maxLength": 80 },
+        "parentWhatsapp": { "type": "string", "maxLength": 40 },
+        "previousGoogleUid": { "type": ["string", "null"], "maxLength": 128 },
+        "previousGoogleEmail": { "type": ["string", "null"], "maxLength": 200 },
+        "newGoogleUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "newGoogleEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "newGoogleDisplayName": { "type": "string", "maxLength": 200 },
+        "idCardPhotoUrl": { "type": "string", "minLength": 5, "maxLength": 900000 },
+        "selfiePhotoUrl": { "type": "string", "minLength": 5, "maxLength": 900000 },
+        "reasonNote": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "reviewedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "reviewedBy": { "type": ["string", "null"], "maxLength": 128 },
+        "rejectionReason": { "type": ["string", "null"], "maxLength": 500 }
+      },
+      "required": ["id", "nationalId", "studentName", "newGoogleUid", "newGoogleEmail", "idCardPhotoUrl", "selfiePhotoUrl", "status"]
+    },
+    "TeacherNotification": {
+      "title": "TeacherNotification",
+      "description": "Scoped notification broadcast by a teacher or school management to a specific class/section channel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 3000 },
+        "classId": { "type": "number" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": ["number", "null"] },
+        "sectionName": { "type": ["string", "null"], "maxLength": 80 },
+        "subjectId": { "type": ["number", "null"] },
+        "subjectName": { "type": ["string", "null"], "maxLength": 120 },
+        "authorUsername": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 200 },
+        "authorRole": { "type": "string", "enum": ["owner", "supervisor", "teacher"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "body", "classId", "className", "authorUsername", "authorName", "authorRole", "createdAt"]
     }
   },
   "firestore": {
@@ -126,6 +197,18 @@
     "/schoolMeta/{metaId}": {
       "schema": { "$ref": "#/entities/SchoolMeta" },
       "description": "Authoritative cloud state pointer restricted to verified school admins."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PortalUser" },
+      "description": "Unified school portal users registry for admins, assistants, teachers, and students."
+    },
+    "/account_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AccountChangeRequest" },
+      "description": "Student Google account change verification requests with ID card and selfie photos."
+    },
+    "/teacher_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/TeacherNotification" },
+      "description": "Class/section/subject channel notifications sent by teachers and school management."
     }
   }
 }
