@@ -2,14 +2,19 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
   getDocs,
   query,
   setDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase.ts';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+  resilientGetDoc,
+  resilientGetDocs,
+} from './firebase.ts';
 import type {
   AcademicYear,
   Announcement,
@@ -122,23 +127,23 @@ export async function getStudentFromFirestore(nationalId: string): Promise<Stude
   const docPath = `students/${cleanCode}`;
   try {
     const directDocRef = doc(db, 'students', cleanCode);
-    const directSnap = await getDoc(directDocRef);
+    const directSnap = await resilientGetDoc(directDocRef);
 
-    if (directSnap.exists()) {
+    if (directSnap?.exists()) {
       return normalizeFirestoreStudent(directSnap.id, directSnap.data());
     }
 
     const q = query(collection(db, 'students'), where('inquiryCode', '==', cleanCode));
-    const querySnap = await getDocs(q);
+    const querySnap = await resilientGetDocs(q);
 
-    if (!querySnap.empty) {
+    if (querySnap && !querySnap.empty) {
       const firstDoc = querySnap.docs[0];
       return normalizeFirestoreStudent(firstDoc.id, firstDoc.data());
     }
 
     const qName = query(collection(db, 'students'), where('name', '==', cleanCode));
-    const queryNameSnap = await getDocs(qName);
-    if (!queryNameSnap.empty) {
+    const queryNameSnap = await resilientGetDocs(qName);
+    if (queryNameSnap && !queryNameSnap.empty) {
       const firstDoc = queryNameSnap.docs[0];
       return normalizeFirestoreStudent(firstDoc.id, firstDoc.data());
     }
@@ -273,8 +278,9 @@ export async function deleteStudentFromFirestore(nationalId: string): Promise<vo
  */
 export async function listStudentsFromFirestore(): Promise<Student[]> {
   try {
-    const snap = await getDocs(collection(db, 'students'));
+    const snap = await resilientGetDocs(collection(db, 'students'));
     const list: Student[] = [];
+    if (!snap) return list;
     snap.forEach((d) => {
       list.push(normalizeFirestoreStudent(d.id, d.data()));
     });
@@ -299,8 +305,9 @@ export async function fetchGradesForStudentFromFirestore(
 
   try {
     const q = query(collection(db, 'grades'), where('inquiryCode', '==', code));
-    const snap = await getDocs(q);
+    const snap = await resilientGetDocs(q);
     const results: FirestoreGradeDoc[] = [];
+    if (!snap) return results;
 
     snap.forEach((d) => {
       const data = d.data() as FirestoreGradeDoc;
@@ -399,16 +406,16 @@ export async function fetchAttendanceForStudentFromFirestore(nationalId: string)
 
   try {
     const directDocRef = doc(db, 'attendance_direct', code);
-    const directSnap = await getDoc(directDocRef);
-    const direct = directSnap.exists()
+    const directSnap = await resilientGetDoc(directDocRef);
+    const direct = directSnap?.exists()
       ? (directSnap.data() as FirestoreAttendanceDirectDoc)
       : null;
 
     const qDaily = query(collection(db, 'attendance'), where('inquiryCode', '==', code));
-    const dailySnap = await getDocs(qDaily);
+    const dailySnap = await resilientGetDocs(qDaily);
     const dailyLessons: FirestoreAttendanceLessonDoc[] = [];
 
-    dailySnap.forEach((d) => {
+    dailySnap?.forEach((d) => {
       dailyLessons.push(d.data() as FirestoreAttendanceLessonDoc);
     });
 
@@ -508,9 +515,9 @@ export async function fetchPublicBootstrapFromFirestore(yearId?: number | null):
   announcements: Announcement[];
 }> {
   const [settingsSnap, structureSnap, announcementsSnap] = await Promise.all([
-    getDoc(doc(db, 'school_state', 'settings')).catch(() => null),
-    getDoc(doc(db, 'school_state', 'structure')).catch(() => null),
-    getDocs(collection(db, 'announcements')).catch(() => null),
+    resilientGetDoc(doc(db, 'school_state', 'settings')).catch(() => null),
+    resilientGetDoc(doc(db, 'school_state', 'structure')).catch(() => null),
+    resilientGetDocs(collection(db, 'announcements')).catch(() => null),
   ]);
 
   const settingsData = settingsSnap?.exists() ? (settingsSnap.data() as Partial<SchoolSettings>) : undefined;
@@ -577,14 +584,34 @@ export async function fetchPublicBootstrapFromFirestore(yearId?: number | null):
       const data = d.data() as Record<string, unknown>;
       const status = String(data.status || 'published') as Announcement['status'];
       if (status !== 'published') return;
+      const audienceMode = (data.audienceMode ? String(data.audienceMode) : 'all') as Announcement['audienceMode'];
+      const audienceTargetKeys = Array.isArray(data.audienceTargetKeys)
+        ? (data.audienceTargetKeys as string[])
+        : ['all'];
+      if (audienceMode !== 'all' && !audienceTargetKeys.includes('all')) return;
       announcements.push({
         id: Number(data.id || d.id) || announcements.length + 1,
         title: String(data.title || '').trim(),
+        customTitle: data.customTitle ? String(data.customTitle).trim() : null,
         body: String(data.body || '').trim(),
         publishDate: String(data.publishDate || ''),
         status,
+        category: (data.category ? String(data.category) : 'إعلان') as Announcement['category'],
+        attachments: Array.isArray(data.attachments) ? (data.attachments as Announcement['attachments']) : [],
+        voiceNote: data.voiceNote && typeof data.voiceNote === 'object' ? (data.voiceNote as Announcement['voiceNote']) : null,
+        authorRole: (data.authorRole ? String(data.authorRole) : 'owner') as Announcement['authorRole'],
+        authorUsername: data.authorUsername ? String(data.authorUsername) : String(data.createdBy || 'admin'),
+        authorFullName: data.authorFullName ? String(data.authorFullName) : undefined,
+        authorSignature: data.authorSignature ? String(data.authorSignature) : 'إعدادية المنتظر',
+        audienceMode,
+        audienceTargets: Array.isArray(data.audienceTargets)
+          ? (data.audienceTargets as Announcement['audienceTargets'])
+          : [],
+        audienceTargetKeys,
+        audienceSummary: data.audienceSummary ? String(data.audienceSummary) : 'الجميع',
         createdBy: String(data.createdBy || 'admin'),
         createdAt: String(data.createdAt || ''),
+        updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,
       });
     });
   }

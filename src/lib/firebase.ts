@@ -1,3 +1,14 @@
+if (typeof console !== 'undefined') {
+  const origWarn = console.warn;
+  console.warn = (...args: any[]) => {
+    const text = args.map((a) => String(a)).join(' ');
+    if (text.includes('Detected an update time that is in the future')) {
+      return;
+    }
+    origWarn.apply(console, args);
+  };
+}
+
 import { initializeApp } from 'firebase/app';
 import {
   browserLocalPersistence,
@@ -10,16 +21,34 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  CACHE_SIZE_UNLIMITED,
   doc,
   enableIndexedDbPersistence,
+  getDoc,
+  getDocFromCache,
   getDocFromServer,
+  getDocs,
+  getDocsFromCache,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  waitForPendingWrites,
+  type DocumentData,
+  type DocumentReference,
+  type DocumentSnapshot,
   type Firestore,
+  type Query,
+  type QuerySnapshot,
 } from 'firebase/firestore';
-import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
+import {
+  deleteObject,
+  getDownloadURL,
+  getStorage,
+  ref,
+  uploadBytes,
+  uploadBytesResumable,
+} from 'firebase/storage';
 import { setFirebaseIdToken } from './api.ts';
 
 export const firebaseConfig = {
@@ -38,6 +67,7 @@ function createPersistentFirestore(): Firestore {
     return initializeFirestore(app, {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
+        cacheSizeBytes: CACHE_SIZE_UNLIMITED,
       }),
     });
   } catch {
@@ -47,6 +77,163 @@ function createPersistentFirestore(): Firestore {
     });
     return fallbackDb;
   }
+}
+
+export function isClientOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('failed to get document') ||
+    msg.includes('network')
+  );
+}
+
+export async function resilientGetDoc<T = DocumentData>(
+  docRef: DocumentReference<T>
+): Promise<DocumentSnapshot<T> | null> {
+  if (isClientOffline()) {
+    try {
+      return await getDocFromCache(docRef);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return await getDoc(docRef);
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isClientOffline()) {
+      try {
+        return await getDocFromCache(docRef);
+      } catch {
+        return null;
+      }
+    }
+    throw err;
+  }
+}
+
+export async function resilientGetDocs<T = DocumentData>(
+  qOrCol: Query<T>
+): Promise<QuerySnapshot<T> | null> {
+  if (isClientOffline()) {
+    try {
+      return await getDocsFromCache(qOrCol);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return await getDocs(qOrCol);
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isClientOffline()) {
+      try {
+        return await getDocsFromCache(qOrCol);
+      } catch {
+        return null;
+      }
+    }
+    throw err;
+  }
+}
+
+let pendingFirestoreWrites = 0;
+const pendingWriteListeners = new Set<(count: number) => void>();
+
+function notifyPendingFirestoreWrites() {
+  pendingWriteListeners.forEach((cb) => {
+    try {
+      cb(pendingFirestoreWrites);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function getFirestorePendingWriteCount(): number {
+  return pendingFirestoreWrites;
+}
+
+export function subscribeFirestorePendingWrites(cb: (count: number) => void): () => void {
+  pendingWriteListeners.add(cb);
+  cb(pendingFirestoreWrites);
+  return () => {
+    pendingWriteListeners.delete(cb);
+  };
+}
+
+export async function waitForFirestoreOnlineSync(): Promise<void> {
+  if (isClientOffline()) return;
+  try {
+    await waitForPendingWrites(db);
+    if (pendingFirestoreWrites > 0) {
+      pendingFirestoreWrites = 0;
+      notifyPendingFirestoreWrites();
+    }
+  } catch {
+    // ignore when persistence is unavailable
+  }
+}
+
+export async function firestoreCommitOfflineSafe(
+  commitPromise: Promise<unknown>
+): Promise<{ offlineQueued: boolean }> {
+  if (isClientOffline()) {
+    pendingFirestoreWrites += 1;
+    notifyPendingFirestoreWrites();
+    commitPromise
+      .then(() => {
+        pendingFirestoreWrites = Math.max(0, pendingFirestoreWrites - 1);
+        notifyPendingFirestoreWrites();
+      })
+      .catch(() => {
+        pendingFirestoreWrites = Math.max(0, pendingFirestoreWrites - 1);
+        notifyPendingFirestoreWrites();
+      });
+    return { offlineQueued: true };
+  }
+
+  let finished = false;
+  const watchOnline = Promise.race([
+    commitPromise.then(() => {
+      finished = true;
+      return { offlineQueued: false };
+    }),
+    new Promise<{ offlineQueued: boolean }>((resolve) => {
+      const checkOffline = () => {
+        if (!finished && isClientOffline()) {
+          pendingFirestoreWrites += 1;
+          notifyPendingFirestoreWrites();
+          commitPromise
+            .finally(() => {
+              pendingFirestoreWrites = Math.max(0, pendingFirestoreWrites - 1);
+              notifyPendingFirestoreWrites();
+            })
+            .catch(() => {});
+          window.removeEventListener('offline', checkOffline);
+          resolve({ offlineQueued: true });
+        }
+      };
+      if (typeof window !== 'undefined') {
+        window.addEventListener('offline', checkOffline);
+      }
+      commitPromise.finally(() => {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('offline', checkOffline);
+        }
+      });
+    }),
+  ]);
+  return await watchOnline;
 }
 
 export const db = createPersistentFirestore();
@@ -133,6 +320,196 @@ export async function uploadVerificationImage(
   } catch {
     // Resilient fallback if offline or Firebase Storage rules are restricted
     return dataUrl;
+  }
+}
+
+export async function uploadTeacherAvatarImage(
+  file: File,
+  teacherKey: string
+): Promise<string> {
+  const cleanKey = String(teacherKey || 'staff')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  const { blob, dataUrl } = await compressImageFileToBlobAndDataUrl(file, 360, 0.82);
+  const storageRef = ref(storage, `avatars/staff_${cleanKey}_${Date.now()}.jpg`);
+  try {
+    const uploadPromise = uploadBytes(storageRef, blob, {
+      contentType: 'image/jpeg',
+    }).then(() => getDownloadURL(storageRef));
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      window.setTimeout(() => reject(new Error('Storage upload timeout')), 9000)
+    );
+    return await Promise.race([uploadPromise, timeoutPromise]);
+  } catch {
+    return dataUrl;
+  }
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف المرفق.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function uploadAnnouncementMediaFile(params: {
+  fileOrBlob: File | Blob;
+  postId: string;
+  fileName: string;
+  mimeType: string;
+  kind: 'image' | 'video' | 'document' | 'voice';
+  onProgress?: (percent: number) => void;
+}): Promise<{
+  url: string;
+  storagePath: string | null;
+  sizeBytes: number;
+  mimeType: string;
+}> {
+  const maxBytes = params.kind === 'video' ? 50 * 1024 * 1024 : 25 * 1024 * 1024;
+  if (params.fileOrBlob.size > maxBytes) {
+    throw new Error(
+      `حجم الملف كبير جداً (${(params.fileOrBlob.size / (1024 * 1024)).toFixed(1)} MB). الحد الأقصى المسموح به هو ${Math.round(maxBytes / (1024 * 1024))} MB.`
+    );
+  }
+
+  let uploadBlob: Blob = params.fileOrBlob;
+  let contentType = params.mimeType || params.fileOrBlob.type || 'application/octet-stream';
+  let compressedDataUrl: string | null = null;
+
+  if (params.kind === 'image' && params.fileOrBlob instanceof File) {
+    try {
+      const compressed = await compressImageFileToBlobAndDataUrl(params.fileOrBlob, 1400, 0.84);
+      uploadBlob = compressed.blob;
+      compressedDataUrl = compressed.dataUrl;
+      contentType = 'image/jpeg';
+    } catch {
+      uploadBlob = params.fileOrBlob;
+    }
+  }
+
+  const safeName = String(params.fileName || `${params.kind}_file`)
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 80);
+  const storagePath = `announcements/${params.postId}/${safeName}`;
+  const storageRef = ref(storage, storagePath);
+
+  if (isClientOffline()) {
+    if ((params.kind === 'image' || params.kind === 'voice') && uploadBlob.size <= 650 * 1024) {
+      const fallbackUrl = compressedDataUrl || (await blobToDataUrl(uploadBlob));
+      params.onProgress?.(100);
+      return {
+        url: fallbackUrl,
+        storagePath: null,
+        sizeBytes: uploadBlob.size,
+        mimeType: contentType,
+      };
+    }
+    throw new Error(
+      'أنت غير متصل بالإنترنت حالياً؛ يمكن إرسال النصوص أو الصور الخفيفة والبصمات الصوتية القصيرة وستُزامن تلقائياً عند عودة الاتصال.'
+    );
+  }
+
+  try {
+    params.onProgress?.(25);
+    const dataUrl = compressedDataUrl || (await blobToDataUrl(uploadBlob));
+    const resp = await fetch('/api/announcements/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        fileName: params.fileName || `${params.kind}_file`,
+        mimeType: contentType,
+        kind: params.kind,
+        dataBase64: dataUrl,
+      }),
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as {
+        url: string;
+        storagePath: string | null;
+        sizeBytes: number;
+        mimeType: string;
+      };
+      params.onProgress?.(100);
+      return json;
+    }
+  } catch {
+    // Fall through to Firebase Storage or inline fallback
+  }
+
+  try {
+    const url = await new Promise<string>((resolve, reject) => {
+      const task = uploadBytesResumable(storageRef, uploadBlob, { contentType });
+      const timeoutId = window.setTimeout(() => {
+        try {
+          task.cancel();
+        } catch {
+          // ignore
+        }
+        reject(new Error('Storage upload timeout'));
+      }, 25000);
+
+      task.on(
+        'state_changed',
+        (snapshot) => {
+          if (snapshot.totalBytes > 0) {
+            const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+            params.onProgress?.(pct);
+          }
+        },
+        (err) => {
+          window.clearTimeout(timeoutId);
+          reject(err);
+        },
+        async () => {
+          window.clearTimeout(timeoutId);
+          try {
+            const dl = await getDownloadURL(task.snapshot.ref);
+            params.onProgress?.(100);
+            resolve(dl);
+          } catch (e) {
+            reject(e);
+          }
+        }
+      );
+    });
+
+    return {
+      url,
+      storagePath,
+      sizeBytes: uploadBlob.size,
+      mimeType: contentType,
+    };
+  } catch (err) {
+    // Graceful inline persistence fallback for images, voice notes, and light files
+    if (uploadBlob.size <= 750 * 1024) {
+      const fallbackUrl = compressedDataUrl || (await blobToDataUrl(uploadBlob));
+      params.onProgress?.(100);
+      return {
+        url: fallbackUrl,
+        storagePath: null,
+        sizeBytes: uploadBlob.size,
+        mimeType: contentType,
+      };
+    }
+    throw new Error(
+      err instanceof Error && err.message !== 'Storage upload timeout'
+        ? `تعذر رفع الملف: ${err.message}`
+        : 'تعذر رفع الملف الكبير حالياً (تحقق من الاتصال بالإنترنت).'
+    );
+  }
+}
+
+export async function deleteAnnouncementStorageFile(storagePath?: string | null): Promise<void> {
+  const clean = String(storagePath || '').trim();
+  if (!clean) return;
+  try {
+    await deleteObject(ref(storage, clean));
+  } catch {
+    // Ignore already-deleted or offline cleanup errors
   }
 }
 

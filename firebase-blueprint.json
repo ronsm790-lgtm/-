@@ -15,18 +15,32 @@
     },
     "Announcement": {
       "title": "Announcement",
-      "description": "Official school announcement synced to Firestore for real-time public display.",
+      "description": "Unified Home Feed bulletin/announcement synced to Firestore for real-time display by school management and teachers.",
       "type": "object",
       "properties": {
-        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
-        "body": { "type": "string", "minLength": 2, "maxLength": 4000 },
+        "id": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "customTitle": { "type": ["string", "null"], "maxLength": 200 },
+        "body": { "type": "string", "minLength": 0, "maxLength": 5000 },
         "status": { "type": "string", "enum": ["draft", "published", "archived"] },
         "publishDate": { "type": "string", "maxLength": 32 },
+        "category": { "type": "string", "enum": ["مهم", "تنبيه", "تنويه", "عاجل", "إعلان", "عطلة رسمية", "announcement", "admin_notice", "student_message", "alert", "news", "normal", "official_notice", "important_alert", "urgent", "exam", "activity"] },
+        "attachments": { "type": "array" },
+        "voiceNote": { "type": ["object", "null"] },
+        "authorRole": { "type": "string", "enum": ["owner", "supervisor", "teacher"] },
+        "authorUsername": { "type": "string", "maxLength": 80 },
+        "authorFullName": { "type": "string", "maxLength": 200 },
+        "authorSignature": { "type": "string", "maxLength": 200 },
         "authorUid": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "audienceMode": { "type": "string", "enum": ["all", "class", "section", "class_section", "custom", "multi"] },
+        "audienceTargets": { "type": "array" },
+        "audienceTargetKeys": { "type": "array" },
+        "audienceSummary": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["title", "body", "status", "publishDate", "authorUid"]
+      "required": ["title", "body", "status", "publishDate"]
     },
     "AdminNote": {
       "title": "AdminNote",
@@ -147,26 +161,258 @@
       },
       "required": ["id", "nationalId", "studentName", "newGoogleUid", "newGoogleEmail", "idCardPhotoUrl", "selfiePhotoUrl", "status"]
     },
-    "TeacherNotification": {
-      "title": "TeacherNotification",
-      "description": "Scoped notification broadcast by a teacher or school management to a specific class/section channel.",
+    "PrivateInquiry": {
+      "title": "PrivateInquiry",
+      "description": "Standalone private student inquiry thread directed exclusively to school administration or an eligible section teacher.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
-        "body": { "type": "string", "minLength": 2, "maxLength": 3000 },
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "recipientType": { "type": "string", "enum": ["administration", "teacher"] },
+        "studentNationalId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "studentId": { "type": ["number", "null"] },
+        "studentFullName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "studentName": { "type": "string", "maxLength": 200 },
+        "classId": { "type": "number" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": "number" },
+        "sectionName": { "type": "string", "maxLength": 80 },
+        "teacherUsername": { "type": ["string", "null"], "maxLength": 80 },
+        "teacherFullName": { "type": ["string", "null"], "maxLength": 200 },
+        "teacherName": { "type": ["string", "null"], "maxLength": 200 },
+        "subjectId": { "type": ["number", "null"] },
+        "subjectName": { "type": ["string", "null"], "maxLength": 120 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 250 },
+        "status": { "type": "string", "enum": ["new", "in_progress", "answered"] },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
+        "lastMessageSenderRole": { "type": "string", "enum": ["student", "admin", "teacher", "administration"] },
+        "lastSenderRole": { "type": "string", "enum": ["student", "admin", "teacher", "administration"] },
+        "unreadByStudent": { "type": "boolean" },
+        "unreadForStudent": { "type": "boolean" },
+        "unreadByRecipient": { "type": "boolean" },
+        "unreadForRecipient": { "type": "boolean" },
+        "messagesCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "answeredAt": { "type": ["string", "null"], "maxLength": 64 }
+      },
+      "required": ["id", "recipientType", "studentNationalId", "studentFullName", "classId", "sectionId", "title", "status", "messagesCount", "createdAt", "updatedAt"]
+    },
+    "PrivateInquiryMessage": {
+      "title": "PrivateInquiryMessage",
+      "description": "Bidirectional text and attachment message belonging to a PrivateInquiry thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "inquiryId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["student", "admin", "teacher", "administration"] },
+        "senderKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "text": { "type": "string", "maxLength": 3000 },
+        "attachment": { "type": ["object", "null"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "inquiryId", "senderRole", "senderKey", "senderName", "text", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Event-driven notification dispatched on grade saves/publications, objections, Home Feed bulletins, and private inquiries.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "category": { "type": "string" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 2000 },
+        "recipientKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientRole": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "targetKeys": { "type": "array" },
+        "navigationTarget": { "type": "string", "maxLength": 64 },
+        "navigationMeta": { "type": ["object", "null"] },
+        "isRead": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "category", "title", "body", "recipientKey", "recipientRole", "navigationTarget", "isRead", "createdBy", "createdAt"]
+    },
+    "SupportInquiry": {
+      "title": "SupportInquiry",
+      "description": "Escalated student/parent/teacher inquiry submitted from the interactive School Inquiry Bot.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "senderRole": { "type": "string", "enum": ["student", "parent", "teacher", "guest"] },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "senderNationalId": { "type": ["string", "null"], "maxLength": 64 },
+        "senderClassName": { "type": ["string", "null"], "maxLength": 120 },
+        "senderSectionName": { "type": ["string", "null"], "maxLength": 80 },
+        "question": { "type": "string", "minLength": 3, "maxLength": 2000 },
+        "botSuggestion": { "type": ["string", "null"], "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "answered", "closed"] },
+        "adminReply": { "type": ["string", "null"], "maxLength": 2000 },
+        "repliedBy": { "type": ["string", "null"], "maxLength": 128 },
+        "repliedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "senderRole", "senderName", "question", "status", "createdAt", "updatedAt"]
+    },
+    "FcmToken": {
+      "title": "FcmToken",
+      "description": "Browser push notification subscription token bound to authenticated UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "token": { "type": "string", "minLength": 8, "maxLength": 1000 },
+        "recipientKey": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "targetKeys": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "uid", "token", "recipientKey", "role", "updatedAt"]
+    },
+    "WeeklyScheduleConfig": {
+      "title": "WeeklyScheduleConfig",
+      "description": "Shift and lesson timing configuration per academic year, class, and section.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "academicYearId": { "type": "number" },
+        "classId": { "type": "number" },
+        "sectionId": { "type": ["number", "null"] },
+        "shift": { "type": "string", "enum": ["morning", "afternoon"] },
+        "shiftStartTime": { "type": "string", "maxLength": 16 },
+        "lessonDurationMinutes": { "type": "number" },
+        "breakDurationMinutes": { "type": "number" },
+        "lessonsCount": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "academicYearId", "classId", "shift", "shiftStartTime", "lessonDurationMinutes", "breakDurationMinutes", "lessonsCount", "updatedBy", "updatedAt"]
+    },
+    "WeeklySchedule": {
+      "title": "WeeklySchedule",
+      "description": "Weekly class timetable entry mapped to academic year, class, section, day, period, subject, and teacher.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "academicYearId": { "type": "number" },
         "classId": { "type": "number" },
         "className": { "type": "string", "maxLength": 120 },
         "sectionId": { "type": ["number", "null"] },
         "sectionName": { "type": ["string", "null"], "maxLength": 80 },
-        "subjectId": { "type": ["number", "null"] },
-        "subjectName": { "type": ["string", "null"], "maxLength": 120 },
-        "authorUsername": { "type": "string", "maxLength": 128 },
-        "authorName": { "type": "string", "maxLength": 200 },
-        "authorRole": { "type": "string", "enum": ["owner", "supervisor", "teacher"] },
+        "shift": { "type": "string", "enum": ["morning", "afternoon"] },
+        "dayOfWeek": { "type": "string", "enum": ["sunday", "monday", "tuesday", "wednesday", "thursday", "saturday"] },
+        "periodNumber": { "type": "number" },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "subjectId": { "type": "number" },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "teacherUsername": { "type": "string", "maxLength": 80 },
+        "teacherName": { "type": "string", "maxLength": 200 },
+        "room": { "type": "string", "maxLength": 80 },
+        "isPublished": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 80 },
+        "updatedByName": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "academicYearId", "classId", "className", "dayOfWeek", "periodNumber", "startTime", "endTime", "subjectId", "subjectName", "isPublished", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "ExamSchedule": {
+      "title": "ExamSchedule",
+      "description": "Exam timetable entry linked to an Exam with subject subdivisions, optional times, postponement/cancellation, and archiving.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "academicYearId": { "type": "number" },
+        "examId": { "type": ["number", "null"] },
+        "examType": { "type": "string", "enum": ["monthly", "midyear", "final", "round1", "round2", "custom"] },
+        "examTitle": { "type": "string", "maxLength": 200 },
+        "classId": { "type": "number" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": ["number", "null"] },
+        "sectionName": { "type": ["string", "null"], "maxLength": 80 },
+        "subjectId": { "type": "number" },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "subdivisionKey": { "type": ["string", "null"], "maxLength": 80 },
+        "examDate": { "type": "string", "maxLength": 32 },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "room": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["scheduled", "postponed", "cancelled", "completed"] },
+        "postponementReason": { "type": ["string", "null"], "maxLength": 500 },
+        "newExamDate": { "type": ["string", "null"], "maxLength": 32 },
+        "isPublished": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 80 },
+        "updatedByName": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "academicYearId", "examType", "examTitle", "classId", "className", "subjectId", "subjectName", "examDate", "startTime", "endTime", "status", "isPublished", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "ScheduleRevision": {
+      "title": "ScheduleRevision",
+      "description": "Immutable revision log recording every schedule creation, modification, publication, postponement, cancellation, archiving, and deletion with actor and timestamp.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "academicYearId": { "type": "number" },
+        "scheduleKind": { "type": "string", "enum": ["weekly", "exam"] },
+        "action": { "type": "string", "enum": ["created", "updated", "published", "unpublished", "postponed", "cancelled", "deleted", "archived", "restored"] },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "number" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": ["number", "null"] },
+        "sectionName": { "type": ["string", "null"], "maxLength": 80 },
+        "summary": { "type": "string", "maxLength": 800 },
+        "actorUsername": { "type": "string", "maxLength": 80 },
+        "actorName": { "type": "string", "maxLength": 200 },
         "createdAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "title", "body", "classId", "className", "authorUsername", "authorName", "authorRole", "createdAt"]
+      "required": ["id", "academicYearId", "scheduleKind", "action", "entityId", "classId", "className", "summary", "actorUsername", "actorName", "createdAt"]
+    },
+    "ValidationOverride": {
+      "title": "ValidationOverride",
+      "description": "Immutable administrative audit record for non-critical validation overrides with written justification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "integer" },
+        "actorUsername": { "type": "string", "maxLength": 80 },
+        "actorName": { "type": "string", "maxLength": 200 },
+        "actorRole": { "type": "string", "enum": ["owner", "supervisor", "teacher"] },
+        "entityType": { "type": "string", "enum": ["student", "grade", "import_file", "teacher_assignment", "weekly_schedule", "exam_schedule"] },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "recordLabel": { "type": "string", "maxLength": 250 },
+        "issueCode": { "type": "string", "maxLength": 80 },
+        "issueMessage": { "type": "string", "maxLength": 800 },
+        "originalValue": { "type": "string", "maxLength": 250 },
+        "newValue": { "type": "string", "maxLength": 250 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "academicYearId", "actorUsername", "actorName", "actorRole", "entityType", "entityId", "recordLabel", "issueCode", "issueMessage", "originalValue", "newValue", "reason", "createdAt"]
+    },
+    "ImportFileRecord": {
+      "title": "ImportFileRecord",
+      "description": "Fingerprint record for imported student and grade spreadsheets to detect duplicate file uploads.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "academicYearId": { "type": "integer" },
+        "importType": { "type": "string", "enum": ["students", "grades"] },
+        "fileHash": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 240 },
+        "rowCount": { "type": "integer" },
+        "importedCount": { "type": "integer" },
+        "importedByUsername": { "type": "string", "maxLength": 80 },
+        "importedByName": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "academicYearId", "importType", "fileHash", "fileName", "rowCount", "importedCount", "importedByUsername", "importedByName", "createdAt"]
     }
   },
   "firestore": {
@@ -206,9 +452,49 @@
       "schema": { "$ref": "#/entities/AccountChangeRequest" },
       "description": "Student Google account change verification requests with ID card and selfie photos."
     },
-    "/teacher_notifications/{notificationId}": {
-      "schema": { "$ref": "#/entities/TeacherNotification" },
-      "description": "Class/section/subject channel notifications sent by teachers and school management."
+    "/private_inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/PrivateInquiry" },
+      "description": "Standalone private student inquiries scoped to school administration or an assigned/scheduled section teacher."
+    },
+    "/private_inquiry_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/PrivateInquiryMessage" },
+      "description": "Messages and attachments inside private student inquiries linked to parent thread."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Event-driven in-app notifications for grades, objections, Home Feed bulletins, and private inquiries."
+    },
+    "/support_inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/SupportInquiry" },
+      "description": "Admin inbox for inquiries escalated from the School Inquiry Bot."
+    },
+    "/fcm_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/FcmToken" },
+      "description": "Push notification registration tokens scoped to the signed-in Firebase user."
+    },
+    "/weekly_schedule_configs/{configId}": {
+      "schema": { "$ref": "#/entities/WeeklyScheduleConfig" },
+      "description": "Shift and lesson timing configurations for weekly schedules."
+    },
+    "/weekly_schedules/{slotId}": {
+      "schema": { "$ref": "#/entities/WeeklySchedule" },
+      "description": "Weekly class timetable slots scoped to academic year, class, and section."
+    },
+    "/exam_schedules/{examSlotId}": {
+      "schema": { "$ref": "#/entities/ExamSchedule" },
+      "description": "Exam schedules (monthly, midyear, final, round1, round2, custom) with postponement, cancellation, and archiving."
+    },
+    "/schedule_revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/ScheduleRevision" },
+      "description": "Immutable schedule revision audit trail recording change summary, actor, date, and time."
+    },
+    "/validation_overrides/{overrideId}": {
+      "schema": { "$ref": "#/entities/ValidationOverride" },
+      "description": "Immutable validation override audit log storing responsible administrator, original/new values, and written reason."
+    },
+    "/import_file_history/{historyId}": {
+      "schema": { "$ref": "#/entities/ImportFileRecord" },
+      "description": "Immutable upload fingerprint registry used to detect duplicate Excel/CSV imports."
     }
   }
 }

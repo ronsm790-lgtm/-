@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
@@ -14,6 +15,30 @@
   html {
     font-family: var(--font-body);
     scroll-behavior: smooth;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: var(--font-body);
+    max-width: 100%;
+    overflow-x: clip;
+    touch-action: manipulation;
+  }
+
+  html.dark body {
+    background-color: #071224;
+    color: #F1F5F9;
+  }
+
+  /* Keep cards, lists, tables, and official report sheets bright and unaffected in Dark Mode */
+  html.dark .a4-sheet,
+  html.dark .a4-portrait-sheet,
+  html.dark .a4-landscape-sheet,
+  html.dark .print-sheet,
+  html.dark .theme-protected-surface {
+    background-color: #FFFFFF;
+    color: #0F172A;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -103,6 +128,17 @@
     width: 100% !important;
     max-width: 100% !important;
     margin: 0 !important;
+  }
+
+  .responsive-sheet-outer,
+  .responsive-sheet-stage,
+  .responsive-sheet-scaler {
+    height: auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+    transform: none !important;
+    display: block !important;
   }
 
   .print-sheet {
@@ -231,4 +267,6 @@
 .pt-safe {
   padding-top: env(safe-area-inset-top);
 }
+
+
 

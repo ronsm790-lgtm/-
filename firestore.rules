@@ -51,15 +51,44 @@ service cloud.firestore {
     }
 
     function isValidAnnouncement(data) {
-      return data.keys().hasAll(['title', 'body', 'status', 'publishDate', 'authorUid']) &&
-        data.keys().hasOnly(['title', 'body', 'status', 'publishDate', 'authorUid', 'createdAt', 'updatedAt']) &&
-        data.title is string && data.title.size() >= 2 && data.title.size() <= 200 &&
-        data.body is string && data.body.size() >= 2 && data.body.size() <= 4000 &&
+      return data.keys().hasAll(['title', 'body', 'status', 'publishDate']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'customTitle', 'body', 'publishDate', 'status',
+          'category', 'attachments', 'voiceNote',
+          'authorRole', 'authorUsername', 'authorFullName', 'authorSignature', 'authorUid',
+          'audienceMode', 'audienceTargets', 'audienceTargetKeys', 'audienceSummary',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        (!('id' in data) || data.id is number || (data.id is string && isValidId(data.id))) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        (!('customTitle' in data) || data.customTitle == null || (data.customTitle is string && data.customTitle.size() <= 200)) &&
+        data.body is string && data.body.size() <= 5000 &&
         data.status in ['draft', 'published', 'archived'] &&
         data.publishDate is string && data.publishDate.size() >= 4 && data.publishDate.size() <= 32 &&
-        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
-        (!('createdAt' in data) || data.createdAt is timestamp) &&
-        (!('updatedAt' in data) || data.updatedAt is timestamp);
+        (
+          data.body.size() >= 1 ||
+          (('attachments' in data) && data.attachments is list && data.attachments.size() > 0) ||
+          (('voiceNote' in data) && data.voiceNote is map)
+        ) &&
+        (!('category' in data) || data.category in [
+          'مهم', 'تنبيه', 'تنويه', 'عاجل', 'إعلان', 'عطلة رسمية',
+          'announcement', 'admin_notice', 'student_message', 'alert', 'news',
+          'normal', 'official_notice', 'important_alert', 'urgent', 'exam', 'activity'
+        ]) &&
+        (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 20)) &&
+        (!('voiceNote' in data) || data.voiceNote == null || data.voiceNote is map) &&
+        (!('authorRole' in data) || data.authorRole in ['owner', 'supervisor', 'teacher']) &&
+        (!('authorUsername' in data) || (data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 80)) &&
+        (!('authorFullName' in data) || (data.authorFullName is string && data.authorFullName.size() <= 200)) &&
+        (!('authorSignature' in data) || (data.authorSignature is string && data.authorSignature.size() <= 200)) &&
+        (!('authorUid' in data) || (data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128)) &&
+        (!('audienceMode' in data) || data.audienceMode in ['all', 'class', 'section', 'class_section', 'custom', 'multi']) &&
+        (!('audienceTargets' in data) || (data.audienceTargets is list && data.audienceTargets.size() <= 40)) &&
+        (!('audienceTargetKeys' in data) || (data.audienceTargetKeys is list && data.audienceTargetKeys.size() <= 40 && (data.audienceTargetKeys.size() == 0 || data.audienceTargetKeys[0] is string))) &&
+        (!('audienceSummary' in data) || (data.audienceSummary is string && data.audienceSummary.size() <= 500)) &&
+        (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+        (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidAdminNote(data) {
@@ -134,13 +163,329 @@ service cloud.firestore {
         data.status in ['pending', 'approved', 'rejected'];
     }
 
-    function isValidTeacherNotification(data) {
-      return data.keys().hasAll(['id', 'title', 'body', 'classId', 'className', 'authorUsername', 'authorName', 'authorRole', 'createdAt']) &&
-        data.title is string && data.title.size() >= 2 && data.title.size() <= 200 &&
-        data.body is string && data.body.size() >= 2 && data.body.size() <= 3000 &&
+    function isValidPrivateInquiry(data) {
+      return data.keys().hasAll([
+          'id', 'recipientType', 'studentNationalId', 'studentFullName',
+          'classId', 'sectionId', 'title', 'status', 'messagesCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'recipientType', 'studentNationalId', 'studentId', 'studentFullName', 'studentName',
+          'classId', 'className', 'sectionId', 'sectionName',
+          'teacherUsername', 'teacherFullName', 'teacherName', 'subjectId', 'subjectName',
+          'title', 'status', 'lastMessagePreview', 'lastMessageSenderRole', 'lastSenderRole',
+          'unreadByStudent', 'unreadForStudent', 'unreadByRecipient', 'unreadForRecipient',
+          'messagesCount', 'createdAt', 'updatedAt', 'answeredAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.recipientType in ['administration', 'teacher'] &&
+        data.studentNationalId is string && data.studentNationalId.size() >= 2 && data.studentNationalId.size() <= 64 &&
+        (!('studentId' in data) || data.studentId == null || data.studentId is number) &&
+        data.studentFullName is string && data.studentFullName.size() >= 2 && data.studentFullName.size() <= 200 &&
+        (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 200)) &&
+        data.classId is number &&
+        (!('className' in data) || (data.className is string && data.className.size() <= 120)) &&
+        data.sectionId is number &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() <= 80)) &&
+        (!('teacherUsername' in data) || data.teacherUsername == null || (data.teacherUsername is string && data.teacherUsername.size() <= 80)) &&
+        (!('teacherFullName' in data) || data.teacherFullName == null || (data.teacherFullName is string && data.teacherFullName.size() <= 200)) &&
+        (!('teacherName' in data) || data.teacherName == null || (data.teacherName is string && data.teacherName.size() <= 200)) &&
+        (!('subjectId' in data) || data.subjectId == null || data.subjectId is number) &&
+        (!('subjectName' in data) || data.subjectName == null || (data.subjectName is string && data.subjectName.size() <= 120)) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 250 &&
+        data.status in ['new', 'in_progress', 'answered'] &&
+        (!('lastMessagePreview' in data) || (data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300)) &&
+        (!('lastMessageSenderRole' in data) || data.lastMessageSenderRole in ['student', 'admin', 'teacher', 'administration']) &&
+        (!('lastSenderRole' in data) || data.lastSenderRole in ['student', 'admin', 'teacher', 'administration']) &&
+        (!('unreadByStudent' in data) || data.unreadByStudent is bool) &&
+        (!('unreadForStudent' in data) || data.unreadForStudent is bool) &&
+        (!('unreadByRecipient' in data) || data.unreadByRecipient is bool) &&
+        (!('unreadForRecipient' in data) || data.unreadForRecipient is bool) &&
+        data.messagesCount is number && data.messagesCount >= 1 && data.messagesCount <= 5000 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64 &&
+        (!('answeredAt' in data) || data.answeredAt == null || (data.answeredAt is string && data.answeredAt.size() <= 64));
+    }
+
+    function isValidPrivateInquiryMessage(data) {
+      return data.keys().hasAll(['id', 'inquiryId', 'senderRole', 'senderKey', 'senderName', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'inquiryId', 'senderRole', 'senderKey', 'senderName', 'text', 'attachment', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.inquiryId) &&
+        data.senderRole in ['student', 'admin', 'teacher', 'administration'] &&
+        data.senderKey is string && data.senderKey.size() >= 1 && data.senderKey.size() <= 80 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 200 &&
+        data.text is string && data.text.size() <= 3000 &&
+        (!('attachment' in data) || data.attachment == null || data.attachment is map) &&
+        (data.text.size() >= 1 || (('attachment' in data) && data.attachment is map)) &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'category', 'title', 'body', 'recipientKey', 'recipientRole', 'navigationTarget', 'isRead', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'category', 'title', 'body', 'recipientKey', 'recipientRole', 'targetKeys', 'navigationTarget', 'navigationMeta', 'isRead', 'createdBy', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 64 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 250 &&
+        data.body is string && data.body.size() >= 2 && data.body.size() <= 2000 &&
+        data.recipientKey is string && data.recipientKey.size() >= 1 && data.recipientKey.size() <= 128 &&
+        data.recipientRole in ['student', 'teacher', 'admin'] &&
+        (!('targetKeys' in data) || data.targetKeys is list) &&
+        data.navigationTarget is string && data.navigationTarget.size() >= 2 && data.navigationTarget.size() <= 64 &&
+        (!('navigationMeta' in data) || data.navigationMeta == null || data.navigationMeta is map) &&
+        data.isRead is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 200 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    function isValidSupportInquiry(data) {
+      return data.keys().hasAll(['id', 'senderRole', 'senderName', 'question', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'senderRole', 'senderName', 'senderNationalId', 'senderClassName', 'senderSectionName',
+          'question', 'botSuggestion', 'status', 'adminReply', 'repliedBy', 'repliedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.senderRole in ['student', 'parent', 'teacher', 'guest'] &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 200 &&
+        (!('senderNationalId' in data) || data.senderNationalId == null || (data.senderNationalId is string && data.senderNationalId.size() <= 64)) &&
+        (!('senderClassName' in data) || data.senderClassName == null || (data.senderClassName is string && data.senderClassName.size() <= 120)) &&
+        (!('senderSectionName' in data) || data.senderSectionName == null || (data.senderSectionName is string && data.senderSectionName.size() <= 80)) &&
+        data.question is string && data.question.size() >= 3 && data.question.size() <= 2000 &&
+        (!('botSuggestion' in data) || data.botSuggestion == null || (data.botSuggestion is string && data.botSuggestion.size() <= 2000)) &&
+        data.status in ['open', 'answered', 'closed'] &&
+        (!('adminReply' in data) || data.adminReply == null || (data.adminReply is string && data.adminReply.size() <= 2000)) &&
+        (!('repliedBy' in data) || data.repliedBy == null || (data.repliedBy is string && data.repliedBy.size() <= 128)) &&
+        (!('repliedAt' in data) || data.repliedAt == null || (data.repliedAt is string && data.repliedAt.size() <= 64)) &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidFcmToken(data) {
+      return data.keys().hasAll(['id', 'uid', 'token', 'recipientKey', 'role', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'token', 'recipientKey', 'role', 'targetKeys', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid.size() <= 128 &&
+        data.token is string && data.token.size() >= 8 && data.token.size() <= 1000 &&
+        data.recipientKey is string && data.recipientKey.size() >= 1 && data.recipientKey.size() <= 128 &&
+        data.role in ['student', 'teacher', 'admin'] &&
+        (!('targetKeys' in data) || data.targetKeys is list) &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidWeeklyScheduleConfig(data) {
+      return data.keys().hasAll([
+          'id', 'academicYearId', 'classId', 'shift', 'shiftStartTime',
+          'lessonDurationMinutes', 'breakDurationMinutes', 'lessonsCount',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'academicYearId', 'classId', 'sectionId', 'shift', 'shiftStartTime',
+          'lessonDurationMinutes', 'breakDurationMinutes', 'lessonsCount',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.academicYearId is number &&
+        data.classId is number &&
+        (!('sectionId' in data) || data.sectionId == null || data.sectionId is number) &&
+        data.shift in ['morning', 'afternoon'] &&
+        data.shiftStartTime is string && data.shiftStartTime.size() >= 3 && data.shiftStartTime.size() <= 16 &&
+        data.lessonDurationMinutes is number && data.lessonDurationMinutes >= 10 && data.lessonDurationMinutes <= 180 &&
+        data.breakDurationMinutes is number && data.breakDurationMinutes >= 0 && data.breakDurationMinutes <= 60 &&
+        data.lessonsCount is number && data.lessonsCount >= 1 && data.lessonsCount <= 10 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidWeeklySchedule(data) {
+      return data.keys().hasAll([
+          'id', 'academicYearId', 'classId', 'className', 'dayOfWeek', 'periodNumber',
+          'startTime', 'endTime', 'subjectId', 'subjectName', 'isPublished', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'academicYearId', 'classId', 'className', 'sectionId', 'sectionName', 'shift',
+          'dayOfWeek', 'periodNumber', 'startTime', 'endTime', 'subjectId', 'subjectName',
+          'teacherUsername', 'teacherName', 'room', 'isPublished', 'notes',
+          'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.academicYearId is number &&
         data.classId is number &&
         data.className is string && data.className.size() >= 1 && data.className.size() <= 120 &&
-        data.authorRole in ['owner', 'supervisor', 'teacher'];
+        (!('sectionId' in data) || data.sectionId == null || data.sectionId is number) &&
+        (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 80)) &&
+        (!('shift' in data) || data.shift in ['morning', 'afternoon']) &&
+        data.dayOfWeek in ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'saturday'] &&
+        data.periodNumber is number && data.periodNumber >= 1 && data.periodNumber <= 12 &&
+        data.startTime is string && data.startTime.size() >= 3 && data.startTime.size() <= 16 &&
+        data.endTime is string && data.endTime.size() >= 3 && data.endTime.size() <= 16 &&
+        data.subjectId is number &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+        (!('teacherUsername' in data) || (data.teacherUsername is string && data.teacherUsername.size() <= 80)) &&
+        (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 200)) &&
+        (!('room' in data) || (data.room is string && data.room.size() <= 80)) &&
+        data.isPublished is bool &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
+        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidExamSchedule(data) {
+      return data.keys().hasAll([
+          'id', 'academicYearId', 'examType', 'examTitle', 'classId', 'className',
+          'subjectId', 'subjectName', 'examDate', 'startTime', 'endTime', 'status',
+          'isPublished', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'academicYearId', 'examId', 'examType', 'examTitle', 'classId', 'className',
+          'sectionId', 'sectionName', 'subjectId', 'subjectName', 'subdivisionKey', 'examDate',
+          'startTime', 'endTime', 'room', 'status', 'postponementReason', 'newExamDate',
+          'isPublished', 'isArchived', 'notes', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.academicYearId is number &&
+        (!('examId' in data) || data.examId == null || data.examId is number) &&
+        data.examType in ['monthly', 'midyear', 'final', 'round1', 'round2', 'custom'] &&
+        data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 200 &&
+        data.classId is number &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 120 &&
+        (!('sectionId' in data) || data.sectionId == null || data.sectionId is number) &&
+        (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 80)) &&
+        data.subjectId is number &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+        (!('subdivisionKey' in data) || data.subdivisionKey == null || (data.subdivisionKey is string && data.subdivisionKey.size() <= 80)) &&
+        data.examDate is string && data.examDate.size() >= 8 && data.examDate.size() <= 32 &&
+        data.startTime is string && data.startTime.size() <= 16 &&
+        data.endTime is string && data.endTime.size() <= 16 &&
+        (!('room' in data) || (data.room is string && data.room.size() <= 80)) &&
+        data.status in ['scheduled', 'postponed', 'cancelled', 'completed'] &&
+        (!('postponementReason' in data) || data.postponementReason == null || (data.postponementReason is string && data.postponementReason.size() <= 500)) &&
+        (!('newExamDate' in data) || data.newExamDate == null || (data.newExamDate is string && data.newExamDate.size() <= 32)) &&
+        data.isPublished is bool &&
+        (!('isArchived' in data) || data.isArchived is bool) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
+        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidScheduleRevision(data) {
+      return data.keys().hasAll([
+          'id', 'academicYearId', 'scheduleKind', 'action', 'entityId',
+          'classId', 'className', 'summary', 'actorUsername', 'actorName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'academicYearId', 'scheduleKind', 'action', 'entityId',
+          'classId', 'className', 'sectionId', 'sectionName', 'summary',
+          'actorUsername', 'actorName', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.academicYearId is number &&
+        data.scheduleKind in ['weekly', 'exam'] &&
+        data.action in ['created', 'updated', 'published', 'unpublished', 'postponed', 'cancelled', 'deleted', 'archived', 'restored'] &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+        data.classId is number &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 120 &&
+        (!('sectionId' in data) || data.sectionId == null || data.sectionId is number) &&
+        (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 80)) &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 800 &&
+        data.actorUsername is string && data.actorUsername.size() >= 1 && data.actorUsername.size() <= 80 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 200 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    function isValidValidationOverride(data) {
+      return data.keys().hasAll([
+          'id', 'academicYearId', 'actorUsername', 'actorName', 'actorRole',
+          'entityType', 'entityId', 'recordLabel', 'issueCode', 'issueMessage',
+          'originalValue', 'newValue', 'reason', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'academicYearId', 'actorUsername', 'actorName', 'actorRole',
+          'entityType', 'entityId', 'recordLabel', 'issueCode', 'issueMessage',
+          'originalValue', 'newValue', 'reason', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.academicYearId is number &&
+        data.actorUsername is string && data.actorUsername.size() >= 1 && data.actorUsername.size() <= 80 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 200 &&
+        data.actorRole in ['owner', 'supervisor', 'teacher'] &&
+        data.entityType in ['student', 'grade', 'import_file', 'teacher_assignment', 'weekly_schedule', 'exam_schedule'] &&
+        data.entityId is string && data.entityId.size() <= 128 &&
+        data.recordLabel is string && data.recordLabel.size() >= 1 && data.recordLabel.size() <= 250 &&
+        data.issueCode is string && data.issueCode.size() >= 1 && data.issueCode.size() <= 80 &&
+        data.issueMessage is string && data.issueMessage.size() >= 1 && data.issueMessage.size() <= 800 &&
+        data.originalValue is string && data.originalValue.size() <= 250 &&
+        data.newValue is string && data.newValue.size() <= 250 &&
+        data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 600 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    function isValidImportFileRecord(data) {
+      return data.keys().hasAll([
+          'id', 'academicYearId', 'importType', 'fileHash', 'fileName',
+          'rowCount', 'importedCount', 'importedByUsername', 'importedByName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'academicYearId', 'importType', 'fileHash', 'fileName',
+          'rowCount', 'importedCount', 'importedByUsername', 'importedByName', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.academicYearId is number &&
+        data.importType in ['students', 'grades'] &&
+        data.fileHash is string && data.fileHash.size() >= 8 && data.fileHash.size() <= 128 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240 &&
+        data.rowCount is number && data.rowCount >= 0 &&
+        data.importedCount is number && data.importedCount >= 0 &&
+        data.importedByUsername is string && data.importedByUsername.size() >= 1 && data.importedByUsername.size() <= 80 &&
+        data.importedByName is string && data.importedByName.size() >= 1 && data.importedByName.size() <= 200 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    function isHomeStaffPublisher() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        ('authorUsername' in incoming()) &&
+        incoming().authorUsername is string &&
+        exists(/databases/$(database)/documents/users/$(('staff_' + incoming().authorUsername))) &&
+        get(/databases/$(database)/documents/users/$(('staff_' + incoming().authorUsername))).data.linkedGoogleUid == request.auth.uid &&
+        get(/databases/$(database)/documents/users/$(('staff_' + incoming().authorUsername))).data.role in ['admin', 'assistant', 'teacher']
+      );
+    }
+
+    function isHomePostOwner(data) {
+      return isVerifiedUser() &&
+        ('authorUsername' in data) &&
+        data.authorUsername is string &&
+        exists(/databases/$(database)/documents/users/$(('staff_' + data.authorUsername))) &&
+        get(/databases/$(database)/documents/users/$(('staff_' + data.authorUsername))).data.linkedGoogleUid == request.auth.uid;
+    }
+
+    function isInquiryStudentOwner(data) {
+      return isVerifiedUser() &&
+        data.studentNationalId is string &&
+        exists(/databases/$(database)/documents/users/$(('student_' + data.studentNationalId))) &&
+        get(/databases/$(database)/documents/users/$(('student_' + data.studentNationalId))).data.linkedGoogleUid == request.auth.uid;
+    }
+
+    function isInquiryTeacherOwner(data) {
+      return isVerifiedUser() &&
+        data.recipientType == 'teacher' &&
+        data.teacherUsername is string &&
+        exists(/databases/$(database)/documents/users/$(('staff_' + data.teacherUsername))) &&
+        get(/databases/$(database)/documents/users/$(('staff_' + data.teacherUsername))).data.linkedGoogleUid == request.auth.uid;
+    }
+
+    function canAccessInquiryParent(inquiryId) {
+      return isValidId(inquiryId) &&
+        exists(/databases/$(database)/documents/private_inquiries/$(inquiryId)) && (
+          (isAdmin() && get(/databases/$(database)/documents/private_inquiries/$(inquiryId)).data.recipientType == 'administration') ||
+          isInquiryStudentOwner(get(/databases/$(database)/documents/private_inquiries/$(inquiryId)).data) ||
+          isInquiryTeacherOwner(get(/databases/$(database)/documents/private_inquiries/$(inquiryId)).data)
+        );
     }
 
     // Connection test probe path (read-only health check)
@@ -199,27 +544,160 @@ service cloud.firestore {
       allow delete: if isValidId(requestId) && isAdmin();
     }
 
-    // Scoped teacher & management channel notifications
-    match /teacher_notifications/{notificationId} {
-      allow get: if isValidId(notificationId);
-      allow list: if resource.data.classId is number;
-      allow create, update: if isValidId(notificationId) && isAdmin() && isValidTeacherNotification(incoming());
+    // Standalone Private Inquiries ("الاستفسارات"): student <-> school administration or eligible section teacher
+    match /private_inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isVerifiedUser() && (
+        (isAdmin() && existing().recipientType == 'administration') ||
+        isInquiryStudentOwner(existing()) ||
+        isInquiryTeacherOwner(existing())
+      );
+      allow list: if (
+        isAdmin() && resource.data.recipientType == 'administration'
+      ) || (
+        isVerifiedUser() && (
+          isInquiryStudentOwner(resource.data) ||
+          isInquiryTeacherOwner(resource.data)
+        )
+      );
+      allow create: if isValidId(inquiryId) && isVerifiedUser() &&
+        isValidPrivateInquiry(incoming()) &&
+        incoming().id == inquiryId &&
+        incoming().status == 'new' &&
+        incoming().messagesCount == 1 &&
+        isInquiryStudentOwner(incoming());
+      allow update: if isValidId(inquiryId) && isVerifiedUser() &&
+        isValidPrivateInquiry(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().studentNationalId == existing().studentNationalId &&
+        incoming().recipientType == existing().recipientType &&
+        incoming().createdAt == existing().createdAt && (
+          (isAdmin() && existing().recipientType == 'administration') ||
+          (
+            isInquiryTeacherOwner(existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'lastMessagePreview', 'lastMessageSenderRole', 'lastSenderRole',
+              'unreadByStudent', 'unreadForStudent', 'unreadByRecipient', 'unreadForRecipient',
+              'messagesCount', 'updatedAt', 'answeredAt'
+            ])
+          ) ||
+          (
+            isInquiryStudentOwner(existing()) &&
+            incoming().status in ['new', 'in_progress'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'lastMessagePreview', 'lastMessageSenderRole', 'lastSenderRole',
+              'unreadByStudent', 'unreadForStudent', 'unreadByRecipient', 'unreadForRecipient',
+              'messagesCount', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    // Standalone Private Inquiry Messages (Master Gate linked to parent thread)
+    match /private_inquiry_messages/{messageId} {
+      allow get: if isValidId(messageId) && isVerifiedUser() && canAccessInquiryParent(existing().inquiryId);
+      allow list: if isVerifiedUser() &&
+        resource.data.inquiryId is string &&
+        canAccessInquiryParent(resource.data.inquiryId);
+      allow create: if isValidId(messageId) && isVerifiedUser() &&
+        isValidPrivateInquiryMessage(incoming()) &&
+        incoming().id == messageId &&
+        canAccessInquiryParent(incoming().inquiryId);
+      allow update, delete: if isValidId(messageId) && isAdmin();
+    }
+
+    // Event-driven in-app notifications
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isVerifiedUser() && (
+        isAdmin() ||
+        existing().recipientKey == 'all' ||
+        (
+          exists(/databases/$(database)/documents/users/$(('student_' + existing().recipientKey))) &&
+          get(/databases/$(database)/documents/users/$(('student_' + existing().recipientKey))).data.linkedGoogleUid == request.auth.uid
+        ) ||
+        (
+          exists(/databases/$(database)/documents/users/$(('staff_' + existing().recipientKey))) &&
+          get(/databases/$(database)/documents/users/$(('staff_' + existing().recipientKey))).data.linkedGoogleUid == request.auth.uid
+        )
+      );
+      allow list: if isVerifiedUser() &&
+        resource.data.recipientKey is string &&
+        resource.data.recipientKey.size() <= 128;
+      allow create: if isValidId(notificationId) && isVerifiedUser() &&
+        isValidNotification(incoming()) &&
+        incoming().id == notificationId;
+      allow update: if isValidId(notificationId) && isVerifiedUser() &&
+        isValidNotification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
       allow delete: if isValidId(notificationId) && isAdmin();
     }
 
-    // Announcements: published visible publicly; full management by verified admins
+    // Escalated school inquiry bot messages for administration inbox
+    match /support_inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isVerifiedUser() && (
+        isAdmin() ||
+        (
+          existing().senderNationalId is string &&
+          exists(/databases/$(database)/documents/users/$(('student_' + existing().senderNationalId))) &&
+          get(/databases/$(database)/documents/users/$(('student_' + existing().senderNationalId))).data.linkedGoogleUid == request.auth.uid
+        )
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser() &&
+        resource.data.senderNationalId is string &&
+        exists(/databases/$(database)/documents/users/$(('student_' + resource.data.senderNationalId))) &&
+        get(/databases/$(database)/documents/users/$(('student_' + resource.data.senderNationalId))).data.linkedGoogleUid == request.auth.uid
+      );
+      allow create: if isValidId(inquiryId) && isVerifiedUser() &&
+        isValidSupportInquiry(incoming()) &&
+        incoming().id == inquiryId &&
+        incoming().status == 'open';
+      allow update: if isValidId(inquiryId) && isAdmin() &&
+        isValidSupportInquiry(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    // Browser FCM push notification tokens (user-owned)
+    match /fcm_tokens/{tokenId} {
+      allow get: if isValidId(tokenId) && isVerifiedUser() && existing().uid == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidId(tokenId) && isVerifiedUser() && isValidFcmToken(incoming());
+      allow update: if isValidId(tokenId) && isVerifiedUser() && existing().uid == request.auth.uid && isValidFcmToken(incoming());
+      allow delete: if isValidId(tokenId) && isVerifiedUser() && existing().uid == request.auth.uid;
+    }
+
+    // Unified Home Feed ("الصفحة الرئيسية"): published visible to target viewers; management publishes all/scoped, teachers scoped only
     match /announcements/{announcementId} {
-      allow get: if isValidId(announcementId) && (existing().status == 'published' || isAdmin());
+      allow get: if isValidId(announcementId) && (
+        existing().status == 'published' ||
+        isAdmin() ||
+        isHomePostOwner(existing())
+      );
       allow list: if resource.data.status == 'published' || isAdmin();
-      allow create: if isValidId(announcementId) && isAdmin() && isValidAnnouncement(incoming()) &&
-        incoming().authorUid == request.auth.uid &&
-        (!('createdAt' in incoming()) || incoming().createdAt == request.time) &&
-        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
-      allow update: if isValidId(announcementId) && isAdmin() && isValidAnnouncement(incoming()) &&
-        incoming().authorUid == existing().authorUid &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'status', 'publishDate', 'updatedAt']) &&
-        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
-      allow delete: if isValidId(announcementId) && isAdmin();
+      allow create: if isValidId(announcementId) && isVerifiedUser() && isValidAnnouncement(incoming()) && (
+        isAdmin() ||
+        (
+          isHomeStaffPublisher() &&
+          ('authorRole' in incoming()) && incoming().authorRole == 'teacher' &&
+          (!('audienceMode' in incoming()) || incoming().audienceMode != 'all') &&
+          (!('audienceTargetKeys' in incoming()) || !incoming().audienceTargetKeys.hasAny(['all']))
+        )
+      );
+      allow update: if isValidId(announcementId) && isVerifiedUser() && isValidAnnouncement(incoming()) && (
+        isAdmin() ||
+        (
+          isHomePostOwner(existing()) &&
+          (!('authorUsername' in incoming()) || !('authorUsername' in existing()) || incoming().authorUsername == existing().authorUsername) &&
+          (!('audienceMode' in incoming()) || incoming().audienceMode != 'all') &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'customTitle', 'body', 'category', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(announcementId) && isVerifiedUser() && (
+        isAdmin() ||
+        isHomePostOwner(existing())
+      );
     }
 
     // Admin Notes: strictly owner-isolated
@@ -278,6 +756,62 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['latestBackupId', 'latestChecksum', 'recordCount', 'updatedByUid', 'updatedAt']) &&
         (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
       allow delete: if false;
+    }
+
+    // Weekly Schedule Configurations (non-PII; verified users read, admins write)
+    match /weekly_schedule_configs/{configId} {
+      allow get: if isValidId(configId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.academicYearId is number;
+      allow create: if isValidId(configId) && isAdmin() && isValidWeeklyScheduleConfig(incoming()) && incoming().id == configId;
+      allow update: if isValidId(configId) && isAdmin() && isValidWeeklyScheduleConfig(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    // Weekly Class Schedules (non-PII; published visible to verified users, draft & write restricted to admins)
+    match /weekly_schedules/{slotId} {
+      allow get: if isValidId(slotId) && isVerifiedUser() && (existing().isPublished == true || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.isPublished == true || isAdmin());
+      allow create: if isValidId(slotId) && isAdmin() && isValidWeeklySchedule(incoming()) && incoming().id == slotId;
+      allow update: if isValidId(slotId) && isAdmin() && isValidWeeklySchedule(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(slotId) && isAdmin();
+    }
+
+    // Exam Schedules (non-PII; published visible to verified users, draft & write restricted to admins)
+    match /exam_schedules/{examSlotId} {
+      allow get: if isValidId(examSlotId) && isVerifiedUser() && (existing().isPublished == true || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.isPublished == true || isAdmin());
+      allow create: if isValidId(examSlotId) && isAdmin() && isValidExamSchedule(incoming()) && incoming().id == examSlotId;
+      allow update: if isValidId(examSlotId) && isAdmin() && isValidExamSchedule(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(examSlotId) && isAdmin();
+    }
+
+    // Schedule Revision History (admin-only, immutable audit trail)
+    match /schedule_revisions/{revisionId} {
+      allow get: if isValidId(revisionId) && isAdmin();
+      allow list: if isAdmin() && resource.data.scheduleKind in ['weekly', 'exam'];
+      allow create: if isValidId(revisionId) && isAdmin() && isValidScheduleRevision(incoming()) && incoming().id == revisionId;
+      allow update, delete: if false;
+    }
+
+    // Validation Override Audit Log (admin-only, immutable once recorded)
+    match /validation_overrides/{overrideId} {
+      allow get: if isValidId(overrideId) && isAdmin();
+      allow list: if isAdmin() && resource.data.academicYearId is number;
+      allow create: if isValidId(overrideId) && isAdmin() && isValidValidationOverride(incoming()) && incoming().id == overrideId;
+      allow update, delete: if false;
+    }
+
+    // Imported Spreadsheet Fingerprint Registry (verified staff read/create, immutable)
+    match /import_file_history/{historyId} {
+      allow get: if isValidId(historyId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.importType in ['students', 'grades'];
+      allow create: if isValidId(historyId) && isVerifiedUser() && isValidImportFileRecord(incoming()) && incoming().id == historyId && (
+        isAdmin() || (
+          exists(/databases/$(database)/documents/users/$(('staff_' + incoming().importedByUsername))) &&
+          get(/databases/$(database)/documents/users/$(('staff_' + incoming().importedByUsername))).data.linkedGoogleUid == request.auth.uid
+        )
+      );
+      allow update, delete: if false;
     }
   }
 }

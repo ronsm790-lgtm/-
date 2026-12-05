@@ -66,11 +66,24 @@ export interface FirestoreDailyAttendancePayload {
 export interface FirestoreAnnouncementPayload {
   id: number;
   title: string;
+  customTitle?: string | null;
   body: string;
   publishDate: string;
   status: 'published' | 'draft' | 'archived';
+  category?: string;
+  attachments?: unknown[];
+  voiceNote?: unknown | null;
+  authorRole?: string;
+  authorUsername?: string;
+  authorFullName?: string;
+  authorSignature?: string;
+  audienceMode?: string;
+  audienceTargets?: unknown[];
+  audienceTargetKeys?: string[];
+  audienceSummary?: string;
   createdBy: string;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 const VALID_GRADE_STATUSES = new Set<GradeStatus>([
@@ -1289,16 +1302,54 @@ export async function saveFirestoreAnnouncement(item: FirestoreAnnouncementPaylo
   return patchFsDoc('announcements', String(item.id), {
     id: toFsField(item.id),
     title: toFsField(item.title),
-    body: toFsField(item.body),
+    customTitle: toFsField(item.customTitle ?? null),
+    body: toFsField(item.body ?? ''),
     publishDate: toFsField(item.publishDate),
     status: toFsField(item.status),
+    category: toFsField(item.category || 'إعلان'),
+    attachments: toFsField(Array.isArray(item.attachments) ? item.attachments : []),
+    voiceNote: toFsField(item.voiceNote ?? null),
+    authorRole: toFsField(item.authorRole || 'owner'),
+    authorUsername: toFsField(item.authorUsername || item.createdBy || 'admin'),
+    authorFullName: toFsField(item.authorFullName || ''),
+    authorSignature: toFsField(item.authorSignature || 'إعدادية المنتظر'),
+    audienceMode: toFsField(item.audienceMode || 'all'),
+    audienceTargets: toFsField(Array.isArray(item.audienceTargets) ? item.audienceTargets : []),
+    audienceTargetKeys: toFsField(
+      Array.isArray(item.audienceTargetKeys) && item.audienceTargetKeys.length > 0
+        ? item.audienceTargetKeys
+        : ['all']
+    ),
+    audienceSummary: toFsField(item.audienceSummary || 'الجميع'),
     createdBy: toFsField(item.createdBy || 'admin'),
     createdAt: toFsField(item.createdAt || new Date().toISOString()),
+    updatedAt: toFsField(item.updatedAt || item.createdAt || new Date().toISOString()),
   });
 }
 
 export async function deleteFirestoreAnnouncement(id: number): Promise<boolean> {
   return deleteFsDoc('announcements', String(id));
+}
+
+export async function listWeeklySchedulesFromFirestore(): Promise<any[]> {
+  const { ok, docs } = await listCollectionDocs('weekly_schedules');
+  if (!ok || docs.length === 0) return [];
+  return docs
+    .map((d) => {
+      const f = d.fields || {};
+      return {
+        id: String(fromFsField(f.id) || d.name?.split('/').pop() || ''),
+        academicYearId: Number(fromFsField(f.academicYearId) || 1),
+        classId: Number(fromFsField(f.classId) || 0),
+        className: String(fromFsField(f.className) || ''),
+        sectionId: Number(fromFsField(f.sectionId) || 0),
+        sectionName: String(fromFsField(f.sectionName) || ''),
+        teacherUsername: fromFsField(f.teacherUsername) ? String(fromFsField(f.teacherUsername)) : null,
+        teacherName: String(fromFsField(f.teacherName) || ''),
+        subjectName: String(fromFsField(f.subjectName) || ''),
+      };
+    })
+    .filter((w) => w.classId > 0 && w.sectionId > 0);
 }
 
 export async function syncAnnouncementsFromFirestore(db: Database.Database): Promise<void> {
@@ -1310,23 +1361,84 @@ export async function syncAnnouncementsFromFirestore(db: Database.Database): Pro
       const f = d.fields || {};
       const id = Number(fromFsField(f.id) || d.name?.split('/').pop());
       const title = String(fromFsField(f.title) || '').trim();
+      const customTitle = fromFsField(f.customTitle) ? String(fromFsField(f.customTitle)).trim() : null;
       const body = String(fromFsField(f.body) || '').trim();
-      if (!title || !body) continue;
+      const attachmentsRaw = fromFsField(f.attachments);
+      const attachments = Array.isArray(attachmentsRaw) ? attachmentsRaw : [];
+      const voiceNoteRaw = fromFsField(f.voiceNote);
+      const voiceNote = voiceNoteRaw && typeof voiceNoteRaw === 'object' ? voiceNoteRaw : null;
+
+      if (!title && !body && attachments.length === 0 && !voiceNote) continue;
+
       const publishDate = String(fromFsField(f.publishDate) || new Date().toISOString().slice(0, 10));
       const statusRaw = String(fromFsField(f.status) || 'published');
       const status = ['published', 'draft', 'archived'].includes(statusRaw) ? statusRaw : 'published';
+      const category = String(fromFsField(f.category) || 'إعلان');
+      const authorRole = String(fromFsField(f.authorRole) || 'owner');
       const createdBy = String(fromFsField(f.createdBy) || 'admin');
+      const authorUsername = String(fromFsField(f.authorUsername) || createdBy);
+      const authorFullName = String(fromFsField(f.authorFullName) || '');
+      const authorSignature = String(fromFsField(f.authorSignature) || 'إعدادية المنتظر');
+      const audienceMode = String(fromFsField(f.audienceMode) || 'all');
+      const audienceTargetsRaw = fromFsField(f.audienceTargets);
+      const audienceTargets = Array.isArray(audienceTargetsRaw) ? audienceTargetsRaw : [];
+      const audienceTargetKeysRaw = fromFsField(f.audienceTargetKeys);
+      const audienceTargetKeys =
+        Array.isArray(audienceTargetKeysRaw) && audienceTargetKeysRaw.length > 0
+          ? audienceTargetKeysRaw
+          : ['all'];
+      const audienceSummary = String(fromFsField(f.audienceSummary) || 'الجميع');
+      const createdAt = String(fromFsField(f.createdAt) || new Date().toISOString());
+      const updatedAt = String(fromFsField(f.updatedAt) || createdAt);
 
       if (Number.isInteger(id) && id > 0) {
         db.prepare(
-          `INSERT INTO announcements (id, title, body, publish_date, status, created_by)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO announcements (
+             id, title, custom_title, body, publish_date, status, category,
+             attachments_json, voice_note_json, author_role, author_username, author_full_name, author_signature,
+             audience_mode, audience_targets_json, audience_target_keys_json, audience_summary,
+             created_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
+             custom_title = excluded.custom_title,
              body = excluded.body,
              publish_date = excluded.publish_date,
-             status = excluded.status`
-        ).run(id, title, body, publishDate, status, createdBy);
+             status = excluded.status,
+             category = excluded.category,
+             attachments_json = excluded.attachments_json,
+             voice_note_json = excluded.voice_note_json,
+             author_role = excluded.author_role,
+             author_username = excluded.author_username,
+             author_full_name = excluded.author_full_name,
+             author_signature = excluded.author_signature,
+             audience_mode = excluded.audience_mode,
+             audience_targets_json = excluded.audience_targets_json,
+             audience_target_keys_json = excluded.audience_target_keys_json,
+             audience_summary = excluded.audience_summary,
+             updated_at = excluded.updated_at`
+        ).run(
+          id,
+          title || category,
+          customTitle,
+          body,
+          publishDate,
+          status,
+          category,
+          JSON.stringify(attachments),
+          voiceNote ? JSON.stringify(voiceNote) : null,
+          authorRole,
+          authorUsername,
+          authorFullName,
+          authorSignature,
+          audienceMode,
+          JSON.stringify(audienceTargets),
+          JSON.stringify(audienceTargetKeys),
+          audienceSummary,
+          createdBy,
+          createdAt,
+          updatedAt
+        );
       }
     }
   })();

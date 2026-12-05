@@ -84,6 +84,9 @@ export function useRealtimeSync({
 
     const connect = () => {
       if (closedByCleanup) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const token = isAdmin ? getAdminSessionToken() : null;
       const qs = token ? `?token=${encodeURIComponent(token)}` : '';
@@ -154,7 +157,7 @@ export function useRealtimeSync({
       };
 
       ws.onclose = () => {
-        if (!closedByCleanup) {
+        if (!closedByCleanup && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
           scheduleReconnect();
         }
       };
@@ -166,6 +169,7 @@ export function useRealtimeSync({
 
     const scheduleReconnect = () => {
       if (closedByCleanup) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       attempt += 1;
       const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(attempt - 1, 4)));
       reconnectTimer = window.setTimeout(() => {
@@ -174,10 +178,40 @@ export function useRealtimeSync({
       }, delayMs);
     };
 
+    const handleOnline = () => {
+      if (closedByCleanup) return;
+      attempt = 0;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      void fetchLatest(true);
+      connect();
+    };
+
+    const handleOffline = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
     connect();
 
     return () => {
       closedByCleanup = true;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }

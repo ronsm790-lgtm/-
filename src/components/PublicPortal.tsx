@@ -34,6 +34,12 @@ import {
   fetchGradesForStudentFromFirestore,
   getStudentFromFirestore,
 } from '../lib/firestoreService.ts';
+import {
+  loadOfflineStudentAttendance,
+  loadOfflineStudentResults,
+  saveOfflineStudentAttendance,
+  saveOfflineStudentResults,
+} from '../lib/offlineCache.ts';
 import { useRealtimeSync } from '../lib/realtimeSync.ts';
 import {
   authenticateOrVerifyStudentGoogle,
@@ -63,6 +69,13 @@ import type {
 import { AccountChangeRequestModal } from './AccountChangeRequestModal.tsx';
 import { AttendanceReportCard } from './AttendanceReportCard.tsx';
 import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
+import { SchoolInquiryBot } from './SchoolInquiryBot.tsx';
+import { BackgroundPickerButton } from './BackgroundPickerButton.tsx';
+import { useAppearance } from '../lib/appearanceContext.tsx';
+import {
+  HOME_BACKGROUND_PRESETS,
+  resolveBackgroundStyle,
+} from '../lib/appearancePreferences.ts';
 
 interface PublicPortalProps {
   settings: SchoolSettings;
@@ -84,11 +97,19 @@ export function PublicPortal({
   academicYears = [],
   selectedYearId = null,
   onSelectYear,
+  announcements = [],
   onRefreshBootstrap,
   onSettingsUpdated,
   onStudentLogin,
   onAdminLogin,
 }: PublicPortalProps) {
+  const { prefs, setHomeBackground } = useAppearance();
+  const homeBgStyle = resolveBackgroundStyle(
+    prefs.homeBackground,
+    HOME_BACKGROUND_PRESETS,
+    prefs.themeMode
+  );
+
   const [entryRole, setEntryRole] = useState<PortalEntryRole>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('pub') || params.get('n') ? 'parent' : 'student';
@@ -392,6 +413,7 @@ export function PublicPortal({
 
       if (data.mode === 'all' && data.allReport) {
         setAllReport(data.allReport);
+        saveOfflineStudentResults(code, selectedYearId, targetExamValue, data);
       } else if (data.mode === 'registered_no_grades' && data.student) {
         setRegisteredStudentInfo({
           fullName: data.student.fullName,
@@ -406,10 +428,26 @@ export function PublicPortal({
       } else if (data.report) {
         setReport(data.report);
         setReportExamId(data.examId ?? (isAll ? null : Number(targetExamValue)));
+        saveOfflineStudentResults(code, selectedYearId, targetExamValue, data);
       } else {
         setError('لا توجد نتائج منشورة مطابقة للبيانات المدخلة.');
       }
     } catch (err: any) {
+      const cached = loadOfflineStudentResults(code, selectedYearId, targetExamValue);
+      if (cached) {
+        setObjectionNotices(cached.objectionNotices || []);
+        if (cached.mode === 'all' && cached.allReport) {
+          setAllReport(cached.allReport);
+          setLoading(false);
+          return;
+        }
+        if (cached.report) {
+          setReport(cached.report);
+          setReportExamId(cached.examId ?? (isAll ? null : Number(targetExamValue)));
+          setLoading(false);
+          return;
+        }
+      }
       // Fallback: check Cloud Firestore directly in case of transient API failure
       try {
         const fsStudent = await getStudentFromFirestore(code);
@@ -519,7 +557,15 @@ export function PublicPortal({
       });
       setAttendanceReport(data.report);
       setResultYearId(data.yearId ?? selectedYearId ?? null);
+      saveOfflineStudentAttendance(code, selectedYearId, data.report);
     } catch (err: any) {
+      const cachedAtt = loadOfflineStudentAttendance(code, selectedYearId);
+      if (cachedAtt) {
+        setAttendanceReport(cachedAtt);
+        setResultYearId(selectedYearId ?? null);
+        setLoading(false);
+        return;
+      }
       try {
         const fsStudent = await getStudentFromFirestore(code);
         if (fsStudent) {
@@ -835,148 +881,130 @@ export function PublicPortal({
     }
   };
 
+  const hasResultPanel = Boolean(
+    report || allReport || attendanceReport || registeredStudentInfo || error
+  );
+
   return (
-    <main id="top" className="flex-1 bg-[#F8FAFC]">
-      {/* Dignified Institutional Hero + Student Results Inquiry */}
-      <section className="no-print relative bg-[#0B1F3A] text-white overflow-hidden border-b-4 border-[#C59B27]">
-        <div className="absolute inset-0">
-          <img
-            src="/src/assets/images/hero_campus_arch_1795173276646.jpg"
-            alt={`مبنى ${settings.schoolName}`}
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover opacity-25"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#0B1F3A]/90 via-[#0B1F3A]/85 to-[#0B1F3A]/95" />
-        </div>
-
-        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-20">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
-            {/* Institutional Identity & Summary */}
-            <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
-              <div className="flex items-center gap-4">
-                <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden shrink-0 drop-shadow-md">
-                  <img
-                    src={settings.emblemUrl}
-                    alt={`شعار ${settings.schoolName}`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover scale-[1.06]"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-xs sm:text-sm font-semibold text-[#C59B27]">
-                    {settings.republicHeader} · {settings.ministryHeader}
-                  </p>
-                  <p className="text-xs sm:text-sm text-slate-200 font-medium">
-                    {settings.directorate}
-                  </p>
-                </div>
+    <main
+      id="top"
+      style={homeBgStyle.backgroundColor || homeBgStyle.backgroundImage ? homeBgStyle : undefined}
+      className={`flex-1 flex flex-col overflow-x-clip ${
+        hasResultPanel ? 'pb-10' : ''
+      } ${
+        homeBgStyle.backgroundColor || homeBgStyle.backgroundImage
+          ? ''
+          : 'bg-[#F8FAFC] dark:bg-[#071224]'
+      }`}
+    >
+      {/* Compact Institutional Header & Unified 4-Role Login Portal */}
+      <section
+        className={`no-print relative bg-[#0B1F3A] text-white border-b-4 border-[#C59B27] ${
+          hasResultPanel ? '' : 'flex-1 flex flex-col justify-center pb-14 sm:pb-12'
+        }`}
+      >
+        <div className="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full overflow-hidden shrink-0 border-2 border-[#C59B27]/60 shadow-sm">
+                <img
+                  src={settings.emblemUrl}
+                  alt={`شعار ${settings.schoolName}`}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover scale-[1.06]"
+                />
               </div>
-
-              <div className="space-y-3">
-                <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-tight text-white [text-wrap:balance]">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-[11px] sm:text-xs font-semibold text-[#C59B27] truncate">
+                  {settings.republicHeader} · {settings.ministryHeader}
+                </p>
+                <h1 className="font-display text-xl sm:text-2xl lg:text-3xl font-extrabold text-white truncate">
                   {settings.schoolName}
                 </h1>
-                <p className="text-base sm:text-lg text-slate-200 leading-relaxed max-w-xl">
-                  المنصة الإلكترونية الرسمية لإعلان النتائج المدرسية وكشوف الدرجات الفردية المعتمدة للعام الدراسي{' '}
-                  <span
-                    className="font-bold text-[#C59B27] tabular-nums whitespace-nowrap inline-block"
-                    dir="ltr"
-                  >
+                <p className="text-[11px] sm:text-xs text-slate-300">
+                  {settings.directorate} · العام الدراسي{' '}
+                  <span dir="ltr" className="font-bold text-[#C59B27] tabular-nums">
                     {settings.academicYear}
                   </span>
-                  .
                 </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-6 pt-2 text-xs sm:text-sm text-slate-300">
-                <span className="inline-flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
-                  كشف فردي سري ومعتمد
-                </span>
-                <span aria-hidden="true" className="text-slate-500">
-                  ·
-                </span>
-                <span className="inline-flex items-center gap-2">
-                  <BookOpen className="w-4 h-4 text-[#C59B27]" />
-                  طباعة وتصدير PDF بدقة A4
-                </span>
               </div>
             </div>
 
-            {/* Primary Focal Anchor: Unified 4-Role Portal Entry Card */}
-            <div id="results-portal" className="lg:col-span-6 flex items-center">
-              <div className="w-full bg-white text-[#0F172A] rounded-2xl border border-slate-200 shadow-lg p-5 sm:p-7 space-y-5">
-                {/* 4-Role Selector */}
-                <div className="space-y-2 border-b border-slate-100 pb-4">
-                  <p className="text-xs font-extrabold text-[#0B1F3A]">
-                    اختر صفتك للدخول إلى بوابة إعدادية المنتظر للبنين:
-                  </p>
-                  <div
-                    role="tablist"
-                    aria-label="تحديد صفة المستخدم"
-                    className="grid grid-cols-2 sm:grid-cols-4 gap-2"
-                  >
-                    {(
-                      [
-                        { key: 'student', label: 'الطالب', icon: GraduationCap },
-                        { key: 'parent', label: 'ولي الأمر', icon: Users },
-                        { key: 'teacher', label: 'الأستاذ', icon: Briefcase },
-                        { key: 'admin', label: 'الإدارة', icon: ShieldCheck },
-                      ] as const
-                    ).map((item) => {
-                      const Icon = item.icon;
-                      const isActive = entryRole === item.key;
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          role="tab"
-                          aria-selected={isActive}
-                          onClick={() => {
-                            setEntryRole(item.key);
-                            setError(null);
-                            setStudentAuthError(null);
-                            setStaffError(null);
-                            setStaffNotice(null);
-                          }}
-                          className={`min-h-[46px] flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
-                            isActive
-                              ? 'bg-[#0B1F3A] text-white border-[#C59B27] shadow-sm'
-                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            <BackgroundPickerButton
+              presets={HOME_BACKGROUND_PRESETS}
+              current={prefs.homeBackground}
+              onChange={setHomeBackground}
+              label="خلفية الصفحة الرئيسية"
+              compact
+            />
+          </div>
+
+          {/* Focal Unified 4-Role Entry Card */}
+          <div id="results-portal" className="max-w-2xl mx-auto w-full">
+            <div className="w-full bg-white text-[#0F172A] rounded-2xl border border-slate-200 shadow-lg p-5 sm:p-6 space-y-4">
+              {/* 4-Role Selector */}
+              <div className="space-y-2 border-b border-slate-100 pb-3.5">
+                <div
+                  role="tablist"
+                  aria-label="تحديد صفة المستخدم"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                >
+                  {(
+                    [
+                      { key: 'student', label: 'الطالب', icon: GraduationCap },
+                      { key: 'parent', label: 'ولي الأمر', icon: Users },
+                      { key: 'teacher', label: 'الأستاذ', icon: Briefcase },
+                      { key: 'admin', label: 'الإدارة', icon: ShieldCheck },
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const isActive = entryRole === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => {
+                          setEntryRole(item.key);
+                          setError(null);
+                          setStudentAuthError(null);
+                          setStaffError(null);
+                          setStaffNotice(null);
+                        }}
+                        className={`min-h-[44px] flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                          isActive
+                            ? 'bg-[#0B1F3A] text-white border-[#C59B27] shadow-sm'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            isActive ? 'text-[#C59B27]' : 'text-[#1E4E8C]'
                           }`}
-                        >
-                          <Icon
-                            className={`w-4 h-4 shrink-0 ${
-                              isActive ? 'text-[#C59B27]' : 'text-[#1E4E8C]'
-                            }`}
-                          />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
 
-                {/* ROLE 1: STUDENT (National ID + Single Google Account Binding + Persistent Session) */}
-                {entryRole === 'student' && (
-                  <div className="space-y-4">
-                    <div className="space-y-1">
-                      <h2 className="font-display text-xl font-extrabold text-[#0B1F3A]">
-                        دخول الطالب وتفعيل الجلسة الدائمة
-                      </h2>
-                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                        أدخل رقم البطاقة الوطنية واربطه بحساب Google الخاص بك لمرة واحدة، وسيفتح التطبيق مباشرة في كل مرة كأي تطبيق هاتف.
-                      </p>
-                    </div>
+              {/* ROLE 1: STUDENT (National ID + Single Google Account Binding + Persistent Session) */}
+              {entryRole === 'student' && (
+                <div className="space-y-4">
+                  <h2 className="font-display text-lg font-extrabold text-[#0B1F3A]">
+                    دخول الطالب
+                  </h2>
 
-                    <form onSubmit={handleStudentGoogleLogin} className="space-y-4">
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="student-national-id"
-                          className="block text-sm font-bold text-[#0B1F3A]"
-                        >
-                          رقم البطاقة الوطنية للطالب
-                        </label>
+                  <form onSubmit={handleStudentGoogleLogin} className="space-y-3.5">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="student-national-id"
+                        className="block text-sm font-bold text-[#0B1F3A]"
+                      >
+                        رقم البطاقة الوطنية للطالب
+                      </label>
                         <input
                           id="student-national-id"
                           type="text"
@@ -984,7 +1012,7 @@ export function PublicPortal({
                           value={studentNationalId}
                           onChange={(e) => setStudentNationalId(e.target.value)}
                           placeholder="أدخل رقم البطاقة الوطنية"
-                          className="w-full min-h-[46px] px-4 py-3 text-base rounded-xl border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 tracking-wider tabular-nums font-mono"
+                          className="w-full min-h-[46px] px-4 py-3 text-base rounded-xl border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 tracking-wider tabular-nums font-mono placeholder:tracking-normal placeholder:font-sans"
                           required
                         />
                       </div>
@@ -1028,13 +1056,11 @@ export function PublicPortal({
                 {entryRole === 'parent' && (
                   <div className="space-y-4">
                     <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h2 className="font-display text-xl font-extrabold text-[#0B1F3A]">
-                          {inquiryMode === 'attendance'
-                            ? 'استعلام ولي الأمر: الغيابات والإنذارات'
-                            : 'استعلام ولي الأمر السريع (دون حساب)'}
-                        </h2>
-                      </div>
+                      <h2 className="font-display text-lg font-extrabold text-[#0B1F3A]">
+                        {inquiryMode === 'attendance'
+                          ? 'استعلام ولي الأمر: الغيابات والإنذارات'
+                          : 'استعلام ولي الأمر'}
+                      </h2>
                       <div
                         role="tablist"
                         aria-label="نوع الاستعلام"
@@ -1075,9 +1101,6 @@ export function PublicPortal({
                           <span>الغيابات والإنذارات</span>
                         </button>
                       </div>
-                      <p className="text-xs sm:text-sm text-slate-600">
-                        دخول مباشر لولي الأمر بدون حساب لعرض كشف الدرجات وسجل الغيابات التفصيلي والإنذارات حصراً.
-                      </p>
                     </div>
 
                     {activeLink && (
@@ -1157,7 +1180,7 @@ export function PublicPortal({
                           htmlFor="inquiry-code"
                           className="block text-xs sm:text-sm font-bold text-[#0B1F3A]"
                         >
-                          رقم البطاقة الوطنية للطالب
+                          رقم البطاقة الوطنية
                         </label>
                         <input
                           id="inquiry-code"
@@ -1165,8 +1188,8 @@ export function PublicPortal({
                           inputMode="numeric"
                           value={inquiryCode}
                           onChange={(e) => setInquiryCode(e.target.value)}
-                          placeholder="أدخل رقم الهوية الوطنية للطالب"
-                          className="w-full min-h-[44px] px-4 py-2.5 text-base rounded-lg border border-slate-300 focus:border-[#1E4E8C] tracking-wider tabular-nums font-mono"
+                          placeholder="أدخل رقم البطاقة الوطنية"
+                          className="w-full min-h-[44px] px-4 py-2.5 text-base rounded-lg border border-slate-300 focus:border-[#1E4E8C] tracking-wider tabular-nums font-mono placeholder:tracking-normal placeholder:font-sans"
                           required
                         />
                       </div>
@@ -1233,18 +1256,9 @@ export function PublicPortal({
                 {/* ROLES 3 & 4: TEACHER & MANAGEMENT (ADMIN + ASSISTANTS FULL ACCESS) */}
                 {(entryRole === 'teacher' || entryRole === 'admin') && (
                   <div className="space-y-4">
-                    <div className="space-y-1">
-                      <h2 className="font-display text-xl font-extrabold text-[#0B1F3A]">
-                        {entryRole === 'admin'
-                          ? 'دخول الإدارة (المدير والمعاونون)'
-                          : 'دخول الأستاذ (المدرس)'}
-                      </h2>
-                      <p className="text-xs text-slate-600 leading-relaxed">
-                        {entryRole === 'admin'
-                          ? 'صلاحية إدارة كاملة للمدير والمعاونين: الطلبة، المدرسين، الدرجات، الغيابات، الإنذارات، التبليغات، ومراجعة طلبات تغيير الحسابات.'
-                          : 'دخول مخصص للأستاذ لإدخال الدرجات للمواد والصفوف والشعب المسندة له وإرسال التبليغات لقنواته فقط.'}
-                      </p>
-                    </div>
+                    <h2 className="font-display text-lg font-extrabold text-[#0B1F3A]">
+                      {entryRole === 'admin' ? 'دخول الإدارة' : 'دخول الأستاذ'}
+                    </h2>
 
                     <form onSubmit={handleStaffPasswordLogin} className="space-y-3.5">
                       <div className="space-y-1">
@@ -1362,7 +1376,6 @@ export function PublicPortal({
                   </div>
                 )}
               </div>
-            </div>
           </div>
         </div>
       </section>
@@ -1702,6 +1715,20 @@ export function PublicPortal({
         </div>
       )}
 
+      <SchoolInquiryBot
+        senderRole={entryRole === 'parent' ? 'parent' : 'guest'}
+        context={{
+          schoolName: settings.schoolName,
+          academicYear:
+            academicYears.find((y) => y.id === selectedYearId)?.name || settings.academicYear,
+          publishedAnnouncementsCount: announcements.filter(
+            (a) => a.status === 'published' && (!a.audienceMode || a.audienceMode === 'all')
+          ).length,
+          latestAnnouncementTitle: announcements.find(
+            (a) => a.status === 'published' && (!a.audienceMode || a.audienceMode === 'all')
+          )?.title,
+        }}
+      />
     </main>
   );
 }

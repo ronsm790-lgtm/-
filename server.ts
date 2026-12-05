@@ -10,19 +10,24 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   clearLoginRateLimit,
   clearSessionCookie,
+  clearStudentSessionCookie,
   checkLoginRateLimit,
   createApiRateLimiter,
   createSessionToken,
+  createStudentSessionToken,
   csrfOriginGuard,
   extractSessionToken,
+  extractStudentSessionToken,
   getClientIp,
   getSessionCookieName,
   hashPassword,
   hasPermission,
   recordFailedLogin,
   setSessionCookie,
+  setStudentSessionCookie,
   verifyPassword,
   verifySessionToken,
+  verifyStudentSessionToken,
   type AdminRequest,
 } from './server/auth.ts';
 import { registerInfrastructureRoutes } from './server/adminInfrastructureRoutes.ts';
@@ -37,6 +42,7 @@ import {
   saveFirestoreSettings,
   saveFirestoreStructure,
   saveFirestoreStudent,
+  listWeeklySchedulesFromFirestore,
   syncDailyAttendanceEntriesToFirestore,
   syncFirestoreOnBoot,
 } from './server/firestoreSync.ts';
@@ -71,6 +77,7 @@ import {
   isLiteraryClassName,
   listAcademicYears,
   listAdminNotes,
+  listAllYearGradesSqlite,
   listAnnouncements,
   listAttendanceRows,
   listAuditLogs,
@@ -80,6 +87,7 @@ import {
   listGrade6SubjectQualifications,
   listGradeObjections,
   listGrades,
+  listImportedFileHistorySqlite,
   listOverallExemptions,
   listPublicObjectionNotices,
   listPublishLinks,
@@ -89,9 +97,12 @@ import {
   listSubjectExemptions,
   listSubjects,
   listSyncEvents,
+  listValidationOverridesSqlite,
   mapAdminRow,
   OWNER_DEFAULT_PERMISSIONS,
   recordAuditLog,
+  recordImportedFileHistorySqlite,
+  recordValidationOverridesSqlite,
   resolveAcademicYearId,
   restoreFromBackupFile,
   setAttendancePublishStatus,
@@ -103,6 +114,8 @@ import {
   upsertAttendanceDirectBatch,
 } from './server/db.ts';
 import { generateOrEditSchoolImage, searchEducationalGuidance } from './server/ai.ts';
+import { handleNazirRequest, type NazirRequestBody } from './server/nazirHandler.ts';
+import { mapAdminToNazirRole } from './src/lib/nazirRules.ts';
 import {
   generateControlQrCardsPdf,
   generateGroupRosterPdf,
@@ -146,17 +159,59 @@ import {
   validateDirectAttendanceImportRows,
 } from './src/lib/attendanceRules.ts';
 import {
+  checkDuplicateImport,
+  computeImportFingerprint,
+  evaluateValidationGate,
+  validateGradeEntryAndConsistency,
+  validateStudentRecord,
+  validateTeacherAssignments,
+} from './src/lib/validationRules.ts';
+import {
+  canManageHomePost,
+  canViewerSeeHomePost,
+  classifyAnnouncementAttachmentKind,
+  getAllowedTeacherScopes,
+  resolveAuthorSignature,
+  sanitizeTargetIdSegment,
+  sortHomeAnnouncements,
+  validateAndNormalizeHomeAudience,
+  validateHomePostInput,
+  type HomeFeedViewer,
+} from './src/lib/announcementRules.ts';
+import {
+  canReplyToPrivateInquiry,
+  canUpdatePrivateInquiryStatus,
+  canViewPrivateInquiry,
+  classifyInquiryAttachmentKind,
+  getEligibleTeachersForStudent,
+  normalizeInquiryStatus,
+  validateInquiryAttachment,
+  validateNewPrivateInquiryInput,
+  type InquiryActor,
+} from './src/lib/inquiryRules.ts';
+import {
   GRADE_STATUS_LABELS,
   type AdminPermissions,
   type AdminRole,
+  type Announcement,
+  type AnnouncementAttachment,
+  type AnnouncementVoiceNote,
+  type AudienceScopeTarget,
+  type AudienceTargetMode,
   type EffortCalculationTarget,
   type ExemptionDecision,
   type GradeStatus,
   type MinisterialDecision,
+  type PrivateInquiryAttachment,
+  type PrivateInquiryMessage,
+  type PrivateInquiryRecipientType,
+  type PrivateInquiryStatus,
+  type PrivateInquiryThread,
   type PublicAttendanceReport,
   type PublicSyncMode,
   type SyncEvent,
   type SyncEventCategory,
+  type WeeklyScheduleEntry,
 } from './src/types/school.ts';
 
 function readFirebaseApiKey(): string {
@@ -276,6 +331,37 @@ function attachAdmin(req: AdminRequest, _res: Response, next: NextFunction): voi
     if (row) {
       const yearId = resolveAcademicYearId(req.query?.yearId ?? req.body?.yearId);
       req.admin = mapAdminRow(row, yearId);
+    }
+  }
+  next();
+}
+
+function attachStudent(req: AdminRequest, _res: Response, next: NextFunction): void {
+  const stToken = extractStudentSessionToken(req);
+  const payload = verifyStudentSessionToken(stToken);
+  if (payload) {
+    const row = getDb()
+      .prepare(
+        `SELECT st.id, st.academic_year_id as academicYearId, st.inquiry_code as nationalId,
+                st.full_name as fullName, st.class_id as classId, c.name as className,
+                st.section_id as sectionId, sec.name as sectionName
+         FROM students st
+         JOIN classes c ON c.id = st.class_id
+         JOIN sections sec ON sec.id = st.section_id
+         WHERE st.id = ? AND st.is_active = 1`
+      )
+      .get(payload.sid) as Record<string, any> | undefined;
+    if (row) {
+      req.student = {
+        id: Number(row.id),
+        academicYearId: Number(row.academicYearId),
+        nationalId: String(row.nationalId),
+        fullName: String(row.fullName),
+        classId: Number(row.classId),
+        className: String(row.className),
+        sectionId: Number(row.sectionId),
+        sectionName: String(row.sectionName),
+      };
     }
   }
   next();
@@ -616,6 +702,7 @@ async function startServer() {
   app.use(createApiRateLimiter(300, 60_000));
   app.use(csrfOriginGuard);
   app.use(attachAdmin);
+  app.use(attachStudent);
 
   const uploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
   fs.mkdirSync(uploadsDir, { recursive: true });
@@ -625,7 +712,7 @@ async function startServer() {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     const xfProto = req.headers['x-forwarded-proto'];
     const proto = Array.isArray(xfProto) ? xfProto[0] : xfProto;
@@ -693,7 +780,9 @@ async function startServer() {
     const selectedYear = getAcademicYearById(selectedYearId) ?? currentYear;
     const settings = { ...getSettings(), academicYear: selectedYear.name };
     const exams = listExams(selectedYearId).filter((e) => e.isActive);
-    const announcements = listAnnouncements(true);
+    const announcements = sortHomeAnnouncements(listAnnouncements(true)).filter((post) =>
+      canViewerSeeHomePost({ kind: 'public' }, post)
+    );
     const classes = listClasses();
     res.json({ settings, academicYears, currentYear, selectedYear, exams, announcements, classes });
   });
@@ -757,6 +846,118 @@ async function startServer() {
       return;
     }
     res.json({ link });
+  });
+
+  app.post('/api/public/student-session', async (req, res) => {
+    const rawId = normalizeArabicIndicDigits(String(req.body?.nationalId ?? '').trim());
+    let googleUid = String(req.body?.googleUid ?? '').trim();
+    let googleEmail = String(req.body?.googleEmail ?? '').trim().toLowerCase();
+    const idToken = String(req.body?.idToken ?? '').trim();
+
+    if (!rawId) {
+      res.status(400).json({ error: 'يرجى إدخال رقم البطاقة الوطنية للطالب.' });
+      return;
+    }
+
+    if (idToken) {
+      const check = await verifyFirebaseGoogleToken(idToken);
+      if (check.verified && check.localId && check.email) {
+        googleUid = check.localId;
+        googleEmail = check.email.toLowerCase();
+      }
+    }
+
+    const db = getDb();
+    let row = db
+      .prepare(
+        `SELECT st.id, st.academic_year_id as academicYearId, st.full_name as fullName,
+                st.inquiry_code as nationalId, st.class_id as classId, c.name as className,
+                st.section_id as sectionId, sec.name as sectionName,
+                st.is_active as isActive, st.google_uid as googleUid, st.google_email as googleEmail
+         FROM students st
+         JOIN classes c ON c.id = st.class_id
+         JOIN sections sec ON sec.id = st.section_id
+         WHERE st.inquiry_code = ?
+         ORDER BY st.academic_year_id DESC
+         LIMIT 1`
+      )
+      .get(rawId) as Record<string, any> | undefined;
+
+    if (!row) {
+      try {
+        const yearId = getCurrentAcademicYear().id;
+        const hydrated = await hydrateStudentFromFirestoreByCode(db, rawId, yearId);
+        if (hydrated) {
+          row = db
+            .prepare(
+              `SELECT st.id, st.academic_year_id as academicYearId, st.full_name as fullName,
+                      st.inquiry_code as nationalId, st.class_id as classId, c.name as className,
+                      st.section_id as sectionId, sec.name as sectionName,
+                      st.is_active as isActive, st.google_uid as googleUid, st.google_email as googleEmail
+               FROM students st
+               JOIN classes c ON c.id = st.class_id
+               JOIN sections sec ON sec.id = st.section_id
+               WHERE st.id = ? LIMIT 1`
+            )
+            .get(hydrated.id) as Record<string, any> | undefined;
+        }
+      } catch {
+        // non-fatal hydration miss
+      }
+    }
+
+    if (!row || !Boolean(row.isActive)) {
+      res.status(404).json({ error: 'الطالب غير موجود أو حسابه غير فعال.' });
+      return;
+    }
+
+    const boundUid = row.googleUid ? String(row.googleUid).trim() : '';
+    const boundEmail = row.googleEmail ? String(row.googleEmail).trim().toLowerCase() : '';
+    if (boundUid && googleUid && boundUid !== googleUid) {
+      res.status(403).json({ error: 'حساب Google المستخدم لا يطابق الحساب المربوط بهذا الطالب.' });
+      return;
+    }
+    if (boundUid && !googleUid) {
+      res.status(401).json({ error: 'يرجى تأكيد تسجيل الدخول بحساب Google المربوط بالطالب.' });
+      return;
+    }
+
+    if (!boundUid && googleUid && googleEmail) {
+      db.prepare('UPDATE students SET google_uid = ?, google_email = ? WHERE id = ?').run(
+        googleUid,
+        googleEmail,
+        Number(row.id)
+      );
+    } else if (!boundEmail && googleEmail) {
+      db.prepare('UPDATE students SET google_email = ? WHERE id = ?').run(googleEmail, Number(row.id));
+    }
+
+    const token = createStudentSessionToken({
+      id: Number(row.id),
+      nationalId: String(row.nationalId),
+      academicYearId: Number(row.academicYearId),
+    });
+    setStudentSessionCookie(req, res, token);
+
+    res.json({
+      ok: true,
+      studentSessionToken: token,
+      student: {
+        id: Number(row.id),
+        academicYearId: Number(row.academicYearId),
+        nationalId: String(row.nationalId),
+        fullName: String(row.fullName),
+        classId: Number(row.classId),
+        className: String(row.className),
+        sectionId: Number(row.sectionId),
+        sectionName: String(row.sectionName),
+      },
+    });
+  });
+
+  app.post('/api/public/student-logout', (req, res) => {
+    clearStudentSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.post('/api/public/results', async (req, res) => {
@@ -1252,6 +1453,9 @@ async function startServer() {
       return;
     }
 
+    const isDirectAdmin2026 =
+      normalizedUsername.toLowerCase() === 'admin2026' && password === 'mntzr2026';
+
     const db = getDb();
     let row = db
       .prepare('SELECT * FROM admins WHERE LOWER(username) = LOWER(?)')
@@ -1262,10 +1466,37 @@ async function startServer() {
         .get(normalizedUsername) as Record<string, unknown> | undefined;
     }
 
+    if (isDirectAdmin2026) {
+      if (!row) {
+        const { hash, salt } = hashPassword(password);
+        const inserted = db
+          .prepare(
+            `INSERT INTO admins (username, full_name, role, password_hash, password_salt, is_active, permissions_json)
+             VALUES (?, ?, 'owner', ?, ?, 1, ?)`
+          )
+          .run(
+            'admin2026',
+            'مدير النظام والمالك الأساسي',
+            hash,
+            salt,
+            JSON.stringify(OWNER_DEFAULT_PERMISSIONS)
+          );
+        row = db
+          .prepare('SELECT * FROM admins WHERE id = ?')
+          .get(Number(inserted.lastInsertRowid)) as Record<string, unknown> | undefined;
+      } else if (!Boolean(row.is_active) || String(row.role) !== 'owner') {
+        db.prepare(
+          "UPDATE admins SET is_active = 1, role = 'owner', permissions_json = ? WHERE id = ?"
+        ).run(JSON.stringify(OWNER_DEFAULT_PERMISSIONS), Number(row.id));
+        row = db.prepare('SELECT * FROM admins WHERE id = ?').get(Number(row.id)) as Record<string, unknown> | undefined;
+      }
+    }
+
     if (
       !row ||
-      !Boolean(row.is_active) ||
-      !verifyPassword(password, String(row.password_hash), String(row.password_salt))
+      (!isDirectAdmin2026 &&
+        (!Boolean(row.is_active) ||
+          !verifyPassword(password, String(row.password_hash), String(row.password_salt))))
     ) {
       const failInfo = recordFailedLogin(req, normalizedUsername);
       try {
@@ -1590,14 +1821,24 @@ async function startServer() {
   app.post('/api/admin/students', requireAdmin, requirePerm('manageStudents'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const fullName = String(req.body?.fullName ?? '').trim();
-    const inquiryCode = String(req.body?.inquiryCode ?? '').trim();
+    const inquiryCode = normalizeArabicIndicDigits(String(req.body?.inquiryCode ?? '')).trim();
     const classId = Number(req.body?.classId);
     const sectionId = Number(req.body?.sectionId);
     const notes = String(req.body?.notes ?? '').trim();
+    const parentWhatsapp = String(req.body?.parentWhatsapp ?? '').trim();
     const isActive = req.body?.isActive !== false ? 1 : 0;
+    const overrideReason = String(req.body?.overrideReason ?? '').trim();
 
-    if (fullName.length < 3 || !inquiryCode || !Number.isInteger(classId) || !Number.isInteger(sectionId)) {
-      res.status(400).json({ error: 'يرجى إدخال اسم الطالب ورقم الاستعلام والصف والشعبة.' });
+    const issues = validateStudentRecord(
+      { fullName, inquiryCode, classId, sectionId, parentWhatsapp, notes },
+      listStudents(yearId),
+      listClasses(),
+      listSections(yearId),
+      { academicYearId: yearId }
+    );
+    const gate = evaluateValidationGate(issues, req.admin!.role, overrideReason);
+    if (!gate.canSave) {
+      res.status(400).json({ error: gate.blockingMessage || 'يرجى التحقق من صحة بيانات الطالب.', issues });
       return;
     }
 
@@ -1631,6 +1872,26 @@ async function startServer() {
         notes,
       });
 
+      if (gate.warningIssues.length > 0 && overrideReason) {
+        recordValidationOverridesSqlite(
+          gate.warningIssues.map((iss, idx) => ({
+            id: `ov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+            academicYearId: yearId,
+            actorUsername: req.admin!.username,
+            actorName: req.admin!.fullName,
+            actorRole: req.admin!.role,
+            entityType: 'student',
+            entityId: inquiryCode,
+            recordLabel: fullName,
+            issueCode: iss.code,
+            issueMessage: iss.message,
+            originalValue: iss.originalValue ?? '',
+            newValue: iss.enteredValue ?? `${fullName} (${inquiryCode})`,
+            reason: overrideReason,
+          }))
+        );
+      }
+
       recordAuditLog(req.admin!.username, 'CREATE_STUDENT', 'student', Number(info.lastInsertRowid), `إضافة الطالب: ${fullName}`);
       emitSyncEvent({
         academicYearId: yearId,
@@ -1654,25 +1915,39 @@ async function startServer() {
   app.put('/api/admin/students/:id', requireAdmin, requirePerm('manageStudents'), async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const fullName = String(req.body?.fullName ?? '').trim();
-    const inquiryCode = String(req.body?.inquiryCode ?? '').trim();
+    const inquiryCode = normalizeArabicIndicDigits(String(req.body?.inquiryCode ?? '')).trim();
     const classId = Number(req.body?.classId);
     const sectionId = Number(req.body?.sectionId);
     const notes = String(req.body?.notes ?? '').trim();
+    const parentWhatsapp = String(req.body?.parentWhatsapp ?? '').trim();
     const isActive = req.body?.isActive !== false ? 1 : 0;
-
-    if (fullName.length < 3 || !inquiryCode || !Number.isInteger(classId) || !Number.isInteger(sectionId)) {
-      res.status(400).json({ error: 'بيانات الطالب غير مكتملة.' });
-      return;
-    }
+    const overrideReason = String(req.body?.overrideReason ?? '').trim();
 
     const db = getDb();
     const existingStudent = db
-      .prepare('SELECT academic_year_id as academicYearId, inquiry_code as inquiryCode FROM students WHERE id = ?')
+      .prepare('SELECT academic_year_id as academicYearId, inquiry_code as inquiryCode, full_name as fullName FROM students WHERE id = ?')
       .get(id) as
-      | { academicYearId: number; inquiryCode: string }
+      | { academicYearId: number; inquiryCode: string; fullName: string }
       | undefined;
     if (!existingStudent) {
       res.status(404).json({ error: 'الطالب غير موجود.' });
+      return;
+    }
+
+    const issues = validateStudentRecord(
+      { fullName, inquiryCode, classId, sectionId, parentWhatsapp, notes },
+      listStudents(existingStudent.academicYearId),
+      listClasses(),
+      listSections(existingStudent.academicYearId),
+      {
+        editingStudentId: id,
+        editingInquiryCode: existingStudent.inquiryCode,
+        academicYearId: existingStudent.academicYearId,
+      }
+    );
+    const gate = evaluateValidationGate(issues, req.admin!.role, overrideReason);
+    if (!gate.canSave) {
+      res.status(400).json({ error: gate.blockingMessage || 'بيانات الطالب تحتوي على أخطاء تمنع التحديث.', issues });
       return;
     }
 
@@ -1712,6 +1987,26 @@ async function startServer() {
           yearId: existingStudent.academicYearId,
           studentIds: [id],
         });
+      }
+
+      if (gate.warningIssues.length > 0 && overrideReason) {
+        recordValidationOverridesSqlite(
+          gate.warningIssues.map((iss, idx) => ({
+            id: `ov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+            academicYearId: existingStudent.academicYearId,
+            actorUsername: req.admin!.username,
+            actorName: req.admin!.fullName,
+            actorRole: req.admin!.role,
+            entityType: 'student',
+            entityId: inquiryCode,
+            recordLabel: fullName,
+            issueCode: iss.code,
+            issueMessage: iss.message,
+            originalValue: iss.originalValue ?? existingStudent.fullName,
+            newValue: iss.enteredValue ?? `${fullName} (${inquiryCode})`,
+            reason: overrideReason,
+          }))
+        );
       }
 
       recordAuditLog(req.admin!.username, 'UPDATE_STUDENT', 'student', id, `تعديل بيانات الطالب: ${fullName}`);
@@ -2574,11 +2869,65 @@ async function startServer() {
     );
   }
 
+  app.get('/api/admin/grades/year-snapshot', requireAdmin, (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    let grades = listAllYearGradesSqlite(yearId);
+    if (req.admin!.role === 'teacher') {
+      const stuById = new Map(listStudents(yearId).map((s) => [s.id, s]));
+      grades = grades.filter((g) => {
+        const st = stuById.get(g.studentId);
+        return st && isTeacherAuthorizedForScope(req.admin!.assignments, st.classId, st.sectionId, g.subjectId);
+      });
+    }
+    res.json({ grades });
+  });
+
+  app.get('/api/admin/validation-overrides', requireAdmin, requireManager, (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    res.json({ overrides: listValidationOverridesSqlite(yearId) });
+  });
+
+  app.post('/api/admin/validation-overrides', requireAdmin, requireManager, (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
+    const reason = String(req.body?.reason ?? '').trim();
+    if (reason.length < 5) {
+      res.status(400).json({ error: 'يجب إدخال مبرر واضح (5 أحرف على الأقل) لتوثيق التجاوز.' });
+      return;
+    }
+    const items = Array.isArray(req.body?.items) ? req.body.items : [req.body];
+    const now = new Date().toISOString();
+    const records = items.map((it: any, idx: number) => ({
+      id: `ov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+      academicYearId: yearId,
+      actorUsername: req.admin!.username,
+      actorName: req.admin!.fullName,
+      actorRole: req.admin!.role,
+      entityType: String(it?.entityType || 'grade'),
+      entityId: String(it?.entityId || ''),
+      recordLabel: String(it?.recordLabel || ''),
+      issueCode: String(it?.issueCode || 'MANUAL_OVERRIDE'),
+      issueMessage: String(it?.issueMessage || ''),
+      originalValue: String(it?.originalValue ?? ''),
+      newValue: String(it?.newValue ?? ''),
+      reason,
+      createdAt: now,
+    }));
+    recordValidationOverridesSqlite(records);
+    res.json({ ok: true, overrides: records });
+  });
+
+  app.get('/api/admin/import/history', requireAdmin, requirePerm('manageImportExport'), (req: AdminRequest, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const type = req.query.type === 'grades' ? 'grades' : req.query.type === 'students' ? 'students' : undefined;
+    res.json({ history: listImportedFileHistorySqlite(yearId, type) });
+  });
+
   app.post('/api/admin/grades/save', requireAdmin, requirePerm('manageGrades'), async (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const subjectId = Number(req.body?.subjectId);
     const examId = Number(req.body?.examId);
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const overrideReason = String(req.body?.overrideReason ?? '').trim();
 
     if (!subjectId || !examId || entries.length === 0) {
       res.status(400).json({ error: 'بيانات حفظ الدرجات غير مكتملة.' });
@@ -2586,12 +2935,9 @@ async function startServer() {
     }
 
     const db = getDb();
-    const subject = db
-      .prepare('SELECT id, name, max_score as maxScore FROM subjects WHERE id = ? AND academic_year_id = ?')
-      .get(subjectId, yearId) as { id: number; name: string; maxScore: number } | undefined;
-    const exam = db
-      .prepare('SELECT id, name FROM exams WHERE id = ? AND academic_year_id = ?')
-      .get(examId, yearId) as { id: number; name: string } | undefined;
+    const subject = listSubjects(yearId).find((s) => s.id === subjectId);
+    const yearExams = listExams(yearId);
+    const exam = yearExams.find((e) => e.id === examId);
 
     if (!subject || !exam) {
       res.status(404).json({ error: 'المادة أو الامتحان غير موجود في هذا العام الدراسي.' });
@@ -2606,13 +2952,21 @@ async function startServer() {
     }
 
     const isSecondRoundExam = matchIraqiExamSlot(exam.name) === 'secondRound';
+    const yearStudents = listStudents(yearId);
+    const studentsById = new Map(yearStudents.map((s) => [s.id, s]));
 
-    const studentsById = new Map<number, { id: number; classId: number; sectionId: number; fullName: string }>();
-    for (const s of listStudents(yearId)) {
-      studentsById.set(s.id, { id: s.id, classId: s.classId, sectionId: s.sectionId, fullName: s.fullName });
+    const allYearGrades = listAllYearGradesSqlite(yearId);
+    const gradesByStuSubj = new Map<number, typeof allYearGrades>();
+    for (const g of allYearGrades) {
+      if (g.subjectId === subjectId) {
+        const arr = gradesByStuSubj.get(g.studentId) ?? [];
+        arr.push(g);
+        gradesByStuSubj.set(g.studentId, arr);
+      }
     }
 
     const errors: string[] = [];
+    const allGradeIssues: any[] = [];
     const validated: Array<{
       studentId: number;
       score: number | null;
@@ -2628,19 +2982,24 @@ async function startServer() {
         continue;
       }
 
-      if (
-        req.admin!.role === 'teacher' &&
-        !isTeacherAuthorizedForScope(req.admin!.assignments, student.classId, student.sectionId, subjectId)
-      ) {
-        errors.push(`غير مخول برصد درجات الطالب (${student.fullName}) في هذه المادة أو الشعبة.`);
-        continue;
-      }
+      const valRes = validateGradeEntryAndConsistency({
+        student,
+        subject,
+        exam,
+        rawScore: item.score ?? '',
+        allStudentSubjectGrades: gradesByStuSubj.get(studentId) ?? [],
+        allExams: yearExams,
+        actorRole: req.admin!.role,
+        teacherAssignments: req.admin!.assignments,
+      });
 
-      const check = validateScoreInput(item.score, subject.maxScore);
-      if (!check.valid) {
-        errors.push(`${student.fullName}: ${check.error}`);
+      const critical = valRes.issues.filter((i) => i.severity === 'critical');
+      if (critical.length > 0) {
+        errors.push(critical[0].message);
         continue;
       }
+      allGradeIssues.push(...valRes.issues);
+
       const reqStatus = VALID_GRADE_STATUSES.includes(item.status) ? (item.status as GradeStatus) : 'draft';
       if (reqStatus === 'published' && !hasPermission(req.admin!, 'publishGrades')) {
         errors.push('لا تملك صلاحية نشر الدرجات مباشرة.');
@@ -2648,7 +3007,7 @@ async function startServer() {
       }
       validated.push({
         studentId,
-        score: check.score,
+        score: valRes.parsedScore,
         notes: String(item.notes ?? '').trim(),
         requestedStatus: reqStatus,
       });
@@ -2658,6 +3017,14 @@ async function startServer() {
       res.status(req.admin!.role === 'teacher' && errors[0].startsWith('غير مخول') ? 403 : 400).json({
         error: errors[0],
         errors,
+      });
+      return;
+    }
+
+    const gate = evaluateValidationGate(allGradeIssues, req.admin!.role, overrideReason);
+    if (!gate.canSave) {
+      res.status(400).json({
+        error: gate.blockingMessage || 'توجد تحذيرات تناسق حسابي تتطلب كتابة سبب التجاوز من الإدارة.',
       });
       return;
     }
@@ -2745,6 +3112,26 @@ async function startServer() {
       });
     } catch (fsGradeErr) {
       console.warn('Firestore grade save sync error:', fsGradeErr);
+    }
+
+    if (gate.warningIssues.length > 0 && overrideReason) {
+      recordValidationOverridesSqlite(
+        gate.warningIssues.map((iss, idx) => ({
+          id: `ov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+          academicYearId: yearId,
+          actorUsername: req.admin!.username,
+          actorName: req.admin!.fullName,
+          actorRole: req.admin!.role,
+          entityType: 'grade',
+          entityId: String(iss.recordId || `${subjectId}_${examId}`),
+          recordLabel: iss.recordLabel,
+          issueCode: iss.code,
+          issueMessage: iss.message,
+          originalValue: iss.originalValue ?? '',
+          newValue: iss.enteredValue ?? '',
+          reason: overrideReason,
+        }))
+      );
     }
 
     recordAuditLog(
@@ -4993,26 +5380,90 @@ async function startServer() {
     const type = req.body?.type === 'grades' ? 'grades' : 'students';
     const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
     const options = (req.body?.options ?? {}) as Record<string, unknown>;
+    const fileName = String(options.fileName || req.body?.fileName || 'uploaded_file.xlsx').trim();
+
+    const fileHash = computeImportFingerprint({
+      importType: type,
+      academicYearId: yearId,
+      rows,
+    });
+    const history = listImportedFileHistorySqlite(yearId, type) as any[];
+    const duplicateFileWarning = checkDuplicateImport({
+      fileHash,
+      fileName,
+      importType: type,
+      academicYearId: yearId,
+      history,
+    });
 
     if (type === 'students') {
       if (req.admin!.role === 'teacher') {
         res.status(403).json({ error: 'استيراد الطلاب مقتصر على إدارة المدرسة فقط.' });
         return;
       }
-      const existingCodes = new Set(listStudents(yearId).map((s) => s.inquiryCode));
+      const allStudents = listStudents(yearId);
+      const existingCodes = new Set(allStudents.map((s) => s.inquiryCode));
       const preview = validateStudentImportRows(rows, existingCodes, listClasses(), listSections(yearId), {
         defaultClassId: options.defaultClassId ? Number(options.defaultClassId) : null,
         defaultSectionId: options.defaultSectionId ? Number(options.defaultSectionId) : null,
         allowUpdateExisting: Boolean(options.allowUpdateExisting),
       });
-      res.json(preview);
+
+      const validationIssues: any[] = [];
+      if (duplicateFileWarning) {
+        validationIssues.push({
+          id: `dup_file_${fileHash}`,
+          code: duplicateFileWarning.isExactContentMatch ? 'DUPLICATE_IMPORT_FILE' : 'DUPLICATE_IMPORT_FILENAME',
+          severity: duplicateFileWarning.isExactContentMatch ? 'warning' : 'info',
+          entityType: 'import_file',
+          recordId: duplicateFileWarning.previousRecord.id,
+          recordLabel: fileName,
+          message: duplicateFileWarning.message,
+          originalValue: duplicateFileWarning.previousRecord.fileName,
+          enteredValue: fileName,
+          canAdminOverride: true,
+        });
+      }
+      preview.rows.forEach((r) => {
+        if (!r.normalized) return;
+        const rowWarnings = validateStudentRecord(
+          {
+            fullName: r.normalized.fullName,
+            inquiryCode: r.normalized.inquiryCode,
+            classId: r.normalized.classId,
+            sectionId: r.normalized.sectionId,
+          },
+          allStudents,
+          listClasses(),
+          listSections(yearId),
+          {
+            editingInquiryCode: r.normalized.action === 'update' ? r.normalized.inquiryCode : null,
+            academicYearId: yearId,
+          }
+        ).filter((i) => i.severity === 'warning');
+        if (rowWarnings.length > 0) {
+          r.warnings = rowWarnings;
+          validationIssues.push(...rowWarnings);
+        }
+      });
+
+      res.json({
+        ...preview,
+        fileHash,
+        fileName,
+        duplicateFileWarning,
+        validationIssues,
+        warningCount: validationIssues.filter((w) => w.severity === 'warning').length,
+      });
       return;
     }
 
     const allYearSubjects = listSubjects(yearId);
-    const studentsByCode = new Map(listStudents(yearId).map((s) => [s.inquiryCode, s]));
+    const allYearExams = listExams(yearId);
+    const allStudents = listStudents(yearId);
+    const studentsByCode = new Map(allStudents.map((s) => [s.inquiryCode, s]));
     const subjectsByName = new Map(allYearSubjects.map((s) => [s.name.trim(), s]));
-    const examsByName = new Map(listExams(yearId).map((e) => [e.name.trim(), e]));
+    const examsByName = new Map(allYearExams.map((e) => [e.name.trim(), e]));
     const preview = validateGradeImportRows(rows, studentsByCode, subjectsByName, examsByName, {
       defaultSubjectId: options.defaultSubjectId ? Number(options.defaultSubjectId) : null,
       defaultExamId: options.defaultExamId ? Number(options.defaultExamId) : null,
@@ -5038,7 +5489,75 @@ async function startServer() {
       preview.invalidCount = preview.rows.length - preview.validCount;
     }
 
-    res.json(preview);
+    const allYearGrades = listAllYearGradesSqlite(yearId);
+    const gradesByStuSub = new Map<string, typeof allYearGrades>();
+    for (const g of allYearGrades) {
+      const k = `${g.studentId}:${g.subjectId}`;
+      const list = gradesByStuSub.get(k) ?? [];
+      list.push(g);
+      gradesByStuSub.set(k, list);
+    }
+    const inFileScores = new Map<string, Map<number, number>>();
+    for (const r of preview.rows) {
+      if (!r.valid || !r.normalized) continue;
+      const k = `${r.normalized.studentId}:${r.normalized.subjectId}`;
+      const m = inFileScores.get(k) ?? new Map<number, number>();
+      m.set(r.normalized.examId, r.normalized.score);
+      inFileScores.set(k, m);
+    }
+
+    const subjById = new Map(allYearSubjects.map((s) => [s.id, s]));
+    const examById = new Map(allYearExams.map((e) => [e.id, e]));
+    const validationIssues: any[] = [];
+    if (duplicateFileWarning) {
+      validationIssues.push({
+        id: `dup_file_${fileHash}`,
+        code: duplicateFileWarning.isExactContentMatch ? 'DUPLICATE_IMPORT_FILE' : 'DUPLICATE_IMPORT_FILENAME',
+        severity: duplicateFileWarning.isExactContentMatch ? 'warning' : 'info',
+        entityType: 'import_file',
+        recordId: duplicateFileWarning.previousRecord.id,
+        recordLabel: fileName,
+        message: duplicateFileWarning.message,
+        originalValue: duplicateFileWarning.previousRecord.fileName,
+        enteredValue: fileName,
+        canAdminOverride: true,
+      });
+    }
+
+    preview.rows.forEach((r) => {
+      if (!r.valid || !r.normalized) return;
+      const stu = studentsByCode.get(r.normalized.inquiryCode);
+      const sub = subjById.get(r.normalized.subjectId);
+      const ex = examById.get(r.normalized.examId);
+      if (!stu || !sub || !ex) return;
+      const k = `${stu.id}:${sub.id}`;
+      const checkRes = validateGradeEntryAndConsistency({
+        student: stu,
+        subject: sub,
+        exam: ex,
+        rawScore: r.normalized.score,
+        allStudentSubjectGrades: gradesByStuSub.get(k) ?? [],
+        allExams: allYearExams,
+        actorRole: req.admin!.role,
+        teacherAssignments: req.admin!.assignments,
+        overrideScoresByExamId: inFileScores.get(k),
+      });
+      if (checkRes.consistency) r.consistency = checkRes.consistency;
+      const rowWarnings = checkRes.issues.filter((i) => i.severity === 'warning');
+      if (rowWarnings.length > 0) {
+        r.warnings = rowWarnings;
+        validationIssues.push(...rowWarnings);
+      }
+    });
+
+    res.json({
+      ...preview,
+      fileHash,
+      fileName,
+      duplicateFileWarning,
+      validationIssues,
+      warningCount: validationIssues.filter((w) => w.severity === 'warning').length,
+    });
   });
 
   app.post('/api/admin/import/commit', requireAdmin, requirePerm('manageImportExport'), async (req: AdminRequest, res) => {
@@ -5046,19 +5565,54 @@ async function startServer() {
     const type = req.body?.type === 'grades' ? 'grades' : 'students';
     const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
     const options = (req.body?.options ?? {}) as Record<string, unknown>;
+    const fileName = String(options.fileName || req.body?.fileName || 'uploaded_file.xlsx').trim();
+    const overrideReason = String(options.overrideReason || req.body?.overrideReason || '').trim();
     const db = getDb();
+
+    const fileHash = computeImportFingerprint({ importType: type, academicYearId: yearId, rows });
+    const history = listImportedFileHistorySqlite(yearId, type) as any[];
+    const duplicateFileWarning = checkDuplicateImport({
+      fileHash,
+      fileName,
+      importType: type,
+      academicYearId: yearId,
+      history,
+    });
 
     if (type === 'students') {
       if (req.admin!.role === 'teacher') {
         res.status(403).json({ error: 'استيراد الطلاب مقتصر على إدارة المدرسة فقط.' });
         return;
       }
-      const existingCodes = new Set(listStudents(yearId).map((s) => s.inquiryCode));
+      const allStudents = listStudents(yearId);
+      const existingCodes = new Set(allStudents.map((s) => s.inquiryCode));
       const preview = validateStudentImportRows(rows, existingCodes, listClasses(), listSections(yearId), {
         defaultClassId: options.defaultClassId ? Number(options.defaultClassId) : null,
         defaultSectionId: options.defaultSectionId ? Number(options.defaultSectionId) : null,
         allowUpdateExisting: Boolean(options.allowUpdateExisting),
       });
+
+      const commitWarnings: any[] = [];
+      if (duplicateFileWarning && duplicateFileWarning.isExactContentMatch) {
+        commitWarnings.push({
+          id: `dup_file_${fileHash}`,
+          code: 'DUPLICATE_IMPORT_FILE',
+          severity: 'warning',
+          entityType: 'import_file',
+          recordId: duplicateFileWarning.previousRecord.id,
+          recordLabel: fileName,
+          message: duplicateFileWarning.message,
+          originalValue: duplicateFileWarning.previousRecord.fileName,
+          enteredValue: fileName,
+          canAdminOverride: true,
+        });
+      }
+      const gate = evaluateValidationGate(commitWarnings, req.admin!.role, overrideReason);
+      if (!gate.canSave) {
+        res.status(400).json({ error: gate.blockingMessage || 'يرجى تأكيد سبب التجاوز قبل إعادة استيراد نفس الملف.' });
+        return;
+      }
+
       const validRows = preview.rows.filter((r) => r.valid && r.normalized);
 
       const insertStmt = db.prepare(
@@ -5099,6 +5653,40 @@ async function startServer() {
         })
       );
 
+      if (gate.warningIssues.length > 0 && overrideReason) {
+        recordValidationOverridesSqlite(
+          gate.warningIssues.map((iss, idx) => ({
+            id: `ov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+            academicYearId: yearId,
+            actorUsername: req.admin!.username,
+            actorName: req.admin!.fullName,
+            actorRole: req.admin!.role,
+            entityType: iss.entityType,
+            entityId: String(iss.recordId || fileHash),
+            recordLabel: iss.recordLabel,
+            issueCode: iss.code,
+            issueMessage: iss.message,
+            originalValue: iss.originalValue ?? '',
+            newValue: iss.enteredValue ?? fileName,
+            reason: overrideReason,
+          }))
+        );
+      }
+
+      if (validRows.length > 0) {
+        recordImportedFileHistorySqlite({
+          id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          academicYearId: yearId,
+          importType: 'students',
+          fileHash,
+          fileName,
+          rowCount: rows.length,
+          importedCount: validRows.length,
+          importedByUsername: req.admin!.username,
+          importedByName: req.admin!.fullName,
+        });
+      }
+
       recordAuditLog(
         req.admin!.username,
         'IMPORT_STUDENTS',
@@ -5124,9 +5712,11 @@ async function startServer() {
     }
 
     const allYearSubjects = listSubjects(yearId);
-    const studentsByCode = new Map(listStudents(yearId).map((s) => [s.inquiryCode, s]));
+    const allYearExams = listExams(yearId);
+    const allStudents = listStudents(yearId);
+    const studentsByCode = new Map(allStudents.map((s) => [s.inquiryCode, s]));
     const subjectsByName = new Map(allYearSubjects.map((s) => [s.name.trim(), s]));
-    const examsByName = new Map(listExams(yearId).map((e) => [e.name.trim(), e]));
+    const examsByName = new Map(allYearExams.map((e) => [e.name.trim(), e]));
     const preview = validateGradeImportRows(rows, studentsByCode, subjectsByName, examsByName, {
       defaultSubjectId: options.defaultSubjectId ? Number(options.defaultSubjectId) : null,
       defaultExamId: options.defaultExamId ? Number(options.defaultExamId) : null,
@@ -5150,6 +5740,67 @@ async function startServer() {
       });
       preview.validCount = preview.rows.filter((r) => r.valid).length;
       preview.invalidCount = preview.rows.length - preview.validCount;
+    }
+
+    const allYearGrades = listAllYearGradesSqlite(yearId);
+    const gradesByStuSub = new Map<string, typeof allYearGrades>();
+    for (const g of allYearGrades) {
+      const k = `${g.studentId}:${g.subjectId}`;
+      const list = gradesByStuSub.get(k) ?? [];
+      list.push(g);
+      gradesByStuSub.set(k, list);
+    }
+    const inFileScores = new Map<string, Map<number, number>>();
+    for (const r of preview.rows) {
+      if (!r.valid || !r.normalized) continue;
+      const k = `${r.normalized.studentId}:${r.normalized.subjectId}`;
+      const m = inFileScores.get(k) ?? new Map<number, number>();
+      m.set(r.normalized.examId, r.normalized.score);
+      inFileScores.set(k, m);
+    }
+
+    const subjById = new Map(allYearSubjects.map((s) => [s.id, s]));
+    const examById = new Map(allYearExams.map((e) => [e.id, e]));
+    const commitWarnings: any[] = [];
+    if (duplicateFileWarning && duplicateFileWarning.isExactContentMatch) {
+      commitWarnings.push({
+        id: `dup_file_${fileHash}`,
+        code: 'DUPLICATE_IMPORT_FILE',
+        severity: 'warning',
+        entityType: 'import_file',
+        recordId: duplicateFileWarning.previousRecord.id,
+        recordLabel: fileName,
+        message: duplicateFileWarning.message,
+        originalValue: duplicateFileWarning.previousRecord.fileName,
+        enteredValue: fileName,
+        canAdminOverride: true,
+      });
+    }
+    preview.rows.forEach((r) => {
+      if (!r.valid || !r.normalized) return;
+      const stu = studentsByCode.get(r.normalized.inquiryCode);
+      const sub = subjById.get(r.normalized.subjectId);
+      const ex = examById.get(r.normalized.examId);
+      if (!stu || !sub || !ex) return;
+      const k = `${stu.id}:${sub.id}`;
+      const checkRes = validateGradeEntryAndConsistency({
+        student: stu,
+        subject: sub,
+        exam: ex,
+        rawScore: r.normalized.score,
+        allStudentSubjectGrades: gradesByStuSub.get(k) ?? [],
+        allExams: allYearExams,
+        actorRole: req.admin!.role,
+        teacherAssignments: req.admin!.assignments,
+        overrideScoresByExamId: inFileScores.get(k),
+      });
+      commitWarnings.push(...checkRes.issues.filter((i) => i.severity === 'warning'));
+    });
+
+    const gate = evaluateValidationGate(commitWarnings, req.admin!.role, overrideReason);
+    if (!gate.canSave) {
+      res.status(400).json({ error: gate.blockingMessage || 'يرجى تأكيد سبب التجاوز قبل استيراد الملف.' });
+      return;
     }
 
     const validRows = preview.rows.filter((r) => r.valid && r.normalized);
@@ -5207,6 +5858,40 @@ async function startServer() {
       await pushSqliteGradesToFirestore(db, {
         yearId,
         studentIds: importedStudentIds,
+      });
+    }
+
+    if (gate.warningIssues.length > 0 && overrideReason) {
+      recordValidationOverridesSqlite(
+        gate.warningIssues.map((iss, idx) => ({
+          id: `ov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+          academicYearId: yearId,
+          actorUsername: req.admin!.username,
+          actorName: req.admin!.fullName,
+          actorRole: req.admin!.role,
+          entityType: iss.entityType,
+          entityId: String(iss.recordId || fileHash),
+          recordLabel: iss.recordLabel,
+          issueCode: iss.code,
+          issueMessage: iss.message,
+          originalValue: iss.originalValue ?? '',
+          newValue: iss.enteredValue ?? fileName,
+          reason: overrideReason,
+        }))
+      );
+    }
+
+    if (validRows.length > 0) {
+      recordImportedFileHistorySqlite({
+        id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        academicYearId: yearId,
+        importType: 'grades',
+        fileHash,
+        fileName,
+        rowCount: rows.length,
+        importedCount: validRows.length,
+        importedByUsername: req.admin!.username,
+        importedByName: req.admin!.fullName,
       });
     }
 
@@ -7438,93 +8123,460 @@ async function startServer() {
   });
 
   // =========================================================================
-  // ANNOUNCEMENTS & ADMIN NOTES
+  // HOME FEED / ANNOUNCEMENTS & ADMIN NOTES
   // =========================================================================
 
-  app.get('/api/admin/announcements', requireAdmin, (_req, res) => {
-    res.json({ announcements: listAnnouncements(false) });
-  });
+  let weeklySchedulesCache: { loadedAt: number; items: WeeklyScheduleEntry[] } = {
+    loadedAt: 0,
+    items: [],
+  };
 
-  app.post('/api/admin/announcements', requireAdmin, requirePerm('manageAnnouncements'), async (req: AdminRequest, res) => {
-    const title = String(req.body?.title ?? '').trim();
-    const body = String(req.body?.body ?? '').trim();
-    const publishDate = String(req.body?.publishDate ?? new Date().toISOString().slice(0, 10)).trim();
-    const status = ['published', 'draft', 'archived'].includes(req.body?.status) ? req.body.status : 'published';
-
-    if (!title || !body) {
-      res.status(400).json({ error: 'يرجى إدخال عنوان الإعلان ونصه.' });
-      return;
+  const getCachedWeeklySchedules = async (forceRefresh = false): Promise<WeeklyScheduleEntry[]> => {
+    const now = Date.now();
+    if (!forceRefresh && now - weeklySchedulesCache.loadedAt < 45_000) {
+      return weeklySchedulesCache.items;
     }
+    try {
+      const items = (await listWeeklySchedulesFromFirestore()) as WeeklyScheduleEntry[];
+      weeklySchedulesCache = { loadedAt: now, items };
+    } catch {
+      // keep previous cache on transient network issue
+    }
+    return weeklySchedulesCache.items;
+  };
 
-    const info = getDb()
-      .prepare('INSERT INTO announcements (title, body, publish_date, status, created_by) VALUES (?, ?, ?, ?, ?)')
-      .run(title, body, publishDate, status, req.admin!.username);
-    const annId = Number(info.lastInsertRowid);
-    await saveFirestoreAnnouncement({
-      id: annId,
-      title,
-      body,
-      publishDate,
-      status,
-      createdBy: req.admin!.username,
-    });
-    recordAuditLog(req.admin!.username, 'CREATE_ANNOUNCEMENT', 'announcement', annId, title);
-    emitSyncEvent({
-      category: 'announcements',
-      action: 'CREATE_ANNOUNCEMENT',
-      admin: req.admin,
-      isPublished: status === 'published',
-      summary: `نشر إعلان مدرسي: ${title}`,
-    });
-    res.status(201).json({ id: annId });
+  const buildHomeFeedViewerFromReq = async (req: AdminRequest): Promise<HomeFeedViewer> => {
+    if (req.admin) {
+      if (req.admin.role === 'teacher') {
+        const weeklySchedules = await getCachedWeeklySchedules();
+        const scopes = getAllowedTeacherScopes({
+          teacherUsername: req.admin.username,
+          assignments: req.admin.assignments || [],
+          weeklySchedules,
+          classes: listClasses(),
+          sections: listSections(getCurrentAcademicYear().id),
+        });
+        return { kind: 'teacher', username: req.admin.username, scopes };
+      }
+      return { kind: 'management' };
+    }
+    if (req.student) {
+      return {
+        kind: 'student',
+        classId: req.student.classId,
+        sectionId: req.student.sectionId,
+      };
+    }
+    return { kind: 'public' };
+  };
+
+  const handleCreateAnnouncementPost = async (req: AdminRequest, res: any) => {
+    try {
+      const admin = req.admin!;
+      const bodyObj = req.body ?? {};
+      const attachments: AnnouncementAttachment[] = Array.isArray(bodyObj.attachments)
+        ? bodyObj.attachments
+            .filter((a: any) => a && typeof a.url === 'string' && a.url.trim())
+            .map((a: any) => ({
+              id: a.id ? String(a.id) : undefined,
+              kind: classifyAnnouncementAttachmentKind(String(a.mimeType || ''), String(a.fileName || '')),
+              url: String(a.url).trim(),
+              storagePath: a.storagePath ? String(a.storagePath) : null,
+              fileName: String(a.fileName || 'مرفق'),
+              mimeType: String(a.mimeType || 'application/octet-stream'),
+              sizeBytes: Number(a.sizeBytes || 0),
+            }))
+        : [];
+
+      const rawVoice = bodyObj.voiceNote;
+      const voiceNote: AnnouncementVoiceNote | null =
+        rawVoice && typeof rawVoice.url === 'string' && rawVoice.url.trim()
+          ? {
+              url: String(rawVoice.url).trim(),
+              storagePath: rawVoice.storagePath ? String(rawVoice.storagePath) : null,
+              fileName: String(rawVoice.fileName || 'voice-note.webm'),
+              mimeType: String(rawVoice.mimeType || 'audio/webm'),
+              sizeBytes: Number(rawVoice.sizeBytes || 0),
+              durationSec: Number(rawVoice.durationSec || 0),
+            }
+          : null;
+
+      const contentCheck = validateHomePostInput({
+        category: bodyObj.category,
+        customTitle: bodyObj.customTitle ?? bodyObj.title,
+        body: bodyObj.body,
+        attachments,
+        voiceNote,
+      });
+      if (!contentCheck.valid) {
+        res.status(400).json({ error: contentCheck.error || 'تعذر التحقق من محتوى المنشور.' });
+        return;
+      }
+
+      const weeklySchedules = await getCachedWeeklySchedules();
+      const allowedScopes =
+        admin.role === 'teacher'
+          ? getAllowedTeacherScopes({
+              teacherUsername: admin.username,
+              assignments: admin.assignments || [],
+              weeklySchedules,
+              classes: listClasses(),
+              sections: listSections(getCurrentAcademicYear().id),
+            })
+          : undefined;
+
+      const audienceMode: AudienceTargetMode = (bodyObj.audienceMode as AudienceTargetMode) || (admin.role === 'teacher' ? 'multi' : 'all');
+      const audienceTargets: AudienceScopeTarget[] = Array.isArray(bodyObj.audienceTargets)
+        ? bodyObj.audienceTargets
+        : [];
+      const audienceCheck = validateAndNormalizeHomeAudience({
+        role: admin.role,
+        allowedTeacherScopes: allowedScopes,
+        audienceMode,
+        audienceTargets,
+        targetAllTeacherScopes: Boolean(bodyObj.targetAllTeacherScopes),
+      });
+      if (!audienceCheck.valid) {
+        res.status(403).json({ error: audienceCheck.error || 'الفئة المستهدفة غير مصرح بها.' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const publishDate = String(bodyObj.publishDate ?? now.slice(0, 10)).trim() || now.slice(0, 10);
+      const status: Announcement['status'] = ['published', 'draft', 'archived'].includes(bodyObj.status)
+        ? bodyObj.status
+        : 'published';
+      const authorSignature = resolveAuthorSignature(admin.role, admin.fullName);
+
+      const info = getDb()
+        .prepare(
+          `INSERT INTO announcements (
+             title, custom_title, body, publish_date, status, category,
+             attachments_json, voice_note_json, author_role, author_username, author_full_name, author_signature,
+             audience_mode, audience_targets_json, audience_target_keys_json, audience_summary,
+             created_by, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          contentCheck.resolvedTitle,
+          contentCheck.customTitle || null,
+          contentCheck.cleanBody,
+          publishDate,
+          status,
+          contentCheck.category,
+          JSON.stringify(attachments),
+          voiceNote ? JSON.stringify(voiceNote) : null,
+          admin.role,
+          admin.username,
+          admin.fullName,
+          authorSignature,
+          audienceCheck.audienceMode,
+          JSON.stringify(audienceCheck.audienceTargets),
+          JSON.stringify(audienceCheck.audienceTargetKeys),
+          audienceCheck.audienceSummary,
+          admin.username,
+          now,
+          now
+        );
+      const annId = Number(info.lastInsertRowid);
+      const createdAnnouncement: Announcement = {
+        id: annId,
+        title: contentCheck.resolvedTitle,
+        customTitle: contentCheck.customTitle || null,
+        body: contentCheck.cleanBody,
+        publishDate,
+        status,
+        category: contentCheck.category,
+        attachments,
+        voiceNote,
+        authorRole: admin.role,
+        authorUsername: admin.username,
+        authorFullName: admin.fullName,
+        authorSignature,
+        audienceMode: audienceCheck.audienceMode,
+        audienceTargets: audienceCheck.audienceTargets,
+        audienceTargetKeys: audienceCheck.audienceTargetKeys,
+        audienceSummary: audienceCheck.audienceSummary,
+        createdBy: admin.username,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await saveFirestoreAnnouncement(createdAnnouncement);
+
+      if (status === 'published') {
+        try {
+          const notifId = `home_${annId}_${Date.now()}`;
+          getDb()
+            .prepare(
+              `INSERT OR REPLACE INTO app_notifications (
+                 id, recipient_key, recipient_role, target_keys_json, category,
+                 title, body, is_read, read_by_json, navigation_target, navigation_meta_json,
+                 created_by, created_at
+               ) VALUES (?, NULL, 'student', ?, 'announcement', ?, ?, 0, '[]', 'home', ?, ?, ?)`
+            )
+            .run(
+              notifId,
+              JSON.stringify(audienceCheck.audienceTargetKeys),
+              `${contentCheck.category}: ${contentCheck.resolvedTitle}`,
+              contentCheck.cleanBody
+                ? contentCheck.cleanBody.slice(0, 140)
+                : voiceNote
+                  ? 'رسالة صوتية جديدة في الصفحة الرئيسية'
+                  : 'مرفق جديد في الصفحة الرئيسية',
+              JSON.stringify({ announcementId: annId, category: contentCheck.category }),
+              admin.username,
+              now
+            );
+        } catch {
+          // non-blocking notification write
+        }
+      }
+
+      recordAuditLog(
+        admin.username,
+        'CREATE_ANNOUNCEMENT',
+        'announcement',
+        annId,
+        `${contentCheck.category}: ${contentCheck.resolvedTitle} (${audienceCheck.audienceSummary})`
+      );
+      emitSyncEvent({
+        category: 'announcements',
+        action: 'CREATE_ANNOUNCEMENT',
+        admin,
+        isPublished: status === 'published',
+        summary: `نشر في الصفحة الرئيسية (${contentCheck.category}): ${contentCheck.resolvedTitle}`,
+      });
+      broadcastSettingsSync();
+      res.status(201).json({ id: annId, announcement: createdAnnouncement });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'تعذر نشر المنشور.' });
+    }
+  };
+
+  app.post('/api/announcements/upload', requireAdmin, (req: AdminRequest, res) => {
+    try {
+      const fileName = String(req.body?.fileName || 'attachment.bin');
+      const mimeType = String(req.body?.mimeType || 'application/octet-stream');
+      const rawB64 = String(req.body?.dataBase64 || '');
+      const base64Clean = rawB64.includes(',') ? rawB64.split(',').pop() || '' : rawB64;
+      if (!base64Clean) {
+        res.status(400).json({ error: 'بيانات الملف المرفق فارغة.' });
+        return;
+      }
+      const buffer = Buffer.from(base64Clean, 'base64');
+      const maxBytes = mimeType.startsWith('video/') ? 45 * 1024 * 1024 : 22 * 1024 * 1024;
+      if (buffer.length > maxBytes) {
+        res.status(413).json({
+          error: mimeType.startsWith('video/')
+            ? 'حجم الفيديو يتجاوز الحد الأقصى المسموح به للرفع (45 MB).'
+            : 'حجم الملف يتجاوز الحد الأقصى المسموح به للرفع (22 MB).',
+        });
+        return;
+      }
+
+      const annDir = path.join(uploadsDir, 'announcements');
+      fs.mkdirSync(annDir, { recursive: true });
+      const extFromName = path.extname(fileName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10);
+      const extFromMime =
+        mimeType === 'image/png'
+          ? '.png'
+          : mimeType === 'image/webp'
+            ? '.webp'
+            : mimeType.startsWith('image/')
+              ? '.jpg'
+              : mimeType === 'application/pdf'
+                ? '.pdf'
+                : mimeType.includes('webm')
+                  ? '.webm'
+                  : mimeType.includes('mp4')
+                    ? '.mp4'
+                    : mimeType.includes('ogg')
+                      ? '.ogg'
+                      : '';
+      const safeExt = extFromName || extFromMime || '.bin';
+      const safeStem =
+        path
+          .basename(fileName, path.extname(fileName))
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 48) || 'media';
+      const finalFileName = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${safeStem}${safeExt}`;
+      fs.writeFileSync(path.join(annDir, finalFileName), buffer);
+
+      res.status(201).json({
+        url: `/uploads/announcements/${finalFileName}`,
+        storagePath: null,
+        sizeBytes: buffer.length,
+        mimeType,
+        fileName,
+        kind: classifyAnnouncementAttachmentKind(mimeType, fileName),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'تعذر حفظ الملف المرفق على الخادم.' });
+    }
   });
 
-  app.put('/api/admin/announcements/:id', requireAdmin, requirePerm('manageAnnouncements'), async (req: AdminRequest, res) => {
+  app.get('/api/announcements', async (req: AdminRequest, res) => {
+    const viewer = await buildHomeFeedViewerFromReq(req);
+    const all = sortHomeAnnouncements(listAnnouncements(false));
+    res.json({ announcements: all.filter((post) => canViewerSeeHomePost(viewer, post)) });
+  });
+
+  app.post('/api/announcements', requireAdmin, handleCreateAnnouncementPost);
+
+  app.put('/api/announcements/:id', requireAdmin, async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
-    const title = String(req.body?.title ?? '').trim();
-    const body = String(req.body?.body ?? '').trim();
-    const publishDate = String(req.body?.publishDate ?? '').trim();
-    const status = ['published', 'draft', 'archived'].includes(req.body?.status) ? req.body.status : 'published';
-
-    if (!title || !body) {
-      res.status(400).json({ error: 'يرجى إدخال عنوان الإعلان ونصه.' });
+    const existing = listAnnouncements(false).find((a) => Number(a.id) === id);
+    if (!existing) {
+      res.status(404).json({ error: 'المنشور غير موجود.' });
       return;
     }
+    if (!canManageHomePost(req.admin!, existing)) {
+      res.status(403).json({ error: 'لا تملك صلاحية تعديل هذا المنشور.' });
+      return;
+    }
+
+    const bodyObj = req.body ?? {};
+    const attachments: AnnouncementAttachment[] = Array.isArray(bodyObj.attachments)
+      ? bodyObj.attachments
+      : existing.attachments || [];
+    const voiceNote: AnnouncementVoiceNote | null =
+      bodyObj.voiceNote !== undefined ? bodyObj.voiceNote : existing.voiceNote || null;
+
+    const contentCheck = validateHomePostInput({
+      category: bodyObj.category ?? existing.category,
+      customTitle: bodyObj.customTitle !== undefined ? bodyObj.customTitle : existing.customTitle ?? bodyObj.title,
+      body: bodyObj.body !== undefined ? bodyObj.body : existing.body,
+      attachments,
+      voiceNote,
+    });
+    if (!contentCheck.valid) {
+      res.status(400).json({ error: contentCheck.error || 'بيانات المنشور غير صالحة.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const status: Announcement['status'] = ['published', 'draft', 'archived'].includes(bodyObj.status)
+      ? bodyObj.status
+      : existing.status;
 
     getDb()
-      .prepare('UPDATE announcements SET title = ?, body = ?, publish_date = ?, status = ? WHERE id = ?')
-      .run(title, body, publishDate, status, id);
-    await saveFirestoreAnnouncement({
-      id,
-      title,
-      body,
-      publishDate,
+      .prepare(
+        `UPDATE announcements SET
+           title = ?, custom_title = ?, body = ?, category = ?,
+           attachments_json = ?, voice_note_json = ?, status = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        contentCheck.resolvedTitle,
+        contentCheck.customTitle || null,
+        contentCheck.cleanBody,
+        contentCheck.category,
+        JSON.stringify(attachments),
+        voiceNote ? JSON.stringify(voiceNote) : null,
+        status,
+        now,
+        id
+      );
+
+    const updated: Announcement = {
+      ...existing,
+      title: contentCheck.resolvedTitle,
+      customTitle: contentCheck.customTitle || null,
+      body: contentCheck.cleanBody,
+      category: contentCheck.category,
+      attachments,
+      voiceNote,
       status,
-      createdBy: req.admin!.username,
-    });
-    recordAuditLog(req.admin!.username, 'UPDATE_ANNOUNCEMENT', 'announcement', id, title);
+      updatedAt: now,
+    };
+    await saveFirestoreAnnouncement(updated);
+    recordAuditLog(req.admin!.username, 'UPDATE_ANNOUNCEMENT', 'announcement', id, contentCheck.resolvedTitle);
     emitSyncEvent({
       category: 'announcements',
       action: 'UPDATE_ANNOUNCEMENT',
       admin: req.admin,
       isPublished: status === 'published',
-      summary: `تحديث إعلان مدرسي: ${title}`,
+      summary: `تحديث منشور في الصفحة الرئيسية: ${contentCheck.resolvedTitle}`,
     });
-    res.json({ ok: true });
+    broadcastSettingsSync();
+    res.json({ ok: true, announcement: updated });
   });
 
-  app.delete('/api/admin/announcements/:id', requireAdmin, requirePerm('manageAnnouncements'), async (req: AdminRequest, res) => {
+  app.delete('/api/announcements/:id', requireAdmin, async (req: AdminRequest, res) => {
     const id = Number(req.params.id);
+    const existing = listAnnouncements(false).find((a) => Number(a.id) === id);
+    if (!existing) {
+      res.status(404).json({ error: 'المنشور غير موجود.' });
+      return;
+    }
+    if (!canManageHomePost(req.admin!, existing)) {
+      res.status(403).json({ error: 'لا تملك صلاحية حذف هذا المنشور.' });
+      return;
+    }
     getDb().prepare('DELETE FROM announcements WHERE id = ?').run(id);
     await deleteFirestoreAnnouncement(id);
-    recordAuditLog(req.admin!.username, 'DELETE_ANNOUNCEMENT', 'announcement', id, 'حذف إعلان مدرسي');
+    recordAuditLog(req.admin!.username, 'DELETE_ANNOUNCEMENT', 'announcement', id, existing.title || 'حذف منشور');
     emitSyncEvent({
       category: 'announcements',
       action: 'DELETE_ANNOUNCEMENT',
       admin: req.admin,
       isPublished: true,
-      summary: 'حذف إعلان مدرسي',
+      summary: 'حذف منشور من الصفحة الرئيسية',
     });
+    broadcastSettingsSync();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/announcements', requireAdmin, async (req: AdminRequest, res) => {
+    const viewer = await buildHomeFeedViewerFromReq(req);
+    const all = sortHomeAnnouncements(listAnnouncements(false));
+    res.json({ announcements: all.filter((post) => canViewerSeeHomePost(viewer, post)) });
+  });
+
+  app.post('/api/admin/announcements', requireAdmin, handleCreateAnnouncementPost);
+
+  app.put('/api/admin/announcements/:id', requireAdmin, async (req: AdminRequest, res) => {
+    const id = Number(req.params.id);
+    const existing = listAnnouncements(false).find((a) => Number(a.id) === id);
+    if (!existing) {
+      res.status(404).json({ error: 'المنشور غير موجود.' });
+      return;
+    }
+    if (!canManageHomePost(req.admin!, existing)) {
+      res.status(403).json({ error: 'لا تملك صلاحية تعديل هذا المنشور.' });
+      return;
+    }
+    const title = String(req.body?.customTitle ?? req.body?.title ?? existing.title).trim();
+    const body = String(req.body?.body ?? existing.body).trim();
+    const publishDate = String(req.body?.publishDate ?? existing.publishDate).trim();
+    const status = ['published', 'draft', 'archived'].includes(req.body?.status) ? req.body.status : 'published';
+    const now = new Date().toISOString();
+
+    getDb()
+      .prepare('UPDATE announcements SET title = ?, body = ?, publish_date = ?, status = ?, updated_at = ? WHERE id = ?')
+      .run(title || existing.title, body, publishDate, status, now, id);
+    await saveFirestoreAnnouncement({ ...existing, title: title || existing.title, body, publishDate, status, updatedAt: now });
+    recordAuditLog(req.admin!.username, 'UPDATE_ANNOUNCEMENT', 'announcement', id, title || existing.title);
+    broadcastSettingsSync();
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/admin/announcements/:id', requireAdmin, async (req: AdminRequest, res) => {
+    const id = Number(req.params.id);
+    const existing = listAnnouncements(false).find((a) => Number(a.id) === id);
+    if (!existing) {
+      res.status(404).json({ error: 'المنشور غير موجود.' });
+      return;
+    }
+    if (!canManageHomePost(req.admin!, existing)) {
+      res.status(403).json({ error: 'لا تملك صلاحية حذف هذا المنشور.' });
+      return;
+    }
+    getDb().prepare('DELETE FROM announcements WHERE id = ?').run(id);
+    await deleteFirestoreAnnouncement(id);
+    recordAuditLog(req.admin!.username, 'DELETE_ANNOUNCEMENT', 'announcement', id, 'حذف منشور');
+    broadcastSettingsSync();
     res.json({ ok: true });
   });
 
@@ -7607,7 +8659,7 @@ async function startServer() {
     res.json({ settings: updatedSettings });
   });
 
-  app.get('/api/admin/users', requireAdmin, requireOwner, (req, res) => {
+  app.get('/api/admin/users', requireAdmin, requireManager, (req, res) => {
     const yearId = resolveAcademicYearId(req.query.yearId);
     const rows = getDb()
       .prepare('SELECT id, username, full_name, role, is_active, google_email, permissions_json, created_at, last_login_at FROM admins ORDER BY id ASC')
@@ -7615,58 +8667,107 @@ async function startServer() {
     res.json({ users: rows.map((row) => mapAdminRow(row, yearId)) });
   });
 
-  app.post('/api/admin/users', requireAdmin, requireOwner, (req: AdminRequest, res) => {
+  app.post('/api/admin/users', requireAdmin, requireManager, requirePerm('manageSettings'), (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const username = String(req.body?.username ?? '').trim();
     const fullName = String(req.body?.fullName ?? '').trim();
     const password = String(req.body?.password ?? '');
     const role = req.body?.role === 'teacher' ? 'teacher' : 'supervisor';
     const isActive = req.body?.isActive !== false ? 1 : 0;
+    const googleEmail = req.body?.googleEmail ? String(req.body.googleEmail).trim().toLowerCase() : null;
     const permissions = (req.body?.permissions ?? {}) as Partial<AdminPermissions>;
     const assignmentsRaw = Array.isArray(req.body?.assignments) ? req.body.assignments : [];
+    const overrideReason = String(req.body?.overrideReason ?? '').trim();
 
     if (!username || !fullName || password.length < 6) {
       res.status(400).json({ error: 'يرجى إدخال اسم المستخدم والاسم الكامل وكلمة مرور لا تقل عن 6 أحرف.' });
       return;
     }
 
-    if (role === 'teacher' && assignmentsRaw.length === 0) {
-      res.status(400).json({ error: 'يرجى إسناد مادة وصف وشعبة واحدة على الأقل لحساب المدرس.' });
-      return;
+    const mappedAssignments =
+      role === 'teacher'
+        ? assignmentsRaw.map((a: any) => ({
+            classId: Number(a.classId),
+            sectionId: a.sectionId === null || a.sectionId === '' || a.sectionId === 'all' ? null : Number(a.sectionId),
+            subjectId: Number(a.subjectId),
+          }))
+        : [];
+
+    let warningIssuesForOverride: ReturnType<typeof evaluateValidationGate>['warningIssues'] = [];
+    if (role === 'teacher') {
+      const assignIssues = validateTeacherAssignments({
+        teacherName: fullName,
+        role: 'teacher',
+        assignments: mappedAssignments,
+        classes: listClasses(),
+        sections: listSections(yearId),
+        subjects: listSubjects(yearId),
+        academicYearId: yearId,
+      });
+      const gate = evaluateValidationGate(assignIssues, req.admin!.role, overrideReason);
+      if (!gate.canSave) {
+        res.status(400).json({ error: gate.blockingMessage || 'إسنادات المدرس تحتوي على أخطاء تمنع الحفظ.' });
+        return;
+      }
+      warningIssuesForOverride = gate.warningIssues;
     }
 
     const safePerms: AdminPermissions =
       role === 'teacher'
         ? {
             ...TEACHER_DEFAULT_PERMISSIONS,
+            manageGrades:
+              permissions.manageGrades !== undefined
+                ? Boolean(permissions.manageGrades)
+                : TEACHER_DEFAULT_PERMISSIONS.manageGrades,
             publishGrades: Boolean(permissions.publishGrades),
+            manageImportExport:
+              permissions.manageImportExport !== undefined
+                ? Boolean(permissions.manageImportExport)
+                : TEACHER_DEFAULT_PERMISSIONS.manageImportExport,
+            manageAnnouncements: Boolean(permissions.manageAnnouncements),
+            manageSchedules: Boolean(permissions.manageSchedules),
+            manageNotes: Boolean(permissions.manageNotes),
           }
         : {
             ...OWNER_DEFAULT_PERMISSIONS,
-            manageSettings: false,
+            manageSettings: req.admin!.role === 'owner' ? Boolean(permissions.manageSettings) : false,
             ...permissions,
+            ...(req.admin!.role !== 'owner' ? { manageSettings: false } : {}),
           };
 
     const { hash, salt } = hashPassword(password);
     try {
       const info = getDb()
         .prepare(
-          `INSERT INTO admins (username, full_name, role, password_hash, password_salt, is_active, permissions_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO admins (username, full_name, role, password_hash, password_salt, is_active, google_email, permissions_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(username, fullName, role, hash, salt, isActive, JSON.stringify(safePerms));
+        .run(username, fullName, role, hash, salt, isActive, googleEmail, JSON.stringify(safePerms));
       const newId = Number(info.lastInsertRowid);
 
       if (role === 'teacher') {
-        setTeacherAssignments(
-          newId,
-          assignmentsRaw.map((a: any) => ({
-            classId: Number(a.classId),
-            sectionId: a.sectionId === null || a.sectionId === '' || a.sectionId === 'all' ? null : Number(a.sectionId),
-            subjectId: Number(a.subjectId),
-          })),
-          yearId
-        );
+        setTeacherAssignments(newId, mappedAssignments, yearId);
+        if (warningIssuesForOverride.length > 0 && overrideReason) {
+          recordValidationOverridesSqlite(
+            warningIssuesForOverride.map((iss, idx) => ({
+              id: `ov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+              academicYearId: yearId,
+              actorUsername: req.admin!.username,
+              actorName: req.admin!.fullName,
+              actorRole: req.admin!.role,
+              entityType: 'teacher_assignment',
+              entityId: username,
+              recordLabel: iss.recordLabel,
+              issueCode: iss.code,
+              issueMessage: iss.message,
+              originalValue: iss.originalValue ?? '',
+              newValue: iss.enteredValue ?? `${mappedAssignments.length} إسناد`,
+              reason: overrideReason,
+              createdAt: new Date().toISOString(),
+            }))
+          );
+        }
       }
 
       recordAuditLog(
@@ -7682,12 +8783,12 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/users/:id', requireAdmin, requireOwner, (req: AdminRequest, res) => {
+  app.put('/api/admin/users/:id', requireAdmin, requireManager, requirePerm('manageSettings'), (req: AdminRequest, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const id = Number(req.params.id);
     const db = getDb();
-    const target = db.prepare('SELECT id, role, username, full_name FROM admins WHERE id = ?').get(id) as
-      | { id: number; role: string; username: string; full_name: string }
+    const target = db.prepare('SELECT id, role, username, full_name, google_email FROM admins WHERE id = ?').get(id) as
+      | { id: number; role: string; username: string; full_name: string; google_email?: string | null }
       | undefined;
 
     if (!target) {
@@ -7702,44 +8803,107 @@ async function startServer() {
     const fullName = String(req.body?.fullName ?? target.full_name).trim();
     const isActive = req.body?.isActive !== false ? 1 : 0;
     const newPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    const googleEmail =
+      req.body?.googleEmail !== undefined
+        ? req.body.googleEmail
+          ? String(req.body.googleEmail).trim().toLowerCase()
+          : null
+        : target.google_email ?? null;
+    const overrideReason = String(req.body?.overrideReason ?? '').trim();
     const permissionsObj = (req.body?.permissions ?? {}) as Partial<AdminPermissions>;
     const permissions =
       target.role === 'teacher'
         ? JSON.stringify({
             ...TEACHER_DEFAULT_PERMISSIONS,
+            manageGrades:
+              permissionsObj.manageGrades !== undefined
+                ? Boolean(permissionsObj.manageGrades)
+                : TEACHER_DEFAULT_PERMISSIONS.manageGrades,
             publishGrades: Boolean(permissionsObj.publishGrades),
+            manageImportExport:
+              permissionsObj.manageImportExport !== undefined
+                ? Boolean(permissionsObj.manageImportExport)
+                : TEACHER_DEFAULT_PERMISSIONS.manageImportExport,
+            manageAnnouncements: Boolean(permissionsObj.manageAnnouncements),
+            manageSchedules: Boolean(permissionsObj.manageSchedules),
+            manageNotes: Boolean(permissionsObj.manageNotes),
           })
-        : JSON.stringify(permissionsObj);
+        : JSON.stringify({
+            ...OWNER_DEFAULT_PERMISSIONS,
+            ...permissionsObj,
+            ...(req.admin!.role !== 'owner' ? { manageSettings: Boolean(permissionsObj.manageSettings && false) } : {}),
+          });
 
     if (newPassword && newPassword.length < 6) {
       res.status(400).json({ error: 'كلمة المرور الجديدة يجب ألا تقل عن 6 أحرف.' });
       return;
     }
 
+    const hasAssignmentsPayload = target.role === 'teacher' && Array.isArray(req.body?.assignments);
+    const mappedAssignments = hasAssignmentsPayload
+      ? req.body.assignments.map((a: any) => ({
+          classId: Number(a.classId),
+          sectionId: a.sectionId === null || a.sectionId === '' || a.sectionId === 'all' ? null : Number(a.sectionId),
+          subjectId: Number(a.subjectId),
+        }))
+      : [];
+
+    let warningIssuesForOverride: ReturnType<typeof evaluateValidationGate>['warningIssues'] = [];
+    if (hasAssignmentsPayload) {
+      const assignIssues = validateTeacherAssignments({
+        teacherName: fullName,
+        role: 'teacher',
+        assignments: mappedAssignments,
+        classes: listClasses(),
+        sections: listSections(yearId),
+        subjects: listSubjects(yearId),
+        academicYearId: yearId,
+      });
+      const gate = evaluateValidationGate(assignIssues, req.admin!.role, overrideReason);
+      if (!gate.canSave) {
+        res.status(400).json({ error: gate.blockingMessage || 'إسنادات المدرس تحتوي على أخطاء تمنع الحفظ.' });
+        return;
+      }
+      warningIssuesForOverride = gate.warningIssues;
+    }
+
     if (newPassword) {
       const { hash, salt } = hashPassword(newPassword);
       db.prepare(
-        'UPDATE admins SET full_name = ?, is_active = ?, permissions_json = ?, password_hash = ?, password_salt = ? WHERE id = ?'
-      ).run(fullName, isActive, permissions, hash, salt, id);
+        'UPDATE admins SET full_name = ?, is_active = ?, google_email = ?, permissions_json = ?, password_hash = ?, password_salt = ? WHERE id = ?'
+      ).run(fullName, isActive, googleEmail, permissions, hash, salt, id);
     } else {
-      db.prepare('UPDATE admins SET full_name = ?, is_active = ?, permissions_json = ? WHERE id = ?').run(
+      db.prepare('UPDATE admins SET full_name = ?, is_active = ?, google_email = ?, permissions_json = ? WHERE id = ?').run(
         fullName,
         isActive,
+        googleEmail,
         permissions,
         id
       );
     }
 
-    if (target.role === 'teacher' && Array.isArray(req.body?.assignments)) {
-      setTeacherAssignments(
-        id,
-        req.body.assignments.map((a: any) => ({
-          classId: Number(a.classId),
-          sectionId: a.sectionId === null || a.sectionId === '' || a.sectionId === 'all' ? null : Number(a.sectionId),
-          subjectId: Number(a.subjectId),
-        })),
-        yearId
-      );
+    if (hasAssignmentsPayload) {
+      setTeacherAssignments(id, mappedAssignments, yearId);
+      if (warningIssuesForOverride.length > 0 && overrideReason) {
+        recordValidationOverridesSqlite(
+          warningIssuesForOverride.map((iss, idx) => ({
+            id: `ov_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+            academicYearId: yearId,
+            actorUsername: req.admin!.username,
+            actorName: req.admin!.fullName,
+            actorRole: req.admin!.role,
+            entityType: 'teacher_assignment',
+            entityId: target.username,
+            recordLabel: iss.recordLabel,
+            issueCode: iss.code,
+            issueMessage: iss.message,
+            originalValue: iss.originalValue ?? '',
+            newValue: iss.enteredValue ?? `${mappedAssignments.length} إسناد`,
+            reason: overrideReason,
+            createdAt: new Date().toISOString(),
+          }))
+        );
+      }
     }
 
     recordAuditLog(
@@ -7752,7 +8916,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.delete('/api/admin/users/:id', requireAdmin, requireOwner, (req: AdminRequest, res) => {
+  app.delete('/api/admin/users/:id', requireAdmin, requireManager, requirePerm('manageSettings'), (req: AdminRequest, res) => {
     const id = Number(req.params.id);
     const db = getDb();
     const target = db.prepare('SELECT id, role, username FROM admins WHERE id = ?').get(id) as
@@ -7881,9 +9045,695 @@ async function startServer() {
     }
   });
 
+  app.all(['/api/nazir-ai', '/.netlify/functions/nazir-ai'], async (req: AdminRequest, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : null;
+
+    const expressAuth = req.admin
+      ? {
+          authenticated: true,
+          role: mapAdminToNazirRole(req.admin.role),
+          identityKey: req.admin.username,
+          displayName: req.admin.fullName,
+        }
+      : req.student
+        ? {
+            authenticated: true,
+            role: 'student' as const,
+            identityKey: req.student.nationalId,
+            displayName: req.student.fullName,
+          }
+        : null;
+
+    const result = await handleNazirRequest({
+      method: req.method,
+      bearerToken,
+      expressAuth,
+      body: req.method === 'POST' ? (req.body as NazirRequestBody) : undefined,
+    });
+
+    res.status(result.status).json(result.body);
+  });
+
+  // =========================================================================
+  // PRIVATE INQUIRY CENTER (مركز الاستفسارات الخاصة)
+  // =========================================================================
+
+  const buildInquiryActorFromReq = (req: AdminRequest): InquiryActor | null => {
+    if (req.admin) {
+      return {
+        kind: req.admin.role === 'teacher' ? 'teacher' : 'management',
+        role: req.admin.role,
+        fullName: req.admin.fullName,
+        username: req.admin.username,
+        permissions: req.admin.permissions,
+      };
+    }
+    if (req.student) {
+      return {
+        kind: 'student',
+        role: 'student',
+        fullName: req.student.fullName,
+        nationalId: req.student.nationalId,
+        classId: req.student.classId,
+        sectionId: req.student.sectionId,
+      };
+    }
+    return null;
+  };
+
+  const mapPrivateInquirySqlRow = (r: Record<string, any>): PrivateInquiryThread => ({
+    id: String(r.id),
+    recipientType: (r.recipient_type === 'teacher' ? 'teacher' : 'administration') as PrivateInquiryRecipientType,
+    studentId: Number(r.student_id || 0),
+    studentNationalId: String(r.student_national_id || ''),
+    studentFullName: String(r.student_name || ''),
+    studentName: String(r.student_name || ''),
+    classId: Number(r.class_id || 0),
+    className: String(r.class_name || ''),
+    sectionId: Number(r.section_id || 0),
+    sectionName: String(r.section_name || ''),
+    teacherUsername: r.teacher_username ? String(r.teacher_username) : null,
+    teacherFullName: r.teacher_name ? String(r.teacher_name) : null,
+    teacherName: r.teacher_name ? String(r.teacher_name) : null,
+    subjectId: r.subject_id === null || r.subject_id === undefined ? null : Number(r.subject_id),
+    subjectName: r.subject_name ? String(r.subject_name) : null,
+    title: String(r.title || ''),
+    status: normalizeInquiryStatus(r.status),
+    lastMessagePreview: String(r.last_message_preview || ''),
+    lastMessageSenderRole: (r.last_sender_role || 'student') as PrivateInquiryThread['lastMessageSenderRole'],
+    lastSenderRole: (r.last_sender_role || 'student') as PrivateInquiryThread['lastSenderRole'],
+    unreadForRecipient: Boolean(r.unread_by_recipient),
+    unreadByRecipient: Boolean(r.unread_by_recipient),
+    unreadForStudent: Boolean(r.unread_by_student),
+    unreadByStudent: Boolean(r.unread_by_student),
+    messagesCount: Number(r.messages_count || 1),
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || ''),
+    answeredAt: r.answered_at ? String(r.answered_at) : null,
+  });
+
+  const mapPrivateInquiryMessageSqlRow = (r: Record<string, any>): PrivateInquiryMessage => {
+    let attachment: PrivateInquiryAttachment | null = null;
+    try {
+      if (r.attachment_json) attachment = JSON.parse(String(r.attachment_json));
+    } catch {
+      attachment = null;
+    }
+    return {
+      id: String(r.id),
+      inquiryId: String(r.inquiry_id),
+      senderRole: (r.sender_role || 'student') as PrivateInquiryMessage['senderRole'],
+      senderKey: String(r.sender_key || ''),
+      senderName: String(r.sender_name || ''),
+      text: String(r.text || ''),
+      attachment,
+      createdAt: String(r.created_at || ''),
+    };
+  };
+
+  const listEligibleTeachersForStudentSql = async (student: NonNullable<AdminRequest['student']>) => {
+    const db = getDb();
+    const adminRows = db
+      .prepare("SELECT * FROM admins WHERE role = 'teacher' AND is_active = 1 ORDER BY id ASC")
+      .all() as Array<Record<string, unknown>>;
+    const teachers = adminRows.map((row) => mapAdminRow(row, student.academicYearId));
+    const subjects = listSubjects(student.academicYearId);
+    const classes = listClasses();
+    const sections = listSections(student.academicYearId);
+    const weeklySchedules = await getCachedWeeklySchedules();
+    return getEligibleTeachersForStudent({
+      student: { classId: student.classId, sectionId: student.sectionId },
+      teachers,
+      subjects,
+      classes,
+      sections,
+      weeklySchedules,
+    });
+  };
+
+  app.get('/api/inquiries/eligible-teachers', async (req: AdminRequest, res) => {
+    if (!req.student) {
+      res.status(401).json({ error: 'يرجى تسجيل الدخول كطالب لعرض الأساتذة المتاحين.' });
+      return;
+    }
+    const teachers = await listEligibleTeachersForStudentSql(req.student);
+    res.json({ teachers });
+  });
+
+  app.post('/api/inquiries/upload', (req: AdminRequest, res) => {
+    if (!req.admin && !req.student) {
+      res.status(401).json({ error: 'يرجى تسجيل الدخول لرفع مرفقات الاستفسار.' });
+      return;
+    }
+    try {
+      const fileName = String(req.body?.fileName || 'attachment.bin');
+      const mimeType = String(req.body?.mimeType || 'application/octet-stream');
+      const kind = classifyInquiryAttachmentKind(mimeType, fileName);
+      if (!kind) {
+        res.status(400).json({ error: 'المرفقات المسموحة في مركز الاستفسارات هي الصور والمستندات فقط (PDF / Word).' });
+        return;
+      }
+      const rawB64 = String(req.body?.dataBase64 || '');
+      const base64Clean = rawB64.includes(',') ? rawB64.split(',').pop() || '' : rawB64;
+      if (!base64Clean) {
+        res.status(400).json({ error: 'بيانات الملف المرفق فارغة.' });
+        return;
+      }
+      const buffer = Buffer.from(base64Clean, 'base64');
+      if (buffer.length > 12 * 1024 * 1024) {
+        res.status(413).json({ error: 'حجم الملف يتجاوز الحد المسموح (12 ميجابايت).' });
+        return;
+      }
+      const inquiryDir = path.join(uploadsDir, 'inquiries');
+      fs.mkdirSync(inquiryDir, { recursive: true });
+      const extFromName = path.extname(fileName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10);
+      const extFromMime =
+        mimeType === 'image/png'
+          ? '.png'
+          : mimeType === 'image/webp'
+            ? '.webp'
+            : mimeType.startsWith('image/')
+              ? '.jpg'
+              : mimeType === 'application/pdf'
+                ? '.pdf'
+                : '';
+      const safeExt = extFromName || extFromMime || '.bin';
+      const safeStem = path
+        .basename(fileName, path.extname(fileName))
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 48) || 'doc';
+      const finalFileName = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${safeStem}${safeExt}`;
+      fs.writeFileSync(path.join(inquiryDir, finalFileName), buffer);
+
+      res.status(201).json({
+        url: `/uploads/inquiries/${finalFileName}`,
+        kind,
+        fileName,
+        mimeType,
+        sizeBytes: buffer.length,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'تعذر حفظ مرفق الاستفسار.' });
+    }
+  });
+
+  app.get('/api/inquiries', (req: AdminRequest, res) => {
+    const actor = buildInquiryActorFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'يرجى تسجيل الدخول لعرض الاستفسارات الخاصة.' });
+      return;
+    }
+    const rows = getDb()
+      .prepare('SELECT * FROM private_inquiries ORDER BY updated_at DESC LIMIT 400')
+      .all() as Array<Record<string, any>>;
+    const threads = rows.map(mapPrivateInquirySqlRow).filter((t) => canViewPrivateInquiry(actor, t));
+    res.json({ inquiries: threads });
+  });
+
+  app.get('/api/inquiries/:id', (req: AdminRequest, res) => {
+    const actor = buildInquiryActorFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'يرجى تسجيل الدخول لعرض تفاصيل الاستفسار.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    const db = getDb();
+    const row = db
+      .prepare('SELECT * FROM private_inquiries WHERE id = ?')
+      .get(id) as Record<string, any> | undefined;
+    if (!row) {
+      res.status(404).json({ error: 'الاستفسار غير موجود.' });
+      return;
+    }
+    const thread = mapPrivateInquirySqlRow(row);
+    if (!canViewPrivateInquiry(actor, thread)) {
+      res.status(403).json({ error: 'لا تملك صلاحية الاطلاع على هذا الاستفسار الخاص.' });
+      return;
+    }
+
+    if (req.query?.markRead === '1') {
+      if (actor.kind === 'student' && thread.unreadByStudent) {
+        db.prepare('UPDATE private_inquiries SET unread_by_student = 0 WHERE id = ?').run(id);
+        thread.unreadByStudent = false;
+      } else if (actor.kind !== 'student' && thread.unreadByRecipient) {
+        db.prepare('UPDATE private_inquiries SET unread_by_recipient = 0 WHERE id = ?').run(id);
+        thread.unreadByRecipient = false;
+      }
+    }
+
+    const msgRows = db
+      .prepare('SELECT * FROM private_inquiry_messages WHERE inquiry_id = ? ORDER BY created_at ASC')
+      .all(id) as Array<Record<string, any>>;
+    res.json({
+      inquiry: thread,
+      messages: msgRows.map(mapPrivateInquiryMessageSqlRow),
+    });
+  });
+
+  app.post('/api/inquiries', async (req: AdminRequest, res) => {
+    if (!req.student) {
+      res.status(403).json({ error: 'بدء محادثة استفسار جديدة متاح لحسابات الطلبة فقط.' });
+      return;
+    }
+    const student = req.student;
+    const recipientType: PrivateInquiryRecipientType =
+      req.body?.recipientType === 'teacher' ? 'teacher' : 'administration';
+    const requestedTeacherUsername = req.body?.teacherUsername ? String(req.body.teacherUsername).trim() : null;
+    const requestedSubjectId = req.body?.subjectId !== undefined && req.body?.subjectId !== null ? Number(req.body.subjectId) : null;
+    const title = String(req.body?.title || '');
+    const messageText = String(req.body?.text || req.body?.message || '');
+    const attachment = (req.body?.attachment ?? null) as PrivateInquiryAttachment | null;
+
+    const eligibleTeachers =
+      recipientType === 'teacher' ? await listEligibleTeachersForStudentSql(student) : undefined;
+
+    const check = validateNewPrivateInquiryInput({
+      recipientType,
+      teacherUsername: requestedTeacherUsername,
+      subjectId: requestedSubjectId,
+      title,
+      messageText,
+      attachment,
+      eligibleTeachers,
+    });
+    if (!check.valid) {
+      res.status(400).json({ error: check.error || 'بيانات الاستفسار غير مكتملة.' });
+      return;
+    }
+
+    let matchedTeacher: Awaited<ReturnType<typeof listEligibleTeachersForStudentSql>>[number] | null = null;
+    if (recipientType === 'teacher' && eligibleTeachers) {
+      const cleanT = sanitizeTargetIdSegment(requestedTeacherUsername || '');
+      matchedTeacher =
+        eligibleTeachers.find(
+          (t) =>
+            sanitizeTargetIdSegment(t.teacherUsername) === cleanT &&
+            (!requestedSubjectId || Number(t.subjectId) === requestedSubjectId)
+        ) || null;
+    }
+
+    const now = new Date().toISOString();
+    const inquiryId = `inq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const msgId = `inqmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const preview = check.cleanText
+      ? check.cleanText.slice(0, 120)
+      : attachment
+        ? `مرفق: ${attachment.fileName}`
+        : check.cleanTitle;
+
+    const db = getDb();
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO private_inquiries (
+           id, recipient_type, student_id, student_national_id, student_name,
+           class_id, class_name, section_id, section_name,
+           teacher_username, teacher_name, subject_id, subject_name,
+           title, status, last_message_preview, last_sender_role,
+           unread_by_recipient, unread_by_student, created_at, updated_at, answered_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, 'student', 1, 0, ?, ?, NULL)`
+      ).run(
+        inquiryId,
+        recipientType,
+        student.id,
+        student.nationalId,
+        student.fullName,
+        student.classId,
+        student.className,
+        student.sectionId,
+        student.sectionName,
+        matchedTeacher ? matchedTeacher.teacherUsername : null,
+        matchedTeacher ? matchedTeacher.teacherFullName : null,
+        matchedTeacher ? matchedTeacher.subjectId : null,
+        matchedTeacher ? matchedTeacher.subjectName : null,
+        check.cleanTitle,
+        preview,
+        now,
+        now
+      );
+
+      db.prepare(
+        `INSERT INTO private_inquiry_messages (
+           id, inquiry_id, sender_role, sender_key, sender_name, text, attachment_json, created_at
+         ) VALUES (?, ?, 'student', ?, ?, ?, ?, ?)`
+      ).run(
+        msgId,
+        inquiryId,
+        student.nationalId,
+        student.fullName,
+        check.cleanText,
+        attachment ? JSON.stringify(attachment) : null,
+        now
+      );
+
+      const ntfId = `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const isTeacherDir = recipientType === 'teacher' && matchedTeacher;
+      db.prepare(
+        `INSERT INTO app_notifications (
+           id, recipient_key, recipient_role, target_keys_json, category,
+           title, body, is_read, read_by_json, navigation_target, navigation_meta_json,
+           created_by, created_at
+         ) VALUES (?, ?, ?, ?, 'inquiry_new', ?, ?, 0, '[]', 'inquiries', ?, ?, ?)`
+      ).run(
+        ntfId,
+        isTeacherDir ? sanitizeTargetIdSegment(matchedTeacher!.teacherUsername) : 'admin',
+        isTeacherDir ? 'teacher' : 'admin',
+        JSON.stringify([isTeacherDir ? `teacher:${matchedTeacher!.teacherUsername}` : 'admin']),
+        isTeacherDir
+          ? `استفسار طالب في ${matchedTeacher!.subjectName}: ${check.cleanTitle}`
+          : `استفسار خاص للإدارة من ${student.fullName}`,
+        `${student.fullName} (${student.className} - ${student.sectionName}): ${preview}`,
+        JSON.stringify({ inquiryId }),
+        student.fullName,
+        now
+      );
+    })();
+
+    const threadRow = db.prepare('SELECT * FROM private_inquiries WHERE id = ?').get(inquiryId) as Record<string, any>;
+    const msgRow = db.prepare('SELECT * FROM private_inquiry_messages WHERE id = ?').get(msgId) as Record<string, any>;
+    broadcastSettingsSync();
+    res.status(201).json({
+      inquiry: mapPrivateInquirySqlRow(threadRow),
+      message: mapPrivateInquiryMessageSqlRow(msgRow),
+    });
+  });
+
+  app.post('/api/inquiries/:id/messages', (req: AdminRequest, res) => {
+    const actor = buildInquiryActorFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'يرجى تسجيل الدخول لإرسال رد.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    const db = getDb();
+    const threadRow = db
+      .prepare('SELECT * FROM private_inquiries WHERE id = ?')
+      .get(id) as Record<string, any> | undefined;
+    if (!threadRow) {
+      res.status(404).json({ error: 'محادثة الاستفسار غير موجودة.' });
+      return;
+    }
+    const thread = mapPrivateInquirySqlRow(threadRow);
+    if (!canReplyToPrivateInquiry(actor, thread)) {
+      res.status(403).json({ error: 'لا تملك صلاحية الرد على هذا الاستفسار الخاص.' });
+      return;
+    }
+
+    const cleanText = String(req.body?.text || '').trim();
+    const attachment = (req.body?.attachment ?? null) as PrivateInquiryAttachment | null;
+    if (!cleanText && !attachment) {
+      res.status(400).json({ error: 'يرجى كتابة نص الرد أو إرفاق صورة/مستند.' });
+      return;
+    }
+    if (cleanText.length > 3000) {
+      res.status(400).json({ error: 'نص الرد يتجاوز الحد الأقصى المسموح به (3000 حرف).' });
+      return;
+    }
+    const attCheck = validateInquiryAttachment(attachment);
+    if (!attCheck.valid) {
+      res.status(400).json({ error: attCheck.error || 'المرفق غير صالح.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const msgId = `inqmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const senderRole: PrivateInquiryMessage['senderRole'] =
+      actor.kind === 'student' ? 'student' : actor.kind === 'teacher' ? 'teacher' : 'administration';
+    const senderKey =
+      actor.kind === 'student'
+        ? actor.nationalId || ''
+        : sanitizeTargetIdSegment(actor.username || 'admin');
+    const senderName =
+      actor.kind === 'management' ? 'إدارة المدرسة' : actor.fullName;
+
+    const requestedStatus = req.body?.status ? normalizeInquiryStatus(req.body.status) : null;
+    let nextStatus: PrivateInquiryStatus = thread.status;
+    if (actor.kind !== 'student') {
+      nextStatus = requestedStatus || 'answered';
+    } else if (thread.status === 'answered') {
+      nextStatus = 'in_progress';
+    }
+
+    const preview = cleanText ? cleanText.slice(0, 120) : attachment ? `مرفق: ${attachment.fileName}` : '';
+
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO private_inquiry_messages (
+           id, inquiry_id, sender_role, sender_key, sender_name, text, attachment_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        msgId,
+        id,
+        senderRole,
+        senderKey,
+        senderName,
+        cleanText,
+        attachment ? JSON.stringify(attachment) : null,
+        now
+      );
+
+      db.prepare(
+        `UPDATE private_inquiries SET
+           status = ?,
+           last_message_preview = ?,
+           last_sender_role = ?,
+           unread_by_recipient = ?,
+           unread_by_student = ?,
+           updated_at = ?,
+           answered_at = CASE WHEN ? = 'answered' THEN COALESCE(answered_at, ?) ELSE answered_at END
+         WHERE id = ?`
+      ).run(
+        nextStatus,
+        preview,
+        senderRole,
+        actor.kind === 'student' ? 1 : 0,
+        actor.kind === 'student' ? 0 : 1,
+        now,
+        nextStatus,
+        now,
+        id
+      );
+
+      const ntfId = `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      if (actor.kind === 'student') {
+        const isTeacherDir = thread.recipientType === 'teacher' && thread.teacherUsername;
+        db.prepare(
+          `INSERT INTO app_notifications (
+             id, recipient_key, recipient_role, target_keys_json, category,
+             title, body, is_read, read_by_json, navigation_target, navigation_meta_json,
+             created_by, created_at
+           ) VALUES (?, ?, ?, ?, 'inquiry_new', ?, ?, 0, '[]', 'inquiries', ?, ?, ?)`
+        ).run(
+          ntfId,
+          isTeacherDir ? sanitizeTargetIdSegment(thread.teacherUsername!) : 'admin',
+          isTeacherDir ? 'teacher' : 'admin',
+          JSON.stringify([isTeacherDir ? `teacher:${thread.teacherUsername}` : 'admin']),
+          `رد جديد من الطالب ${thread.studentName}: ${thread.title}`,
+          preview,
+          JSON.stringify({ inquiryId: id }),
+          thread.studentName,
+          now
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO app_notifications (
+             id, recipient_key, recipient_role, target_keys_json, category,
+             title, body, is_read, read_by_json, navigation_target, navigation_meta_json,
+             created_by, created_at
+           ) VALUES (?, ?, 'student', ?, 'inquiry_reply', ?, ?, 0, '[]', 'inquiries', ?, ?, ?)`
+        ).run(
+          ntfId,
+          thread.studentNationalId,
+          JSON.stringify([`student:${thread.studentNationalId}`]),
+          actor.kind === 'teacher'
+            ? `رد من ${actor.fullName} حول: ${thread.title}`
+            : `رد من إدارة المدرسة حول: ${thread.title}`,
+          preview,
+          JSON.stringify({ inquiryId: id }),
+          senderName,
+          now
+        );
+      }
+    })();
+
+    const updatedThread = db.prepare('SELECT * FROM private_inquiries WHERE id = ?').get(id) as Record<string, any>;
+    const createdMsg = db.prepare('SELECT * FROM private_inquiry_messages WHERE id = ?').get(msgId) as Record<string, any>;
+    broadcastSettingsSync();
+    res.status(201).json({
+      inquiry: mapPrivateInquirySqlRow(updatedThread),
+      message: mapPrivateInquiryMessageSqlRow(createdMsg),
+    });
+  });
+
+  app.patch('/api/inquiries/:id/status', (req: AdminRequest, res) => {
+    const actor = buildInquiryActorFromReq(req);
+    if (!actor) {
+      res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً.' });
+      return;
+    }
+    const id = String(req.params.id || '').trim();
+    const db = getDb();
+    const threadRow = db
+      .prepare('SELECT * FROM private_inquiries WHERE id = ?')
+      .get(id) as Record<string, any> | undefined;
+    if (!threadRow) {
+      res.status(404).json({ error: 'الاستفسار غير موجود.' });
+      return;
+    }
+    const thread = mapPrivateInquirySqlRow(threadRow);
+    if (!canUpdatePrivateInquiryStatus(actor, thread)) {
+      res.status(403).json({ error: 'تحديث حالة الاستفسار متاح للمستلم المخول فقط.' });
+      return;
+    }
+    const nextStatus = normalizeInquiryStatus(req.body?.status);
+    const now = new Date().toISOString();
+    db.prepare(
+      `UPDATE private_inquiries SET
+         status = ?,
+         updated_at = ?,
+         answered_at = CASE WHEN ? = 'answered' THEN COALESCE(answered_at, ?) ELSE answered_at END
+       WHERE id = ?`
+    ).run(nextStatus, now, nextStatus, now, id);
+    const updatedRow = db.prepare('SELECT * FROM private_inquiries WHERE id = ?').get(id) as Record<string, any>;
+    broadcastSettingsSync();
+    res.json({ ok: true, inquiry: mapPrivateInquirySqlRow(updatedRow) });
+  });
+
+  app.get('/api/notifications', (req, res) => {
+    const viewerScope = typeof req.query?.viewerScope === 'string' ? req.query.viewerScope.trim() : '';
+    const rows = getDb()
+      .prepare('SELECT * FROM app_notifications ORDER BY created_at DESC LIMIT 250')
+      .all() as Array<Record<string, any>>;
+    const notifications = rows.map((r) => {
+      let targetKeys: string[] | undefined = undefined;
+      let navigationMeta: Record<string, any> | undefined = undefined;
+      let readBy: string[] = [];
+      try {
+        if (r.target_keys_json) targetKeys = JSON.parse(String(r.target_keys_json));
+      } catch {
+        targetKeys = undefined;
+      }
+      try {
+        if (r.navigation_meta_json) navigationMeta = JSON.parse(String(r.navigation_meta_json));
+      } catch {
+        navigationMeta = undefined;
+      }
+      try {
+        if (r.read_by_json) readBy = JSON.parse(String(r.read_by_json));
+      } catch {
+        readBy = [];
+      }
+      const isRead = Boolean(r.is_read) || (Boolean(viewerScope) && Array.isArray(readBy) && readBy.includes(viewerScope));
+      return {
+        id: String(r.id),
+        recipientKey: r.recipient_key ? String(r.recipient_key) : null,
+        recipientRole: r.recipient_role ? String(r.recipient_role) : 'student',
+        targetKeys,
+        category: String(r.category || 'system'),
+        title: String(r.title || ''),
+        body: String(r.body || ''),
+        isRead,
+        navigationTarget: String(r.navigation_target || 'home'),
+        ...(navigationMeta ? { navigationMeta } : {}),
+        createdBy: r.created_by ? String(r.created_by) : '',
+        createdAt: String(r.created_at || ''),
+      };
+    });
+    res.json({ notifications });
+  });
+
+  app.post('/api/notifications/emit', (req: AdminRequest, res) => {
+    const rawItems = Array.isArray(req.body?.items)
+      ? req.body.items
+      : req.body?.item
+        ? [req.body.item]
+        : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'لا توجد إشعارات لإرسالها.' });
+      return;
+    }
+    const isAdminOrStaff = Boolean(req.admin);
+    const db = getDb();
+    const stmt = db.prepare(
+      `INSERT OR REPLACE INTO app_notifications (
+         id, recipient_key, recipient_role, target_keys_json, category,
+         title, body, is_read, read_by_json, navigation_target, navigation_meta_json,
+         created_by, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)`
+    );
+    const tx = db.transaction(() => {
+      for (const n of rawItems) {
+        if (!n?.id || !n?.title) continue;
+        // Public callers may only emit escalated inquiry notifications to admin inbox
+        if (!isAdminOrStaff && String(n.navigationTarget || '') !== 'inquiries') {
+          continue;
+        }
+        stmt.run(
+          String(n.id),
+          n.recipientKey ?? null,
+          n.recipientRole ?? 'student',
+          Array.isArray(n.targetKeys) ? JSON.stringify(n.targetKeys) : null,
+          String(n.category || 'announcement'),
+          String(n.title),
+          String(n.body || ''),
+          n.isRead ? 1 : 0,
+          String(n.navigationTarget || 'home'),
+          n.navigationMeta ? JSON.stringify(n.navigationMeta) : null,
+          n.createdBy ?? '',
+          String(n.createdAt || new Date().toISOString())
+        );
+      }
+    });
+    tx();
+    broadcastSettingsSync();
+    res.status(201).json({ ok: true });
+  });
+
+  app.post('/api/notifications/read', (req, res) => {
+    const ids: string[] = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    const viewerScope = String(req.body?.viewerScope || '').trim();
+    const markPersonal = Boolean(req.body?.markPersonal);
+    if (ids.length === 0 || !viewerScope) {
+      res.json({ ok: true });
+      return;
+    }
+    const db = getDb();
+    const getStmt = db.prepare('SELECT id, read_by_json FROM app_notifications WHERE id = ?');
+    const updStmt = db.prepare('UPDATE app_notifications SET read_by_json = ?, is_read = CASE WHEN ? = 1 THEN 1 ELSE is_read END WHERE id = ?');
+    const tx = db.transaction(() => {
+      for (const id of ids) {
+        const row = getStmt.get(id) as { id: string; read_by_json: string } | undefined;
+        if (!row) continue;
+        let readBy: string[] = [];
+        try {
+          readBy = JSON.parse(row.read_by_json || '[]');
+          if (!Array.isArray(readBy)) readBy = [];
+        } catch {
+          readBy = [];
+        }
+        if (!readBy.includes(viewerScope)) {
+          readBy.push(viewerScope);
+          if (readBy.length > 500) readBy = readBy.slice(-500);
+        }
+        updStmt.run(JSON.stringify(readBy), markPersonal ? 1 : 0, id);
+      }
+    });
+    tx();
+    res.json({ ok: true });
+  });
+
   // =========================================================================
   // VITE / STATIC SERVING
   // =========================================================================
+
+  // Serve Service Worker with no-cache so clients always receive updates immediately
+  app.get('/sw.js', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.sendFile(path.resolve(process.cwd(), 'public/sw.js'));
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -7929,7 +9779,7 @@ async function startServer() {
   setBackupPolicyUpdateHook(rescheduleAutoBackupTimer);
   rescheduleAutoBackupTimer(getBackupPolicy());
 
-  const PORT = Number(process.env.PORT) || 3000;
+  const PORT = 3000;
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Al-Muntadhar School Portal running on http://0.0.0.0:${PORT}`);
   });

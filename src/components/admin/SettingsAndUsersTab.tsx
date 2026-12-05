@@ -11,8 +11,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Upload,
+  UserCircle2,
 } from 'lucide-react';
 import { apiDownload, apiFetch, setAdminSessionToken } from '../../lib/api.ts';
+import { updateStaffAvatarInFirestore } from '../../lib/staffAvatarService.ts';
+import { uploadTeacherAvatarImage } from '../../lib/firebase.ts';
 import type { AdminUser, SchoolSettings } from '../../types/school.ts';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 
@@ -51,10 +54,11 @@ export function SettingsAndUsersTab({
   const [uploadingEmblem, setUploadingEmblem] = useState(false);
   const lastSavedSettingsJsonRef = useRef<string>(JSON.stringify(settings));
 
-  // Change own password
+  // Change own password & avatar
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [changingPw, setChangingPw] = useState(false);
+  const [uploadingMyAvatar, setUploadingMyAvatar] = useState(false);
 
   // Owner credentials update (username + optional password)
   const [ownerCurrentPw, setOwnerCurrentPw] = useState('');
@@ -164,6 +168,29 @@ export function SettingsAndUsersTab({
     } finally {
       setUploadingEmblem(false);
       e.target.value = '';
+    }
+  };
+
+  const handleMyAvatarUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingMyAvatar(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const url = await uploadTeacherAvatarImage(file, currentAdmin.username);
+      await updateStaffAvatarInFirestore({
+        username: currentAdmin.username,
+        fullName: currentAdmin.fullName,
+        avatarUrl: url,
+      });
+      onAdminUpdated?.({ ...currentAdmin, avatarUrl: url });
+      setMessage('تم تحديث صورتك الشخصية بنجاح.');
+    } catch (err: any) {
+      setError(err?.message || 'تعذر تحديث الصورة الشخصية.');
+    } finally {
+      setUploadingMyAvatar(false);
     }
   };
 
@@ -670,6 +697,40 @@ export function SettingsAndUsersTab({
           </form>
         </section>
       )}
+
+      {/* Personal Profile Avatar (Visible in Private Channels Header) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          {currentAdmin.avatarUrl ? (
+            <img
+              src={currentAdmin.avatarUrl}
+              alt={currentAdmin.fullName}
+              className="w-14 h-14 rounded-full object-cover border-2 border-[#C59B27] shrink-0"
+            />
+          ) : (
+            <SectionIconBadge icon={UserCircle2} tone="navy" size="lg" />
+          )}
+          <div>
+            <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+              الصورة الشخصية في قنوات المدرسة
+            </h3>
+            <p className="text-xs text-slate-500">
+              تظهر صورتك واسمك الحقيقي ({currentAdmin.fullName}) في رأس قنواتك الخاصة للطلبة.
+            </p>
+          </div>
+        </div>
+        <label className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer">
+          <Upload className="w-4 h-4 text-[#C59B27]" />
+          <span>{uploadingMyAvatar ? 'جاري الرفع...' : 'رفع / تغيير الصورة الشخصية'}</span>
+          <input
+            type="file"
+            accept="image/*"
+            disabled={uploadingMyAvatar}
+            onChange={(e) => void handleMyAvatarUpload(e)}
+            className="sr-only"
+          />
+        </label>
+      </section>
 
       {/* Change Own Password */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">

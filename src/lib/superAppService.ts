@@ -2,23 +2,26 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
+  onSnapshot,
   query,
   setDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
+  firestoreCommitOfflineSafe,
   handleFirestoreError,
   OperationType,
+  resilientGetDoc,
+  resilientGetDocs,
   uploadVerificationImage,
 } from './firebase.ts';
 import { getStudentFromFirestore } from './firestoreService.ts';
+import { emitAppNotification } from './notificationsService.ts';
 import {
-  canSendTeacherChannelNotification,
-  doesNotificationMatchStudent,
   evaluateStudentGoogleBinding,
   mapAdminRoleToUsersRole,
   normalizeNationalIdInput,
@@ -27,14 +30,15 @@ import {
 import type {
   AccountChangeRequest,
   AdminRole,
-  AdminUser,
   PortalUserDoc,
-  Student,
   StudentPersistentSession,
-  TeacherChannelNotification,
+  SupportInquiry,
+  SupportInquiryStatus,
 } from '../types/school.ts';
 
 const STUDENT_SESSION_KEY = 'almuntadhar_pwa_student_session_v1';
+const LOCAL_INQUIRIES_KEY = 'almuntadhar_support_inquiries_local_v1';
+const LOCAL_INQUIRIES_EVENT = 'almuntadhar_support_inquiries_changed';
 
 function isPermissionDeniedError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error);
@@ -97,7 +101,7 @@ export async function syncStaffUserToFirestoreUsers(staff: {
   };
   try {
     const refDoc = doc(db, 'users', docId);
-    const snap = await getDoc(refDoc).catch(() => null);
+    const snap = await resilientGetDoc(refDoc).catch(() => null);
     if (!snap || !snap.exists()) {
       payload.createdAt = now;
     }
@@ -140,7 +144,7 @@ export async function syncStudentUserToFirestoreUsers(student: {
   };
   try {
     const refDoc = doc(db, 'users', docId);
-    const snap = await getDoc(refDoc).catch(() => null);
+    const snap = await resilientGetDoc(refDoc).catch(() => null);
     if (!snap || !snap.exists()) {
       payload.createdAt = now;
     }
@@ -158,8 +162,8 @@ export async function getStudentUserDoc(nationalId: string): Promise<PortalUserD
 
   const docId = `student_${cleanId}`;
   try {
-    const snap = await getDoc(doc(db, 'users', docId));
-    if (snap.exists()) {
+    const snap = await resilientGetDoc(doc(db, 'users', docId));
+    if (snap?.exists()) {
       return { id: snap.id, ...(snap.data() as Omit<PortalUserDoc, 'id'>) };
     }
     const q = query(
@@ -167,8 +171,8 @@ export async function getStudentUserDoc(nationalId: string): Promise<PortalUserD
       where('role', '==', 'student'),
       where('nationalId', '==', cleanId)
     );
-    const qSnap = await getDocs(q);
-    if (!qSnap.empty) {
+    const qSnap = await resilientGetDocs(q);
+    if (qSnap && !qSnap.empty) {
       const first = qSnap.docs[0];
       return { id: first.id, ...(first.data() as Omit<PortalUserDoc, 'id'>) };
     }
@@ -184,9 +188,9 @@ export async function getStudentUserDoc(nationalId: string): Promise<PortalUserD
 export async function updateStudentParentWhatsapp(
   nationalId: string,
   parentWhatsapp: string
-): Promise<void> {
+): Promise<{ offlineQueued: boolean }> {
   const cleanId = normalizeNationalIdInput(nationalId);
-  if (!cleanId) return;
+  if (!cleanId) return { offlineQueued: false };
   const cleanPhone = String(parentWhatsapp || '').trim();
   const now = new Date().toISOString();
   try {
@@ -201,7 +205,7 @@ export async function updateStudentParentWhatsapp(
       { parentWhatsapp: cleanPhone, updatedAt: now },
       { merge: true }
     );
-    await batch.commit();
+    return await firestoreCommitOfflineSafe(batch.commit());
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       handleFirestoreError(err, OperationType.WRITE, `users/student_${cleanId}`);
@@ -283,8 +287,8 @@ export async function authenticateOrVerifyStudentGoogle(params: {
         where('nationalId', '==', cleanId),
         where('status', '==', 'pending')
       );
-      const snap = await getDocs(q);
-      if (!snap.empty) {
+      const snap = await resilientGetDocs(q);
+      if (snap && !snap.empty) {
         const d = snap.docs[0];
         existingPendingRequest = { id: d.id, ...(d.data() as Omit<AccountChangeRequest, 'id'>) };
       }
@@ -425,9 +429,9 @@ export async function submitAccountChangeRequest(params: {
 
 export async function listAccountChangeRequests(): Promise<AccountChangeRequest[]> {
   try {
-    const snap = await getDocs(collection(db, 'account_requests'));
+    const snap = await resilientGetDocs(collection(db, 'account_requests'));
     const items: AccountChangeRequest[] = [];
-    snap.forEach((d) => {
+    snap?.forEach((d) => {
       items.push({ id: d.id, ...(d.data() as Omit<AccountChangeRequest, 'id'>) });
     });
     return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -445,8 +449,8 @@ export async function approveAccountChangeRequest(
 ): Promise<AccountChangeRequest> {
   const reqRef = doc(db, 'account_requests', reqId);
   try {
-    const snap = await getDoc(reqRef);
-    if (!snap.exists()) {
+    const snap = await resilientGetDoc(reqRef);
+    if (!snap || !snap.exists()) {
       throw new Error('لم يتم العثور على طلب تغيير الحساب.');
     }
     const existing = { id: snap.id, ...(snap.data() as Omit<AccountChangeRequest, 'id'>) };
@@ -502,8 +506,8 @@ export async function rejectAccountChangeRequest(
 ): Promise<AccountChangeRequest> {
   const reqRef = doc(db, 'account_requests', reqId);
   try {
-    const snap = await getDoc(reqRef);
-    if (!snap.exists()) {
+    const snap = await resilientGetDoc(reqRef);
+    if (!snap || !snap.exists()) {
       throw new Error('لم يتم العثور على طلب تغيير الحساب.');
     }
     const existing = { id: snap.id, ...(snap.data() as Omit<AccountChangeRequest, 'id'>) };
@@ -567,101 +571,228 @@ export async function linkStaffGoogleToFirestore(params: {
   }
 }
 
-export async function sendTeacherChannelNotification(params: {
-  sender: AdminUser;
-  academicYearId: number;
-  classId: number;
-  className: string;
-  sectionId: number | null;
-  sectionName: string | null;
-  subjectId: number | null;
-  subjectName: string | null;
-  title: string;
-  body: string;
-}): Promise<TeacherChannelNotification> {
-  const allowed = canSendTeacherChannelNotification({
-    role: params.sender.role,
-    assignments: params.sender.assignments,
-    classId: params.classId,
-    sectionId: params.sectionId,
-    subjectId: params.subjectId,
-  });
-
-  if (!allowed) {
-    throw new Error('يمكنك إرسال التبليغات فقط ضمن الصفوف والشعب والمواد المسندة لحسابك.');
-  }
-
-  const title = String(params.title || '').trim();
-  const body = String(params.body || '').trim();
-  if (title.length < 2 || body.length < 2) {
-    throw new Error('يرجى كتابة عنوان ونص واضح للتبليغ.');
-  }
-
-  const id = `notif_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const entry: TeacherChannelNotification = {
-    id,
-    academicYearId: params.academicYearId || 1,
-    classId: params.classId,
-    className: params.className,
-    sectionId: params.sectionId,
-    sectionName: params.sectionName,
-    subjectId: params.subjectId,
-    subjectName: params.subjectName,
-    title,
-    body,
-    senderUsername: params.sender.username,
-    senderName: params.sender.fullName,
-    senderRole: params.sender.role,
-    createdAt: new Date().toISOString(),
-  };
-
+export async function listStudentPortalAccountsMap(): Promise<Record<string, PortalUserDoc>> {
+  const map: Record<string, PortalUserDoc> = {};
+  if (!auth.currentUser) return map;
   try {
-    await setDoc(doc(db, 'teacher_notifications', id), entry);
-    return entry;
+    const snap = await resilientGetDocs(
+      query(collection(db, 'users'), where('role', '==', 'student'))
+    );
+    snap?.forEach((d) => {
+      const data = { id: d.id, ...(d.data() as Omit<PortalUserDoc, 'id'>) };
+      const nid = normalizeNationalIdInput(data.nationalId || d.id.replace(/^student_/, ''));
+      if (nid) map[nid] = data;
+    });
+  } catch {
+    // non-fatal
+  }
+  return map;
+}
+
+export async function unlinkStudentGoogleAccount(nationalId: string): Promise<void> {
+  const cleanId = normalizeNationalIdInput(nationalId);
+  if (!cleanId) return;
+  const docId = `student_${cleanId}`;
+  try {
+    await firestoreCommitOfflineSafe(
+      setDoc(
+        doc(db, 'users', docId),
+        {
+          linkedGoogleUid: null,
+          linkedGoogleEmail: null,
+          googleLinkedAt: null,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      )
+    );
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `teacher_notifications/${id}`);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${docId}`);
+    }
+    throw err;
   }
 }
 
-export async function listTeacherChannelNotifications(filter?: {
-  studentClassId?: number;
-  studentSectionId?: number;
-  senderUsername?: string;
-}): Promise<TeacherChannelNotification[]> {
+function readLocalInquiries(): SupportInquiry[] {
+  if (typeof window === 'undefined') return [];
   try {
-    const snap = await getDocs(collection(db, 'teacher_notifications'));
-    let items: TeacherChannelNotification[] = [];
-    snap.forEach((d) => {
-      items.push({ id: d.id, ...(d.data() as Omit<TeacherChannelNotification, 'id'>) });
-    });
-
-    if (filter?.senderUsername) {
-      const target = filter.senderUsername.toLowerCase();
-      items = items.filter((n) => n.senderUsername.toLowerCase() === target);
-    }
-
-    if (filter?.studentClassId !== undefined && filter?.studentSectionId !== undefined) {
-      items = items.filter((n) =>
-        doesNotificationMatchStudent(n, {
-          classId: filter.studentClassId!,
-          sectionId: filter.studentSectionId!,
-        })
-      );
-    }
-
-    return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  } catch (err) {
-    if (isPermissionDeniedError(err)) {
-      handleFirestoreError(err, OperationType.LIST, 'teacher_notifications');
-    }
+    const raw = window.localStorage.getItem(LOCAL_INQUIRIES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as SupportInquiry[]) : [];
+  } catch {
     return [];
   }
 }
 
-export async function deleteTeacherChannelNotification(id: string): Promise<void> {
+function writeLocalInquiries(list: SupportInquiry[]): void {
+  if (typeof window === 'undefined') return;
   try {
-    await deleteDoc(doc(db, 'teacher_notifications', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `teacher_notifications/${id}`);
+    window.localStorage.setItem(LOCAL_INQUIRIES_KEY, JSON.stringify(list.slice(0, 200)));
+    window.dispatchEvent(new CustomEvent(LOCAL_INQUIRIES_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribeToSupportInquiries(
+  onInquiries: (list: SupportInquiry[]) => void,
+  filterNationalId?: string | null
+): Unsubscribe {
+  let remote: SupportInquiry[] = [];
+  const cleanNid = filterNationalId ? normalizeNationalIdInput(filterNationalId) : null;
+
+  const emitMerged = () => {
+    const local = readLocalInquiries();
+    const byId = new Map<string, SupportInquiry>();
+    for (const i of local) byId.set(i.id, i);
+    for (const i of remote) byId.set(i.id, i);
+    let items = Array.from(byId.values());
+    if (cleanNid) {
+      items = items.filter((i) => normalizeNationalIdInput(i.senderNationalId || '') === cleanNid);
+    }
+    items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    onInquiries(items);
+  };
+
+  emitMerged();
+  const onLocal = () => emitMerged();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(LOCAL_INQUIRIES_EVENT, onLocal);
+  }
+
+  let unsub: (() => void) | null = null;
+  if (auth.currentUser) {
+    unsub = onSnapshot(
+      collection(db, 'support_inquiries'),
+      (snap) => {
+        const next: SupportInquiry[] = [];
+        snap.forEach((d) => {
+          next.push({ id: d.id, ...(d.data() as Omit<SupportInquiry, 'id'>) });
+        });
+        remote = next;
+        emitMerged();
+      },
+      () => emitMerged()
+    );
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(LOCAL_INQUIRIES_EVENT, onLocal);
+    }
+    unsub?.();
+  };
+}
+
+export async function submitSupportInquiry(params: {
+  senderRole: SupportInquiry['senderRole'];
+  senderName: string;
+  senderNationalId?: string | null;
+  senderClassName?: string | null;
+  senderSectionName?: string | null;
+  question: string;
+  botSuggestion?: string | null;
+}): Promise<SupportInquiry> {
+  const now = new Date().toISOString();
+  const id = `inq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const entry: SupportInquiry = {
+    id,
+    senderRole: params.senderRole,
+    senderName: String(params.senderName || 'زائر البوابة').trim(),
+    senderNationalId: params.senderNationalId ? normalizeNationalIdInput(params.senderNationalId) : null,
+    senderClassName: params.senderClassName || null,
+    senderSectionName: params.senderSectionName || null,
+    question: String(params.question || '').trim(),
+    botSuggestion: params.botSuggestion || null,
+    status: 'open',
+    adminReply: null,
+    repliedBy: null,
+    repliedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  writeLocalInquiries([entry, ...readLocalInquiries()]);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'support_inquiries', id), entry));
+    } catch {
+      // keep local synced fallback
+    }
+  }
+
+  await emitAppNotification({
+    category: 'announcement',
+    title: `استفسار جديد من ${String(entry.senderName || 'مستخدم')}`,
+    body: String(entry.question || ''),
+    recipientKey: 'admin',
+    recipientRole: 'admin',
+    targetKeys: ['admin'],
+    navigationTarget: 'inquiries',
+    isRead: false,
+    createdBy: String(entry.senderName || ''),
+  });
+
+  return entry;
+}
+
+export async function replyToSupportInquiry(params: {
+  inquiry: SupportInquiry;
+  adminReply: string;
+  reviewerUsername: string;
+  status?: SupportInquiryStatus;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const replyText = String(params.adminReply || '').trim();
+  const nextStatus: SupportInquiryStatus = params.status || 'answered';
+
+  const nextList = readLocalInquiries().map((item) =>
+    item.id === params.inquiry.id
+      ? {
+          ...item,
+          status: nextStatus,
+          adminReply: replyText,
+          repliedBy: params.reviewerUsername,
+          repliedAt: now,
+          updatedAt: now,
+        }
+      : item
+  );
+  writeLocalInquiries(nextList);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(
+        setDoc(
+          doc(db, 'support_inquiries', params.inquiry.id),
+          {
+            status: nextStatus,
+            adminReply: replyText,
+            repliedBy: params.reviewerUsername,
+            repliedAt: now,
+            updatedAt: now,
+          },
+          { merge: true }
+        )
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+
+  if (params.inquiry.senderNationalId) {
+    await emitAppNotification({
+      category: 'inquiry_reply',
+      title: 'رد إدارة المدرسة على استفسارك',
+      body: replyText,
+      recipientKey: params.inquiry.senderNationalId,
+      recipientRole: 'student',
+      targetKeys: [`student:${params.inquiry.senderNationalId}`],
+      navigationTarget: 'inquiries',
+      isRead: false,
+      createdBy: params.reviewerUsername,
+    });
   }
 }

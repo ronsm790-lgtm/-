@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Bell,
   BookOpen,
+  CalendarRange,
   CalendarX2,
   CheckCircle2,
   ChevronDown,
+  Home,
   LogOut,
+  MessageSquare,
   MessageSquareWarning,
   Phone,
   RefreshCw,
@@ -18,9 +21,23 @@ import {
   fetchAttendanceForStudentFromFirestore,
   fetchGradesForStudentFromFirestore,
 } from '../lib/firestoreService.ts';
+import { fetchPrivateInquiries } from '../lib/inquiriesService.ts';
+import { countUnreadNotifications } from '../lib/notificationRules.ts';
+import { subscribeToNotifications } from '../lib/notificationsService.ts';
+import {
+  loadOfflineStudentAttendance,
+  loadOfflineStudentResults,
+  saveOfflineStudentAttendance,
+  saveOfflineStudentResults,
+} from '../lib/offlineCache.ts';
+import { saveWithOfflineFallback } from '../lib/offlineSync.ts';
 import { useOnlineStatus } from '../lib/pwa.ts';
 import {
-  listTeacherChannelNotifications,
+  subscribeToExamSchedules,
+  subscribeToWeeklySchedules,
+} from '../lib/schedulesService.ts';
+import { filterExamScheduleForStudent } from '../lib/scheduleRules.ts';
+import {
   saveStoredStudentSession,
   updateStudentParentWhatsapp,
 } from '../lib/superAppService.ts';
@@ -28,19 +45,35 @@ import type {
   AcademicYear,
   AllPublishedReportCard,
   Announcement,
+  AppNotification,
+  AppNotificationNavigationTarget,
   Exam,
+  ExamScheduleEntry,
   PublicAttendanceReport,
   PublicObjectionNoticeItem,
   PublicReportCard,
   SchoolSettings,
   StudentPersistentSession,
-  TeacherChannelNotification,
+  WeeklyScheduleEntry,
 } from '../types/school.ts';
 import { AttendanceReportCard } from './AttendanceReportCard.tsx';
-import { PWAInstallTrigger } from './PwaStatusAndInstall.tsx';
+import { HomeFeedSection } from './HomeFeedSection.tsx';
+import { NotificationsCenterDrawer } from './NotificationsCenterDrawer.tsx';
 import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
+import { PrivateInquiryCenter } from './PrivateInquiryCenter.tsx';
+import { NazirAssistant } from './NazirAssistant.tsx';
+import {
+  StudentScheduleHomeSummaryCard,
+  StudentSchedulesFullView,
+} from './StudentSchedulesPanel.tsx';
+import { BackgroundPickerButton } from './BackgroundPickerButton.tsx';
+import { useAppearance } from '../lib/appearanceContext.tsx';
+import {
+  HOME_BACKGROUND_PRESETS,
+  resolveBackgroundStyle,
+} from '../lib/appearancePreferences.ts';
 
-type StudentTabKey = 'notices' | 'grades' | 'attendance' | 'profile';
+type StudentTabKey = 'home' | 'inquiries' | 'schedules' | 'grades' | 'attendance' | 'profile';
 
 interface StudentDashboardProps {
   session: StudentPersistentSession;
@@ -66,7 +99,13 @@ export function StudentDashboard({
   onLogout,
 }: StudentDashboardProps) {
   const { isOnline } = useOnlineStatus();
-  const [activeTab, setActiveTab] = useState<StudentTabKey>('grades');
+  const { prefs, setHomeBackground } = useAppearance();
+  const homeBgStyle = resolveBackgroundStyle(
+    prefs.homeBackground,
+    HOME_BACKGROUND_PRESETS,
+    prefs.themeMode
+  );
+  const [activeTab, setActiveTab] = useState<StudentTabKey>('home');
   const [selectedExamId, setSelectedExamId] = useState<string>('all');
 
   const [loadingReport, setLoadingReport] = useState(false);
@@ -79,9 +118,6 @@ export function StudentDashboard({
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceReport, setAttendanceReport] = useState<PublicAttendanceReport | null>(null);
   const [attendanceMessage, setAttendanceMessage] = useState<string | null>(null);
-
-  const [teacherNotices, setTeacherNotices] = useState<TeacherChannelNotification[]>([]);
-  const [loadingNotices, setLoadingNotices] = useState(false);
 
   // Parent WhatsApp update on profile tab
   const [whatsappInput, setWhatsappInput] = useState(session.parentWhatsapp || '');
@@ -96,11 +132,103 @@ export function StudentDashboard({
   const [objSubmitting, setObjSubmitting] = useState(false);
   const [objNotice, setObjNotice] = useState<string | null>(null);
 
+  // Notifications Center & Unread Inquiries Count
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [unreadInquiriesCount, setUnreadInquiriesCount] = useState(0);
+
+  // Weekly & Exam Schedules State
+  const [weeklySchedules, setWeeklySchedules] = useState<WeeklyScheduleEntry[]>([]);
+  const [examSchedules, setExamSchedules] = useState<ExamScheduleEntry[]>([]);
+  const [scheduleSubTabHint, setScheduleSubTabHint] = useState<'weekly' | 'exams'>('weekly');
+
+  const studentTargetKeys = useMemo(
+    () => [
+      `student:${session.nationalId}`,
+      `class:${session.classId}`,
+      `section:${session.classId}:${session.sectionId}`,
+      'all',
+    ],
+    [session.classId, session.nationalId, session.sectionId]
+  );
+
+  const unreadNotificationsCount = useMemo(
+    () => countUnreadNotifications(notifications),
+    [notifications]
+  );
+
+  const upcomingExamsCount = useMemo(
+    () =>
+      filterExamScheduleForStudent(examSchedules, {
+        classId: session.classId,
+        sectionId: session.sectionId,
+      }).filter((e) => e.status === 'scheduled').length,
+    [examSchedules, session.classId, session.sectionId]
+  );
+
+  useEffect(() => {
+    const unsubNotifs = subscribeToNotifications({
+      recipientKey: session.nationalId,
+      role: 'student',
+      targetKeys: studentTargetKeys,
+      onNotifications: setNotifications,
+    });
+    const refreshUnreadInquiries = () => {
+      fetchPrivateInquiries({
+        kind: 'student',
+        role: 'student',
+        fullName: session.fullName,
+        nationalId: session.nationalId,
+        classId: session.classId,
+        sectionId: session.sectionId,
+      })
+        .then((list) => {
+          setUnreadInquiriesCount(
+            list.filter((i) => i.unreadByStudent || i.unreadForStudent).length
+          );
+        })
+        .catch(() => {});
+    };
+    refreshUnreadInquiries();
+    const inqTimer = window.setInterval(refreshUnreadInquiries, 10000);
+    window.addEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
+
+    const unsubWeekly = subscribeToWeeklySchedules(setWeeklySchedules);
+    const unsubExams = subscribeToExamSchedules(setExamSchedules);
+    return () => {
+      unsubNotifs();
+      window.clearInterval(inqTimer);
+      window.removeEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
+      unsubWeekly();
+      unsubExams();
+    };
+  }, [
+    session.classId,
+    session.fullName,
+    session.nationalId,
+    session.sectionId,
+    studentTargetKeys,
+  ]);
+
   const loadGrades = useCallback(async () => {
     setLoadingReport(true);
     setGradesMessage(null);
-    setReport(null);
-    setAllReport(null);
+    const cached = loadOfflineStudentResults(session.nationalId, selectedYearId, selectedExamId);
+    if (cached) {
+      setObjectionNotices(cached.objectionNotices || []);
+      if (cached.mode === 'all' && cached.allReport) {
+        setAllReport(cached.allReport);
+        setReport(null);
+      } else if (cached.report) {
+        setReport(cached.report);
+        setAllReport(null);
+        setReportExamId(cached.examId ?? (selectedExamId === 'all' ? null : Number(selectedExamId)));
+      }
+    } else {
+      setReport(null);
+      setAllReport(null);
+    }
+
     try {
       const data = await apiFetch<{
         mode?: 'single' | 'all' | 'registered_no_grades';
@@ -120,15 +248,23 @@ export function StudentDashboard({
       setObjectionNotices(data.objectionNotices || []);
       if (data.mode === 'all' && data.allReport) {
         setAllReport(data.allReport);
+        setReport(null);
+        saveOfflineStudentResults(session.nationalId, selectedYearId, selectedExamId, data);
       } else if (data.report) {
         setReport(data.report);
+        setAllReport(null);
         setReportExamId(data.examId ?? (selectedExamId === 'all' ? null : Number(selectedExamId)));
-      } else {
+        saveOfflineStudentResults(session.nationalId, selectedYearId, selectedExamId, data);
+      } else if (!cached) {
         setGradesMessage(
           data.message || 'لم تُنشر درجات معتمدة لهذا الامتحان بعد.'
         );
       }
     } catch {
+      if (cached) {
+        setLoadingReport(false);
+        return;
+      }
       try {
         const fsGrades = await fetchGradesForStudentFromFirestore(session.nationalId);
         const published = fsGrades.filter((g) => g.status === 'published' && g.score !== null);
@@ -209,7 +345,12 @@ export function StudentDashboard({
   const loadAttendance = useCallback(async () => {
     setLoadingAttendance(true);
     setAttendanceMessage(null);
-    setAttendanceReport(null);
+    const cachedAtt = loadOfflineStudentAttendance(session.nationalId, selectedYearId);
+    if (cachedAtt) {
+      setAttendanceReport(cachedAtt);
+    } else {
+      setAttendanceReport(null);
+    }
     try {
       const data = await apiFetch<{ report: PublicAttendanceReport }>('/api/public/attendance', {
         method: 'POST',
@@ -219,7 +360,12 @@ export function StudentDashboard({
         }),
       });
       setAttendanceReport(data.report);
+      saveOfflineStudentAttendance(session.nationalId, selectedYearId, data.report);
     } catch {
+      if (cachedAtt) {
+        setLoadingAttendance(false);
+        return;
+      }
       try {
         const fsAtt = await fetchAttendanceForStudentFromFirestore(session.nationalId);
         const directDays =
@@ -293,35 +439,25 @@ export function StudentDashboard({
     }
   }, [selectedYearId, session, settings]);
 
-  const loadTeacherNotices = useCallback(async () => {
-    setLoadingNotices(true);
-    try {
-      const items = await listTeacherChannelNotifications({
-        studentClassId: session.classId,
-        studentSectionId: session.sectionId,
-      });
-      setTeacherNotices(items);
-    } finally {
-      setLoadingNotices(false);
-    }
-  }, [session.classId, session.sectionId]);
-
   useEffect(() => {
     void loadGrades();
     void loadAttendance();
-    void loadTeacherNotices();
-  }, [loadGrades, loadAttendance, loadTeacherNotices]);
+  }, [loadGrades, loadAttendance]);
 
   const handleSaveWhatsapp = async (e: FormEvent) => {
     e.preventDefault();
     setSavingWhatsapp(true);
     setProfileMessage(null);
     try {
-      await updateStudentParentWhatsapp(session.nationalId, whatsappInput);
+      const res = await updateStudentParentWhatsapp(session.nationalId, whatsappInput);
       const nextSession = { ...session, parentWhatsapp: whatsappInput.trim() };
       saveStoredStudentSession(nextSession);
       onSessionUpdated(nextSession);
-      setProfileMessage('تم حفظ رقم واتساب ولي الأمر بنجاح وسيُزامن تلقائياً.');
+      setProfileMessage(
+        res.offlineQueued
+          ? 'تم حفظ رقم واتساب ولي الأمر محلياً وسيُزامن تلقائياً فور عودة الإنترنت.'
+          : 'تم حفظ رقم واتساب ولي الأمر بنجاح.'
+      );
     } catch {
       setProfileMessage('تعذر تحديث رقم الواتساب حالياً.');
     } finally {
@@ -335,17 +471,23 @@ export function StudentDashboard({
     setObjSubmitting(true);
     setObjNotice(null);
     try {
-      await apiFetch('/api/public/objections', {
-        method: 'POST',
-        body: JSON.stringify({
+      const result = await saveWithOfflineFallback(
+        '/api/public/objections',
+        'POST',
+        {
           yearId: selectedYearId,
           inquiryCode: session.nationalId,
           examId: Number(objExamId),
           subjectId: Number(objSubjectId),
           reason: objReason.trim(),
-        }),
-      });
-      setObjNotice('تم إرسال اعتراضك للإدارة بنجاح.');
+        },
+        `إرسال اعتراض درجة للطالب: ${session.fullName}`
+      );
+      setObjNotice(
+        result.queued
+          ? 'تم حفظ اعتراضك محلياً وسيُرفع تلقائياً للإدارة فور عودة الاتصال بالإنترنت.'
+          : 'تم إرسال اعتراضك للإدارة بنجاح.'
+      );
       setObjReason('');
       setShowObjectionForm(false);
     } catch (err: any) {
@@ -366,38 +508,47 @@ export function StudentDashboard({
       : [];
 
   const navTabs: Array<{ key: StudentTabKey; label: string; icon: typeof BookOpen }> = [
-    { key: 'grades', label: 'الدرجات والنتائج', icon: BookOpen },
-    { key: 'attendance', label: 'الغيابات والإنذارات', icon: CalendarX2 },
-    { key: 'notices', label: 'التبليغات والإعلانات', icon: Bell },
-    { key: 'profile', label: 'بياناتي والحساب', icon: User },
+    { key: 'home', label: 'الرئيسية', icon: Home },
+    { key: 'inquiries', label: 'الاستفسارات', icon: MessageSquare },
+    { key: 'attendance', label: 'الغيابات', icon: CalendarX2 },
+    { key: 'grades', label: 'الدرجات', icon: BookOpen },
+    { key: 'schedules', label: 'الجداول', icon: CalendarRange },
+    { key: 'profile', label: 'بياناتي', icon: User },
   ];
 
   return (
-    <main className="flex-1 bg-[#F8FAFC] pb-24 md:pb-10">
+    <main
+      style={homeBgStyle.backgroundColor || homeBgStyle.backgroundImage ? homeBgStyle : undefined}
+      className={`flex-1 pb-28 sm:pb-32 overflow-x-clip ${
+        homeBgStyle.backgroundColor || homeBgStyle.backgroundImage
+          ? ''
+          : 'bg-[#F8FAFC] dark:bg-[#071224]'
+      }`}
+    >
       {/* Student Identity Hero Header (Real Name Only — Never shows a username) */}
       <section className="no-print bg-[#0B1F3A] text-white border-b-4 border-[#C59B27]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl bg-[#132F56] border border-[#C59B27]/50 flex items-center justify-center shrink-0 overflow-hidden">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3.5 sm:py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 sm:w-13 sm:h-13 rounded-2xl bg-[#132F56] border border-[#C59B27]/50 flex items-center justify-center shrink-0 overflow-hidden">
                 <img
                   src={settings.emblemUrl}
                   alt={`شعار ${settings.schoolName}`}
                   className="w-full h-full object-cover"
                 />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-0.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-bold text-[#C59B27]">بوابة الطالب الذكية</span>
+                  <span className="text-[11px] sm:text-xs font-bold text-[#C59B27]">بوابة الطالب الذكية</span>
                   <span className="text-slate-400">·</span>
-                  <span className="text-xs text-slate-300">
+                  <span className="text-[11px] sm:text-xs text-slate-300">
                     {isOnline ? 'متصل ومتزامن' : 'وضع عدم الاتصال (محفوظ محلياً)'}
                   </span>
                 </div>
-                <h1 className="font-display text-xl sm:text-2xl font-extrabold text-white">
+                <h1 className="font-display text-lg sm:text-xl font-extrabold text-white">
                   {session.fullName}
                 </h1>
-                <p className="text-xs sm:text-sm text-slate-300 tabular-nums">
+                <p className="text-[11px] sm:text-xs text-slate-300 tabular-nums">
                   {session.className} — شعبة {session.sectionName} · الهوية الوطنية:{' '}
                   <span dir="ltr" className="font-mono text-[#C59B27] font-bold inline-block">
                     {session.nationalId}
@@ -406,7 +557,31 @@ export function StudentDashboard({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <BackgroundPickerButton
+                presets={HOME_BACKGROUND_PRESETS}
+                current={prefs.homeBackground}
+                onChange={setHomeBackground}
+                label="خلفية الرئيسية"
+                compact
+              />
+
+              <button
+                type="button"
+                data-nazir-target="student-notifications-btn"
+                onClick={() => setNotificationsOpen(true)}
+                aria-label="إشعارات الطالب"
+                className="relative min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#132F56] hover:bg-[#1E4E8C] border border-[#C59B27]/50 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+              >
+                <Bell className="w-5 h-5 text-[#C59B27]" />
+                <span>الإشعارات</span>
+                {unreadNotificationsCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold tabular-nums">
+                    {unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+
               {academicYears.length > 0 && (
                 <div className="relative">
                   <select
@@ -427,50 +602,16 @@ export function StudentDashboard({
                   <ChevronDown className="w-3.5 h-3.5 text-[#C59B27] pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
                 </div>
               )}
-
-              <button
-                type="button"
-                onClick={onLogout}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-950/60 hover:bg-red-900/70 text-red-100 border border-red-400/30 text-xs font-bold rounded-lg cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>تسجيل الخروج</span>
-              </button>
             </div>
           </div>
-
-          {/* Desktop Navigation Tabs */}
-          <nav
-            aria-label="أقسام الطالب"
-            className="hidden md:flex items-center gap-2 mt-6 pt-4 border-t border-white/10"
-          >
-            {navTabs.map((t) => {
-              const Icon = t.icon;
-              const isActive = activeTab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => setActiveTab(t.key)}
-                  className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs'
-                      : 'text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
-          </nav>
         </div>
       </section>
 
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 space-y-6">
+      <div className="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5 space-y-5">
+        <div className="min-w-0 space-y-5">
         {/* TAB 1: GRADES */}
         {activeTab === 'grades' && (
-          <div className="space-y-5">
+          <div className="space-y-5" data-nazir-target="student-grades-summary">
             <div className="no-print bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
               <div className="flex flex-wrap items-center gap-2.5">
                 <label htmlFor="student-exam-filter" className="text-xs sm:text-sm font-bold text-[#0B1F3A]">
@@ -674,99 +815,69 @@ export function StudentDashboard({
           </div>
         )}
 
-        {/* TAB 3: NOTICES & SCHOOL ANNOUNCEMENTS */}
-        {activeTab === 'notices' && (
+        {/* TAB 3: HOME FEED (الصفحة الرئيسية) */}
+        {activeTab === 'home' && (
           <div className="space-y-6">
-            <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-xs">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div>
-                  <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A]">
-                    تبليغات المدرسين لشعبتك ({session.className} — شعبة {session.sectionName})
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    التبليغات والواجبات الموجهة من مدرسي المواد لصفك وشعبتك.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void loadTeacherNotices()}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-xs font-bold rounded-lg cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingNotices ? 'animate-spin' : ''}`} />
-                  <span>تحديث</span>
-                </button>
-              </div>
+            <StudentScheduleHomeSummaryCard
+              session={session}
+              selectedYearId={selectedYearId}
+              weeklySchedules={weeklySchedules}
+              examSchedules={examSchedules}
+              onOpenFullSchedules={(preferred) => {
+                setScheduleSubTabHint(preferred || 'weekly');
+                setActiveTab('schedules');
+              }}
+            />
 
-              {teacherNotices.length === 0 ? (
-                <div className="p-6 text-center text-xs sm:text-sm text-slate-500 border border-dashed border-slate-200 rounded-xl">
-                  لا توجد تبليغات موجهة من المدرسين لصفك وشعبتك حالياً.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {teacherNotices.map((n) => (
-                    <article
-                      key={n.id}
-                      className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A]">
-                          {n.title}
-                        </h3>
-                        <span className="text-[11px] font-bold px-2.5 py-1 rounded-md bg-[#0B1F3A] text-[#C59B27]">
-                          {n.subjectName || 'تبليغ عام'} · {n.senderName}
-                        </span>
-                      </div>
-                      <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                        {n.body}
-                      </p>
-                      <p className="text-[11px] text-slate-400 tabular-nums" dir="ltr">
-                        {n.createdAt.slice(0, 16).replace('T', ' ')}
-                      </p>
-                    </article>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-xs">
-              <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A] border-b border-slate-100 pb-3">
-                الإعلانات والتوجيهات الرسمية لإدارة المدرسة
-              </h2>
-              {announcements.length === 0 ? (
-                <p className="text-xs sm:text-sm text-slate-500 text-center py-4">
-                  لا توجد إعلانات إدارية منشورة حالياً.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {announcements.map((ann) => (
-                    <article
-                      key={ann.id}
-                      className="p-4 rounded-xl bg-amber-50/40 border border-amber-200 space-y-1.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="font-display text-sm font-extrabold text-[#0B1F3A]">
-                          {ann.title}
-                        </h3>
-                        <span className="text-[11px] text-slate-500 tabular-nums">
-                          {ann.publishDate}
-                        </span>
-                      </div>
-                      <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                        {ann.body}
-                      </p>
-                    </article>
-                  ))}
-                </div>
-              )}
-            </section>
+            <HomeFeedSection
+              actor={{
+                kind: 'student',
+                role: 'student',
+                nationalId: session.nationalId,
+                fullName: session.fullName,
+                classId: session.classId,
+                className: session.className,
+                sectionId: session.sectionId,
+                sectionName: session.sectionName,
+              }}
+              settings={settings}
+              weeklySchedules={weeklySchedules}
+              initialAnnouncements={announcements}
+            />
           </div>
+        )}
+
+        {/* TAB 3A: STANDALONE PRIVATE INQUIRIES (الاستفسارات) */}
+        {activeTab === 'inquiries' && (
+          <PrivateInquiryCenter
+            viewerRole="student"
+            viewerName={session.fullName}
+            viewerNationalId={session.nationalId}
+            viewerClassId={session.classId}
+            viewerClassName={session.className}
+            viewerSectionId={session.sectionId}
+            viewerSectionName={session.sectionName}
+            settings={settings}
+            onOpenCountChanged={setUnreadInquiriesCount}
+          />
+        )}
+
+        {/* TAB 3B: STUDENT FULL SCHEDULES & EXAMS */}
+        {activeTab === 'schedules' && (
+          <StudentSchedulesFullView
+            session={session}
+            selectedYearId={selectedYearId}
+            settings={settings}
+            weeklySchedules={weeklySchedules}
+            examSchedules={examSchedules}
+            initialSubTab={scheduleSubTabHint}
+            onBackHome={() => setActiveTab('home')}
+          />
         )}
 
         {/* TAB 4: STUDENT PROFILE & GOOGLE BINDING */}
         {activeTab === 'profile' && (
           <div className="space-y-5">
-            <PWAInstallTrigger variant="card" />
-
             <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xs">
               <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
                 <div className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
@@ -856,28 +967,150 @@ export function StudentDashboard({
             </div>
           </div>
         )}
+        </div>
       </div>
 
-      {/* Thumb-Friendly Mobile Bottom Navigation Bar */}
+      <NotificationsCenterDrawer
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        notifications={notifications}
+        viewerScope={`student_${session.nationalId}`}
+        viewerRole="student"
+        recipientKey={session.nationalId}
+        targetKeys={studentTargetKeys}
+        onNavigateTarget={(dest: {
+          tab: AppNotificationNavigationTarget;
+          examId?: number;
+        }) => {
+          if (dest.tab === 'grades') {
+            setActiveTab('grades');
+            if (dest.examId) setSelectedExamId(String(dest.examId));
+          } else if (dest.tab === 'schedules') {
+            setActiveTab('schedules');
+          } else if (dest.tab === 'attendance') {
+            setActiveTab('attendance');
+          } else if (dest.tab === 'inquiries') {
+            setActiveTab('inquiries');
+          } else {
+            setActiveTab('home');
+          }
+        }}
+      />
+
+      <NazirAssistant
+        mobileAboveNav={true}
+        alwaysAboveBottomBar={true}
+        role="student"
+        identityKey={session.nationalId}
+        schoolName={settings.schoolName}
+        academicYear={
+          academicYears.find((y) => y.id === selectedYearId)?.name || settings.academicYear
+        }
+        activeTab={activeTab}
+        subTab={undefined}
+        contextPayload={{
+          role: 'student',
+          schoolName: settings.schoolName,
+          academicYear:
+            academicYears.find((y) => y.id === selectedYearId)?.name || settings.academicYear,
+          currentPage: activeTab,
+          studentData: {
+            fullName: session.fullName,
+            className: session.className,
+            sectionName: session.sectionName,
+            publishedExamsCount: allReport ? allReport.exams.length : report ? 1 : 0,
+            latestStanding: allReport?.iraqiSummary?.standing,
+            effectiveAbsentDays: attendanceReport?.summary.effectiveAbsentDays,
+            warningLabel: attendanceReport?.summary.warningLabel,
+            unreadNotificationsCount,
+            upcomingExamsCount,
+            iraqiRows: allReport?.iraqiRows || [],
+            isMinisterial: Boolean(allReport?.isMinisterial),
+            upcomingScheduleItems: filterExamScheduleForStudent(examSchedules, {
+              classId: session.classId,
+              sectionId: session.sectionId,
+            })
+              .filter((e) => e.status === 'scheduled' || e.status === 'postponed')
+              .slice(0, 8)
+              .map((e) => ({
+                examName: e.examTitle,
+                subjectName: e.subjectName,
+                examDate: e.examDate,
+                dayName: e.newExamDate || e.examDate,
+                status: e.status,
+              })),
+          },
+        }}
+        quickActions={[
+          { label: 'الصفحة الرئيسية', target: 'home' },
+          { label: 'الاستفسارات', target: 'inquiries' },
+          { label: 'الدرجات والإعفاء', target: 'grades' },
+          { label: 'الجداول والامتحانات', target: 'schedules' },
+          { label: 'الغيابات والإنذارات', target: 'attendance' },
+        ]}
+        onNavigate={(target) => {
+          if (
+            target === 'home' ||
+            target === 'inquiries' ||
+            target === 'grades' ||
+            target === 'schedules' ||
+            target === 'attendance' ||
+            target === 'profile'
+          ) {
+            setActiveTab(target);
+          }
+        }}
+      />
+
+      {/* Sole Fixed Bottom Navigation Bar — Exact 6 Student Items */}
       <nav
-        aria-label="التنقل السفلي للطالب"
-        className="no-print md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-lg pb-safe"
+        aria-label="التنقل السفلي الثابت للطالب"
+        className="no-print fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200/90 shadow-[0_-4px_25px_rgba(11,31,58,0.08)] pb-safe"
       >
-        <div className="grid grid-cols-4 h-16">
+        <div className="max-w-2xl mx-auto px-1 py-1.5 grid grid-cols-6 gap-0.5">
           {navTabs.map((t) => {
             const Icon = t.icon;
             const isActive = activeTab === t.key;
+            const badgeCount =
+              t.key === 'home'
+                ? unreadNotificationsCount
+                : t.key === 'inquiries'
+                  ? unreadInquiriesCount
+                  : 0;
             return (
               <button
                 key={t.key}
                 type="button"
+                data-nazir-target={`student-tab-${t.key}`}
                 onClick={() => setActiveTab(t.key)}
-                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-bold transition-colors cursor-pointer ${
-                  isActive ? 'text-[#0B1F3A] bg-amber-50/70' : 'text-slate-500'
+                className={`relative min-w-0 flex flex-col items-center justify-center min-h-[52px] py-1 px-0.5 rounded-xl transition-all duration-200 cursor-pointer ${
+                  isActive
+                    ? 'text-[#0B1F3A]'
+                    : 'text-slate-500 hover:text-[#0B1F3A] hover:bg-slate-50'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${isActive ? 'text-[#C59B27]' : 'text-slate-400'}`} />
-                <span className="truncate max-w-[90%]">{t.label.split(' ')[0]}</span>
+                <div
+                  className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center transition-all duration-200 ${
+                    isActive
+                      ? 'bg-[#0B1F3A] text-[#C59B27] shadow-md shadow-slate-900/20 scale-105 ring-2 ring-[#C59B27]/40'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  <Icon className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
+                  {badgeCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center shadow-sm tabular-nums">
+                      {badgeCount}
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`text-[10px] sm:text-xs mt-1 truncate max-w-full transition-colors ${
+                    isActive ? 'font-bold text-[#0B1F3A]' : 'font-medium text-slate-600'
+                  }`}
+                >
+                  {t.label}
+                </span>
+                {isActive && <span className="w-4 h-0.5 rounded-full bg-[#C59B27] mt-0.5" />}
               </button>
             );
           })}

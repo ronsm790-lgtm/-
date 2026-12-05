@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Award,
   Calculator,
   CheckCircle2,
@@ -19,7 +20,9 @@ import {
   EyeOff,
   FileSpreadsheet,
   GraduationCap,
+  History,
   Layers,
+  Mic,
   Save,
   Search,
   Send,
@@ -27,6 +30,7 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
+import { VoiceGradeDictationModal } from './VoiceGradeDictationModal.tsx';
 import { apiDownload, apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
 import { saveGradesToFirestore } from '../../lib/firestoreService.ts';
@@ -38,10 +42,24 @@ import {
   validateScoreInput,
   type NormalizedExemptionImport,
 } from '../../lib/gradeRules.ts';
+import {
+  buildGradesSheetCacheKey,
+  loadOfflineScopedData,
+  saveOfflineScopedData,
+} from '../../lib/offlineCache.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
+import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts';
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
 import { useUndo } from '../../lib/undoManager.tsx';
+import {
+  checkGradeConsistency,
+  evaluateValidationGate,
+} from '../../lib/validationRules.ts';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
+import {
+  ValidationFeedbackPanel,
+  ValidationOverrideAuditModal,
+} from './ValidationFeedbackPanel.tsx';
 import {
   GRADE_STATUS_LABELS,
   type AcademicYear,
@@ -50,12 +68,15 @@ import {
   type EffortCalculationTarget,
   type Exam,
   type ExemptionDecision,
+  type GradeConsistencyComparison,
+  type GradeRecord,
   type GradeStatus,
   type ImportPreviewResponse,
   type MinisterialDecision,
   type SchoolClass,
   type Section,
   type Subject,
+  type ValidationIssue,
 } from '../../types/school.ts';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
 
@@ -223,6 +244,8 @@ export function GradesTab({
     }
   }, [allowedExams, examId]);
 
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
+
   // Scope available sections for selected class + subject
   const canViewAllSections = useMemo(() => {
     if (!isTeacher) return true;
@@ -269,10 +292,15 @@ export function GradesTab({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
+  const [yearSnapshotGrades, setYearSnapshotGrades] = useState<GradeRecord[]>([]);
+  const [manualOverrideReason, setManualOverrideReason] = useState('');
+  const [showAuditModal, setShowAuditModal] = useState(false);
 
   // Unified Batch Excel state
   const [batchSubjectScope, setBatchSubjectScope] = useState<'selected' | 'all'>('selected');
   const [batchRawRows, setBatchRawRows] = useState<Record<string, string>[]>([]);
+  const [batchFileName, setBatchFileName] = useState('');
+  const [batchOverrideReason, setBatchOverrideReason] = useState('');
   const [batchPreview, setBatchPreview] =
     useState<ImportPreviewResponse<NormalizedGradePreview> | null>(null);
   const [batchTargetStatus, setBatchTargetStatus] = useState<'draft' | 'published'>('draft');
@@ -397,6 +425,27 @@ export function GradesTab({
         setAutoSaveNote(null);
       }
       setDirtyStudentIds([]);
+      const cacheKey = buildGradesSheetCacheKey({
+        yearId: selectedYearId,
+        classId,
+        sectionId: effectiveSectionId,
+        subjectId,
+        examId,
+      });
+      const cachedSheet = loadOfflineScopedData<{
+        maxScore: number;
+        rows: BatchRow[];
+      }>(cacheKey);
+      if (cachedSheet) {
+        setMaxScore(cachedSheet.maxScore);
+        const snap: Record<number, SavedRowSnapshot> = {};
+        for (const r of cachedSheet.rows) {
+          snap[r.studentId] = { score: r.score, status: r.status, notes: r.notes };
+        }
+        savedSnapshotRef.current = snap;
+        setRows(cachedSheet.rows);
+      }
+
       try {
         const yearQs = selectedYearId ? `&yearId=${selectedYearId}` : '';
         const data = await apiFetch<{
@@ -428,10 +477,18 @@ export function GradesTab({
         }
         savedSnapshotRef.current = snap;
         setRows(mapped);
+        saveOfflineScopedData(cacheKey, {
+          maxScore: data.subject.maxScore,
+          rows: mapped,
+        });
       } catch (err: any) {
-        setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل جدول الدرجات.' });
-        setRows([]);
-        savedSnapshotRef.current = {};
+        if (cachedSheet) {
+          setAutoSaveNote('تم استعراض الدرجات من التخزين المحلي لعدم توفر اتصال.');
+        } else {
+          setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل جدول الدرجات.' });
+          setRows([]);
+          savedSnapshotRef.current = {};
+        }
       } finally {
         setLoading(false);
       }
@@ -439,16 +496,33 @@ export function GradesTab({
     [buildBatchContextKey, classId, effectiveSectionId, examId, selectedYearId, subjectId]
   );
 
+  const loadYearSnapshot = useCallback(async () => {
+    try {
+      const qs = selectedYearId ? `?yearId=${selectedYearId}` : '';
+      const res = await apiFetch<{ grades: GradeRecord[] }>(
+        `/api/admin/grades/year-snapshot${qs}`
+      );
+      setYearSnapshotGrades(res.grades || []);
+    } catch {
+      // Non-fatal if offline
+    }
+  }, [selectedYearId]);
+
   useEffect(() => {
     void loadBatch();
   }, [loadBatch]);
 
   useEffect(() => {
+    void loadYearSnapshot();
+  }, [loadYearSnapshot]);
+
+  useEffect(() => {
     if (syncVersion <= 0) return;
     if (entryMode === 'manual' && dirtyStudentIds.length === 0 && !saving) {
       void loadBatch(true);
+      void loadYearSnapshot();
     }
-  }, [syncVersion, entryMode, dirtyStudentIds.length, saving, loadBatch]);
+  }, [syncVersion, entryMode, dirtyStudentIds.length, saving, loadBatch, loadYearSnapshot]);
 
   const loadQualificationGrid = useCallback(
     async (preserveFeedback = false) => {
@@ -588,6 +662,84 @@ export function GradesTab({
     );
   }, [rows, searchQuery]);
 
+  const consistencyByStudentId = useMemo(() => {
+    const map: Record<number, GradeConsistencyComparison> = {};
+    if (!selectedExamObj || !subjectId) return map;
+    const targetSubjectId = Number(subjectId);
+    for (const r of rows) {
+      const check = validateScoreInput(r.score, maxScore);
+      if (!check.valid || check.score === null) continue;
+      const cmp = checkGradeConsistency({
+        examName: selectedExamObj.name,
+        enteredScore: check.score,
+        allStudentSubjectGrades: yearSnapshotGrades.filter(
+          (g) => g.studentId === r.studentId && g.subjectId === targetSubjectId
+        ),
+        allExams: exams,
+      });
+      if (cmp) map[r.studentId] = cmp;
+    }
+    return map;
+  }, [exams, maxScore, rows, selectedExamObj, subjectId, yearSnapshotGrades]);
+
+  const dirtyValidation = useMemo(() => {
+    const issues: ValidationIssue[] = [];
+    const comparisons: GradeConsistencyComparison[] = [];
+    const dirtySet = new Set(dirtyStudentIds);
+    for (const r of rows) {
+      if (!dirtySet.has(r.studentId)) continue;
+      const check = validateScoreInput(r.score, maxScore);
+      if (!check.valid) {
+        issues.push({
+          id: `manual_range_${r.studentId}`,
+          code: 'GRADE_OUT_OF_RANGE',
+          severity: 'critical',
+          entityType: 'grade',
+          field: 'score',
+          recordId: r.studentId,
+          recordLabel: r.fullName,
+          message: check.error || 'الدرجة خارج النطاق المسموح.',
+          enteredValue: r.score,
+          canAdminOverride: false,
+        });
+        continue;
+      }
+      const cmp = consistencyByStudentId[r.studentId];
+      if (cmp && !cmp.isConsistent) {
+        comparisons.push(cmp);
+        const msg =
+          cmp.direction === 'derived_check'
+            ? `تباين حسابي في (${cmp.targetExamName}): القيمة المحسوبة وفق القاعدة المعتمدة هي ${cmp.calculatedScore} بينما القيمة المدخلة هي ${cmp.enteredScore} (الفرق: ${cmp.absDifference}).`
+            : `تعديل هذه الدرجة يُحدث فرقاً مع (${cmp.targetExamName}) المسجل حالياً: المحسوبة ${cmp.calculatedScore}، المسجلة ${cmp.enteredScore} (الفرق: ${cmp.absDifference}).`;
+        issues.push({
+          id: `manual_consistency_${r.studentId}`,
+          code: 'GRADE_CONSISTENCY_MISMATCH',
+          severity: 'warning',
+          entityType: 'grade',
+          field: 'score',
+          recordId: r.studentId,
+          recordLabel: r.fullName,
+          message: msg,
+          originalValue: String(cmp.calculatedScore),
+          enteredValue: String(cmp.enteredScore),
+          canAdminOverride: true,
+        });
+      }
+    }
+    const gate = evaluateValidationGate(issues, admin.role, manualOverrideReason);
+    return { issues, comparisons, gate };
+  }, [admin.role, consistencyByStudentId, dirtyStudentIds, manualOverrideReason, maxScore, rows]);
+
+  const batchGate = useMemo(
+    () =>
+      evaluateValidationGate(
+        batchPreview?.validationIssues ?? [],
+        admin.role,
+        batchOverrideReason
+      ),
+    [admin.role, batchOverrideReason, batchPreview?.validationIssues]
+  );
+
   const updateRow = (studentId: number, patch: Partial<BatchRow>) => {
     setDirtyStudentIds((prev) => (prev.includes(studentId) ? prev : [...prev, studentId]));
     setAutoSaveStatus('idle');
@@ -627,6 +779,7 @@ export function GradesTab({
       if (dirtyRows.length === 0) return;
 
       const parsedScores = new Map<number, number | null>();
+      const entryIssues: ValidationIssue[] = [];
       for (const r of dirtyRows) {
         const check = validateScoreInput(r.score, maxScore);
         if (!check.valid) {
@@ -638,6 +791,43 @@ export function GradesTab({
           return;
         }
         parsedScores.set(r.studentId, check.score);
+        if (check.score !== null && selectedExamObj) {
+          const cmp = checkGradeConsistency({
+            examName: selectedExamObj.name,
+            enteredScore: check.score,
+            allStudentSubjectGrades: yearSnapshotGrades.filter(
+              (g) => g.studentId === r.studentId && g.subjectId === targetSubjectId
+            ),
+            allExams: exams,
+          });
+          if (cmp && !cmp.isConsistent) {
+            entryIssues.push({
+              id: `save_cmp_${r.studentId}`,
+              code: 'GRADE_CONSISTENCY_MISMATCH',
+              severity: 'warning',
+              entityType: 'grade',
+              recordId: r.studentId,
+              recordLabel: r.fullName,
+              message: `تباين حسابي (${cmp.targetExamName}): المحسوبة ${cmp.calculatedScore}، المدخلة ${cmp.enteredScore} (الفرق: ${cmp.absDifference}).`,
+              originalValue: String(cmp.calculatedScore),
+              enteredValue: String(cmp.enteredScore),
+              canAdminOverride: true,
+            });
+          }
+        }
+      }
+
+      const gate = evaluateValidationGate(entryIssues, admin.role, manualOverrideReason);
+      if (!gate.canSave) {
+        setAutoSaveStatus('error');
+        const msg =
+          gate.blockingMessage ||
+          'توجد تحذيرات اتساق حسابي تتطلب كتابة سبب التجاوز قبل الحفظ.';
+        setAutoSaveNote(msg);
+        if (isManualButton) {
+          setFeedback({ type: 'error', message: msg });
+        }
+        return;
       }
 
       const previousEntries = dirtyRows.map((r) => {
@@ -676,6 +866,7 @@ export function GradesTab({
             ...(targetYearId ? { yearId: targetYearId } : {}),
             subjectId: targetSubjectId,
             examId: targetExamId,
+            ...(manualOverrideReason.trim() ? { overrideReason: manualOverrideReason.trim() } : {}),
             entries: entriesToSave,
           },
           `حفظ ${isManualButton ? 'يدوي' : 'تلقائي'} (${dirtyRows.length} طالب)`
@@ -743,6 +934,8 @@ export function GradesTab({
           setAutoSaveNote('تم الحفظ محلياً (دون إنترنت)');
         } else {
           setAutoSaveStatus('saved');
+          setManualOverrideReason('');
+          void loadYearSnapshot();
           const msg = reverted
             ? 'تم الحفظ (أُعيدت الدرجات المنشورة المعدلة لمسودة)'
             : `تم حفظ ${dirtyRows.length} درجة في Cloud Firestore بنجاح`;
@@ -750,6 +943,20 @@ export function GradesTab({
           if (isManualButton) {
             setFeedback({ type: 'success', message: msg });
           }
+          void emitStudentGradeNotifications({
+            actorName: admin.fullName,
+            action: dirtyRows.some((r) => r.status === 'published') ? 'published' : 'saved',
+            items: dirtyRows.map((r) => ({
+              studentNationalId: r.inquiryCode,
+              studentName: r.fullName,
+              subjectId: targetSubjectId,
+              subjectName: selectedSubjectObj?.name || 'المادة',
+              examId: targetExamId,
+              examName: selectedExamObj?.name || 'الامتحان',
+              score: parsedScores.get(r.studentId) ?? null,
+              status: nextRowsPatch.get(r.studentId) ?? r.status,
+            })),
+          });
           onChanged();
         }
 
@@ -775,6 +982,7 @@ export function GradesTab({
               'تراجع عن تعديل الدرجات'
             );
             await loadBatch(true);
+            void loadYearSnapshot();
             onChanged();
           }
         );
@@ -788,22 +996,28 @@ export function GradesTab({
       }
     },
     [
+      admin.fullName,
+      admin.role,
       admin.username,
       buildBatchContextKey,
       canPublish,
       examId,
+      exams,
       loadBatch,
+      loadYearSnapshot,
+      manualOverrideReason,
       maxScore,
       onChanged,
       pushUndo,
-      selectedExamObj?.name,
+      selectedExamObj,
       selectedSubjectObj?.name,
       selectedYearId,
       subjectId,
+      yearSnapshotGrades,
     ]
   );
 
-  // Debounced live auto-save (never triggers publishing; saves modified entries safely)
+  // Debounced live auto-save (pauses automatically when validation/consistency gate requires explicit override)
   useEffect(() => {
     if (
       entryMode !== 'manual' ||
@@ -813,6 +1027,15 @@ export function GradesTab({
       !examId ||
       dirtyStudentIds.length === 0
     ) {
+      return;
+    }
+
+    if (!dirtyValidation.gate.canSave) {
+      setAutoSaveStatus('error');
+      setAutoSaveNote(
+        dirtyValidation.gate.blockingMessage ||
+          'الحفظ متوقف مؤقتاً بانتظار معالجة التنبيه أو كتابة سبب التجاوز.'
+      );
       return;
     }
 
@@ -829,6 +1052,8 @@ export function GradesTab({
     buildBatchContextKey,
     canEdit,
     dirtyStudentIds,
+    dirtyValidation.gate.blockingMessage,
+    dirtyValidation.gate.canSave,
     entryMode,
     examId,
     loading,
@@ -942,6 +1167,23 @@ export function GradesTab({
             ? `تم اعتماد ونشر ${res.updatedCount} درجة في "${GRADE_STATUS_LABELS[status]}". لتوليد رابط مشاركة خارجي، استخدم تبويب "الإعلانات والاعتراضات".`
             : `تم تحديث حالة ${res.updatedCount} درجة مرصودة إلى "${GRADE_STATUS_LABELS[status]}".`,
       });
+      if (status === 'published' && res.updatedCount > 0) {
+        const scoredRows = rowsRef.current.filter((r) => r.score.trim() !== '');
+        void emitStudentGradeNotifications({
+          actorName: admin.fullName,
+          action: 'published',
+          items: scoredRows.map((r) => ({
+            studentNationalId: r.inquiryCode,
+            studentName: r.fullName,
+            subjectId: Number(subjectId),
+            subjectName: selectedSubjectObj?.name || 'المادة',
+            examId: Number(examId),
+            examName: selectedExamObj?.name || 'الامتحان',
+            score: Number.isFinite(Number(r.score)) ? Number(r.score) : null,
+            status: 'published',
+          })),
+        });
+      }
       await loadBatch(true);
       onChanged();
     } catch (err: any) {
@@ -976,6 +1218,22 @@ export function GradesTab({
             ? `تم نشر جميع المواد دفعة واحدة لهذا الامتحان (${res.subjectCount} مادة — ${res.updatedCount} درجة معتمدة). يمكنك الآن إنشاء رابط النشرة من قسم "الإعلانات والاعتراضات".`
             : 'لا توجد درجات مسجلة لنشرها في هذا الامتحان وهذا الصف حتى الآن.',
       });
+      if (res.updatedCount > 0 && rowsRef.current.length > 0) {
+        void emitStudentGradeNotifications({
+          actorName: admin.fullName,
+          action: 'published',
+          items: rowsRef.current.map((r) => ({
+            studentNationalId: r.inquiryCode,
+            studentName: r.fullName,
+            subjectId: Number(subjectId) || 0,
+            subjectName: 'جميع المواد',
+            examId: Number(examId),
+            examName: selectedExamObj?.name || 'الامتحان',
+            score: null,
+            status: 'published',
+          })),
+        });
+      }
       await loadBatch(true);
       onChanged();
     } catch (err: any) {
@@ -1009,6 +1267,22 @@ export function GradesTab({
             ? `تم الاحتساب بأمر المدير لـ (${res.targetExamNames.join('، ')}): اعتُمد حساب ${res.calculatedCount} درجة، وتُركت ${res.skippedIncompleteCount} خانة غير مكتملة الدرجات دون حساب (${res.status === 'published' ? 'منشورة' : 'مسودة للمراجعة'}).`
             : `لم يتم احتساب أي خانة لعدم اكتمال الدرجات المطلوبة في هذا النطاق (غير مكتمل: ${res.skippedIncompleteCount}).`,
       });
+      if (res.calculatedCount > 0 && rowsRef.current.length > 0) {
+        void emitStudentGradeNotifications({
+          actorName: admin.fullName,
+          action: res.status === 'published' ? 'published' : 'calculated',
+          items: rowsRef.current.map((r) => ({
+            studentNationalId: r.inquiryCode,
+            studentName: r.fullName,
+            subjectId: Number(subjectId) || 0,
+            subjectName: calcSubjectScope === 'selected' ? selectedSubjectObj?.name || 'المادة' : 'معدلات السعي',
+            examId: Number(examId) || 0,
+            examName: res.targetExamNames.join(' / ') || 'السعي',
+            score: null,
+            status: res.status === 'published' ? 'published' : 'draft',
+          })),
+        });
+      }
       await loadBatch(true);
       onChanged();
     } catch (err: any) {
@@ -1540,6 +1814,8 @@ export function GradesTab({
     if (!file) return;
     setFeedback(null);
     setBatchPreview(null);
+    setBatchOverrideReason('');
+    setBatchFileName(file.name);
     setSaving(true);
     try {
       const buffer = await file.arrayBuffer();
@@ -1554,6 +1830,7 @@ export function GradesTab({
           body: JSON.stringify({
             type: 'grades',
             rows: normalized,
+            fileName: file.name,
             ...(selectedYearId ? { yearId: selectedYearId } : {}),
             options: {
               ...(selectedYearId ? { yearId: selectedYearId } : {}),
@@ -1576,6 +1853,13 @@ export function GradesTab({
 
   const handleCommitBatchExcel = async () => {
     if (batchRawRows.length === 0) return;
+    if (!batchGate.canSave) {
+      setFeedback({
+        type: 'error',
+        message: batchGate.blockingMessage || 'يرجى توثيق سبب التجاوز للتحذيرات قبل اعتماد الملف.',
+      });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
@@ -1587,6 +1871,8 @@ export function GradesTab({
           body: JSON.stringify({
             type: 'grades',
             rows: batchRawRows,
+            fileName: batchFileName,
+            ...(batchOverrideReason.trim() ? { overrideReason: batchOverrideReason.trim() } : {}),
             ...(selectedYearId ? { yearId: selectedYearId } : {}),
             options: {
               ...(selectedYearId ? { yearId: selectedYearId } : {}),
@@ -1601,13 +1887,34 @@ export function GradesTab({
       );
       setBatchPreview(null);
       setBatchRawRows([]);
+      setBatchFileName('');
+      setBatchOverrideReason('');
       setEntryMode('manual');
       setShowStudentsTable(true);
       setFeedback({
         type: 'success',
         message: `تم رفع واعتماد ${res.importedCount} درجة بنجاح (مرفوض: ${res.rejectedCount}).`,
       });
+      if (res.importedCount > 0 && batchPreview?.rows) {
+        const validRows = batchPreview.rows.filter((r) => r.valid && r.normalized);
+        const effStatus: GradeStatus = canPublish && batchTargetStatus === 'published' ? 'published' : 'draft';
+        void emitStudentGradeNotifications({
+          actorName: admin.fullName,
+          action: effStatus === 'published' ? 'published' : 'saved',
+          items: validRows.map((r) => ({
+            studentNationalId: r.normalized!.inquiryCode,
+            studentName: r.normalized!.studentName,
+            subjectId: r.normalized!.subjectId,
+            subjectName: r.normalized!.subjectName,
+            examId: r.normalized!.examId,
+            examName: r.normalized!.examName,
+            score: r.normalized!.score,
+            status: effStatus,
+          })),
+        });
+      }
       await loadBatch(true);
+      void loadYearSnapshot();
       onChanged();
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر اعتماد الدرجات المستوردة.' });
@@ -1829,6 +2136,14 @@ export function GradesTab({
                 <span>تأهيل السادس الوزاري</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setIsVoiceModalOpen(true)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-[#0B1F3A] to-[#1E4E8C] text-[#C59B27] border border-[#C59B27]/40 hover:scale-105 transition shadow cursor-pointer ml-auto"
+            >
+              <Mic className="w-4 h-4 animate-pulse text-[#C59B27]" />
+              <span>الرصد الصوتي بالذكاء الاصطناعي 🎙️</span>
+            </button>
           </div>
 
           <span className="text-xs text-slate-600">
@@ -1954,6 +2269,18 @@ export function GradesTab({
                         tone: 'primary' as const,
                         dividerBefore: true,
                         onClick: () => setShowEffortCalc((v) => !v),
+                      },
+                    ]
+                  : []),
+                ...(!isTeacher
+                  ? [
+                      {
+                        id: 'manual-audit-overrides',
+                        label: 'سجل التجاوزات التدقيقي',
+                        description: 'عرض كل التحذيرات التي تم تجاوزها وأسبابها',
+                        icon: History,
+                        dividerBefore: true,
+                        onClick: () => setShowAuditModal(true),
                       },
                     ]
                   : []),
@@ -2127,6 +2454,19 @@ export function GradesTab({
         </div>
       )}
 
+      {entryMode === 'manual' &&
+        (dirtyValidation.issues.length > 0 || dirtyValidation.comparisons.length > 0) && (
+          <ValidationFeedbackPanel
+            issues={dirtyValidation.issues}
+            consistencyComparisons={dirtyValidation.comparisons}
+            actorRole={admin.role}
+            overrideReason={manualOverrideReason}
+            onOverrideReasonChange={setManualOverrideReason}
+            title="فحص الاتساق الحسابي والدرجات المعدلة"
+            compact
+          />
+        )}
+
       {/* ===================================================================== */}
       {/* UNIFIED BATCH EXCEL IMPORT & EXPORT MODE                              */}
       {/* ===================================================================== */}
@@ -2249,6 +2589,32 @@ export function GradesTab({
 
           {batchPreview && (
             <div className="space-y-3">
+              {batchPreview.duplicateFileWarning && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 text-xs text-amber-950 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold">{batchPreview.duplicateFileWarning.message}</p>
+                    <p className="text-[11px] text-amber-800">
+                      اسم الملف: {batchPreview.duplicateFileWarning.fileName} — بصمة البيانات:{' '}
+                      <span className="font-mono">{batchPreview.duplicateFileWarning.fileHash}</span>
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {((batchPreview.validationIssues?.length ?? 0) > 0 ||
+                (batchPreview.consistencyComparisons?.length ?? 0) > 0) && (
+                <ValidationFeedbackPanel
+                  issues={batchPreview.validationIssues ?? []}
+                  consistencyComparisons={batchPreview.consistencyComparisons ?? []}
+                  actorRole={admin.role}
+                  overrideReason={batchOverrideReason}
+                  onOverrideReasonChange={setBatchOverrideReason}
+                  title="تدقيق ملف الدرجات والاتساق الحسابي"
+                  compact
+                />
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 text-xs sm:text-sm">
                 <div className="flex items-center gap-4 tabular-nums">
                   <span>
@@ -2260,11 +2626,16 @@ export function GradesTab({
                   <span className="text-red-700">
                     المرفوض: <strong>{batchPreview.invalidCount}</strong>
                   </span>
+                  {(batchPreview.warningCount ?? 0) > 0 && (
+                    <span className="text-amber-700">
+                      التحذيرات: <strong>{batchPreview.warningCount}</strong>
+                    </span>
+                  )}
                 </div>
                 {batchPreview.validCount > 0 && (
                   <button
                     type="button"
-                    disabled={saving}
+                    disabled={saving || !batchGate.canSave}
                     onClick={handleCommitBatchExcel}
                     className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
                   >
@@ -2283,16 +2654,37 @@ export function GradesTab({
                       <th className="px-3 py-2 text-right">الطالب</th>
                       <th className="px-3 py-2 text-right">المادة</th>
                       <th className="px-3 py-2 text-center">الدرجة</th>
-                      <th className="px-3 py-2 text-right">السبب (عند الرفض)</th>
+                      <th className="px-3 py-2 text-right">الملاحظات والتحذيرات</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {batchPreview.rows.map((r, i) => (
-                      <tr key={`${r.rowNumber}-${i}`} className={r.valid ? 'bg-white' : 'bg-red-50/50'}>
+                      <tr
+                        key={`${r.rowNumber}-${i}`}
+                        className={
+                          !r.valid
+                            ? 'bg-red-50/50'
+                            : (r.warnings?.length ?? 0) > 0
+                              ? 'bg-amber-50/50'
+                              : 'bg-white'
+                        }
+                      >
                         <td className="px-3 py-2 font-mono tabular-nums">{r.rowNumber}</td>
                         <td className="px-3 py-2 font-bold">
-                          <span className={r.valid ? 'text-emerald-700' : 'text-red-700'}>
-                            {r.valid ? 'صالح' : 'مرفوض'}
+                          <span
+                            className={
+                              !r.valid
+                                ? 'text-red-700'
+                                : (r.warnings?.length ?? 0) > 0
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                            }
+                          >
+                            {!r.valid
+                              ? 'مرفوض'
+                              : (r.warnings?.length ?? 0) > 0
+                                ? 'صالح مع تحذير'
+                                : 'صالح'}
                           </span>
                         </td>
                         <td className="px-3 py-2 font-bold text-[#0B1F3A]">
@@ -2304,7 +2696,15 @@ export function GradesTab({
                         <td className="px-3 py-2 text-center font-bold tabular-nums">
                           {r.normalized?.score ?? r.raw['الدرجة'] ?? '—'}
                         </td>
-                        <td className="px-3 py-2 text-red-700">{r.errors.join(' | ') || '—'}</td>
+                        <td className="px-3 py-2">
+                          {r.errors.length > 0 && (
+                            <span className="text-red-700 block">{r.errors.join(' | ')}</span>
+                          )}
+                          {(r.warnings?.length ?? 0) > 0 && (
+                            <span className="text-amber-800 block">{r.warnings!.join(' | ')}</span>
+                          )}
+                          {r.errors.length === 0 && (r.warnings?.length ?? 0) === 0 && '—'}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -2428,10 +2828,14 @@ export function GradesTab({
                 </div>
                 {displayedRows.map((r, idx) => {
                   const check = validateScoreInput(r.score, maxScore);
+                  const cmp = consistencyByStudentId[r.studentId];
+                  const hasMismatch = Boolean(cmp && !cmp.isConsistent);
                   return (
                     <div
                       key={r.studentId}
-                      className={`px-2 py-1.5 flex items-center justify-between gap-1.5 ${classTheme.rowBg}`}
+                      className={`px-2 py-1.5 flex items-center justify-between gap-1.5 ${
+                        hasMismatch ? 'bg-amber-50/60' : classTheme.rowBg
+                      }`}
                     >
                       <div className="min-w-0 flex-1 flex items-center gap-1.5">
                         <span className="text-[10px] tabular-nums text-slate-400 w-4 shrink-0 text-center">
@@ -2444,6 +2848,11 @@ export function GradesTab({
                           <p className="text-[9.5px] text-slate-500 truncate tabular-nums">
                             شعبة {r.sectionName} · {r.inquiryCode}
                           </p>
+                          {hasMismatch && cmp && (
+                            <p className="text-[9.5px] font-bold text-amber-800 tabular-nums">
+                              محسوبة {cmp.calculatedScore} | مدخلة {cmp.enteredScore} | فرق {cmp.absDifference}
+                            </p>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -2459,7 +2868,9 @@ export function GradesTab({
                           className={`w-14 h-8 px-1 text-center text-xs font-extrabold rounded border tabular-nums bg-white ${
                             !check.valid
                               ? 'border-red-500 bg-red-50 text-red-800'
-                              : 'border-slate-300 focus:border-[#1E4E8C]'
+                              : hasMismatch
+                                ? 'border-amber-500 bg-amber-50 text-amber-900'
+                                : 'border-slate-300 focus:border-[#1E4E8C]'
                           }`}
                         />
                         <select
@@ -2498,7 +2909,7 @@ export function GradesTab({
                       {effectiveSectionId === 'all' && (
                         <th className="px-3 py-2.5 text-center">الشعبة</th>
                       )}
-                      <th className="px-3 py-2.5 text-center w-32">الدرجة (0-{maxScore})</th>
+                      <th className="px-3 py-2.5 text-center w-36">الدرجة (0-{maxScore})</th>
                       <th className="px-3 py-2.5 text-right w-36">حالة النتيجة</th>
                       <th className="px-3 py-2.5 text-right">ملاحظات</th>
                       <th className="px-3 py-2.5 text-right">آخر تعديل</th>
@@ -2507,8 +2918,13 @@ export function GradesTab({
                   <tbody className="divide-y divide-slate-100">
                     {displayedRows.map((r, idx) => {
                       const check = validateScoreInput(r.score, maxScore);
+                      const cmp = consistencyByStudentId[r.studentId];
+                      const hasMismatch = Boolean(cmp && !cmp.isConsistent);
                       return (
-                        <tr key={r.studentId} className={`${classTheme.rowBg} ${classTheme.rowHoverBg}`}>
+                        <tr
+                          key={r.studentId}
+                          className={`${hasMismatch ? 'bg-amber-50/50' : classTheme.rowBg} ${classTheme.rowHoverBg}`}
+                        >
                           <td className="px-3 py-2 text-xs tabular-nums text-slate-500">{idx + 1}</td>
                           <td className="px-3 py-2 font-bold text-[#0B1F3A]">{r.fullName}</td>
                           <td className="px-3 py-2 font-mono text-xs text-[#1E4E8C] tabular-nums">
@@ -2536,9 +2952,16 @@ export function GradesTab({
                               className={`w-full px-2.5 py-1.5 text-center text-sm font-bold rounded-md border tabular-nums bg-white ${
                                 !check.valid
                                   ? 'border-red-500 bg-red-50 text-red-800'
-                                  : 'border-slate-300 focus:border-[#1E4E8C]'
+                                  : hasMismatch
+                                    ? 'border-amber-500 bg-amber-50 text-amber-900'
+                                    : 'border-slate-300 focus:border-[#1E4E8C]'
                               }`}
                             />
+                            {hasMismatch && cmp && (
+                              <div className="mt-1 text-[10px] font-bold text-amber-800 text-center tabular-nums">
+                                محسوبة {cmp.calculatedScore} | فرق {cmp.absDifference}
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-1.5">
                             <select
@@ -3398,6 +3821,59 @@ export function GradesTab({
           </div>
         </div>
       )}
+      <VoiceGradeDictationModal
+        isOpen={isVoiceModalOpen}
+        onClose={() => setIsVoiceModalOpen(false)}
+        students={rows.map((r) => ({
+          id: r.studentId,
+          academicYearId: selectedYearId ?? 1,
+          fullName: r.fullName,
+          inquiryCode: r.inquiryCode,
+          classId: Number(classId),
+          className: selectedClassObj?.name || '',
+          sectionId: 0,
+          sectionName: r.sectionName,
+          isActive: true,
+          notes: '',
+          createdAt: '',
+          updatedAt: '',
+        }))}
+        subjects={allowedSubjects}
+        exams={allowedExams}
+        grades={yearSnapshotGrades}
+        actorRole={admin.role}
+        onSaveGrade={async (payload) => {
+          await apiFetch('/api/admin/grades/save', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...(selectedYearId ? { yearId: selectedYearId } : {}),
+              subjectId: payload.subjectId,
+              examId: payload.examId,
+              ...(payload.overrideReason ? { overrideReason: payload.overrideReason } : {}),
+              entries: [
+                {
+                  studentId: payload.studentId,
+                  score: payload.score,
+                  status: 'draft',
+                  notes: payload.notes || '',
+                },
+              ],
+            }),
+          });
+          await loadBatch(true);
+          void loadYearSnapshot();
+          onChanged();
+        }}
+        defaultSubjectId={Number(subjectId) || undefined}
+        defaultExamId={Number(examId) || undefined}
+      />
+
+      <ValidationOverrideAuditModal
+        isOpen={showAuditModal}
+        onClose={() => setShowAuditModal(false)}
+        selectedYearId={selectedYearId}
+        filterEntityType="grade"
+      />
     </div>
   );
 }

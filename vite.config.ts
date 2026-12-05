@@ -25,6 +25,35 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+
+          // Generate precache-manifest.json so Service Worker v2 caches all built JS/CSS bundles on first install
+          const distBundleAssets = path.resolve(distDir, 'assets');
+          if (fs.existsSync(distDir) && fs.existsSync(distBundleAssets)) {
+            const urls: string[] = [];
+            const walk = (dir: string, relBase: string) => {
+              for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+                const full = path.join(dir, entry.name);
+                const rel = `${relBase}/${entry.name}`;
+                if (entry.isDirectory()) {
+                  walk(full, rel);
+                } else if (entry.isFile() && !rel.endsWith('/assets/app-icon.png')) {
+                  const isCoreBundle = /\.(js|css|woff2?|svg)$/i.test(entry.name);
+                  const isSmallImage =
+                    /\.(png|jpg|jpeg|webp)$/i.test(entry.name) &&
+                    fs.statSync(full).size <= 2 * 1024 * 1024;
+                  if (isCoreBundle || isSmallImage) {
+                    urls.push(rel);
+                  }
+                }
+              }
+            };
+            walk(distBundleAssets, '/assets');
+            fs.writeFileSync(
+              path.resolve(distDir, 'precache-manifest.json'),
+              JSON.stringify(urls, null, 2),
+              'utf8'
+            );
+          }
         },
       },
     ],
@@ -32,6 +61,10 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+      dedupe: ['react', 'react-dom'],
+    },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'react-dom/client'],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

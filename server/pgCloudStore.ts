@@ -220,11 +220,24 @@ export async function migrateSqliteToPostgres(
         CREATE TABLE IF NOT EXISTS announcements (
           id INTEGER PRIMARY KEY,
           title TEXT NOT NULL,
-          body TEXT NOT NULL,
+          custom_title TEXT NULL,
+          body TEXT NOT NULL DEFAULT '',
           publish_date TEXT NOT NULL,
           status TEXT NOT NULL,
+          category TEXT NULL,
+          attachments_json TEXT NULL,
+          voice_note_json TEXT NULL,
+          author_role TEXT NULL,
+          author_username TEXT NULL,
+          author_full_name TEXT NULL,
+          author_signature TEXT NULL,
+          audience_mode TEXT NULL,
+          audience_targets_json TEXT NULL,
+          audience_target_keys_json TEXT NULL,
+          audience_summary TEXT NULL,
           created_by TEXT NOT NULL,
-          created_at TEXT NOT NULL
+          created_at TEXT NOT NULL,
+          updated_at TEXT NULL
         );
 
         CREATE TABLE IF NOT EXISTS admins (

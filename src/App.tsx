@@ -1,19 +1,39 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AdminDashboard } from './components/AdminDashboard.tsx';
 import { AdminLogin } from './components/AdminLogin.tsx';
+import { AppearanceSidebarDrawer } from './components/AppearanceSidebarDrawer.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Footer } from './components/Footer.tsx';
 import { Navbar } from './components/Navbar.tsx';
 import { PublicPortal } from './components/PublicPortal.tsx';
 import { OfflineStatusPill } from './components/PwaStatusAndInstall.tsx';
 import { StudentDashboard } from './components/StudentDashboard.tsx';
-import { apiFetch, setAdminSessionToken, setFirebaseIdToken } from './lib/api.ts';
+import { AppearanceProvider, useAppearance } from './lib/appearanceContext.tsx';
+import {
+  HOME_BACKGROUND_PRESETS,
+  resolveBackgroundStyle,
+} from './lib/appearancePreferences.ts';
+import {
+  apiFetch,
+  getAdminSessionToken,
+  setAdminSessionToken,
+  setFirebaseIdToken,
+} from './lib/api.ts';
 import {
   googleWorkspaceSignOut,
   initFirebaseIdTokenSync,
+  isClientOffline,
   testFirestoreConnection,
 } from './lib/firebase.ts';
 import { fetchPublicBootstrapFromFirestore } from './lib/firestoreService.ts';
+import {
+  clearOfflineAdminSession,
+  loadOfflineAdminSession,
+  loadOfflineBootstrap,
+  saveOfflineAdminSession,
+  saveOfflineBootstrap,
+} from './lib/offlineCache.ts';
+import { registerOfflineAutoSync } from './lib/offlineSync.ts';
 import {
   clearStoredStudentSession,
   getStoredStudentSession,
@@ -44,7 +64,8 @@ const DEFAULT_SETTINGS: SchoolSettings = {
   publicSyncMode: 'all_updates',
 };
 
-export default function App() {
+function AppShell() {
+  const { prefs } = useAppearance();
   const [view, setView] = useState<'public' | 'login' | 'admin'>(() =>
     window.location.pathname.startsWith('/admin') ? 'login' : 'public'
   );
@@ -59,17 +80,14 @@ export default function App() {
   );
   const [bootLoading, setBootLoading] = useState(true);
 
-  const loadPublicBootstrap = useCallback(async (yearId?: number | null) => {
-    try {
-      const qs = yearId ? `?yearId=${yearId}` : '';
-      const data = await apiFetch<{
-        settings: SchoolSettings;
-        academicYears?: AcademicYear[];
-        currentYear?: AcademicYear;
-        selectedYear?: AcademicYear;
-        exams: Exam[];
-        announcements: Announcement[];
-      }>(`/api/public/bootstrap${qs}`);
+  const applyBootstrapPayload = useCallback(
+    (data: {
+      settings?: Partial<SchoolSettings>;
+      academicYears?: AcademicYear[];
+      selectedYear?: AcademicYear;
+      exams?: Exam[];
+      announcements?: Announcement[];
+    }) => {
       if (data?.settings) {
         setSettings((prev) => ({ ...prev, ...data.settings }));
       }
@@ -77,27 +95,71 @@ export default function App() {
       if (Array.isArray(data?.announcements)) setAnnouncements(data.announcements);
       if (Array.isArray(data?.academicYears)) setAcademicYears(data.academicYears);
       if (data?.selectedYear) setSelectedYearId(data.selectedYear.id);
-    } catch {
-      try {
-        const fsData = await fetchPublicBootstrapFromFirestore(yearId);
-        if (fsData.settings) {
-          setSettings((prev) => ({ ...prev, ...fsData.settings }));
-        }
-        if (fsData.exams.length > 0) setExams(fsData.exams);
-        if (fsData.announcements.length > 0) setAnnouncements(fsData.announcements);
-        if (fsData.academicYears.length > 0) setAcademicYears(fsData.academicYears);
-        if (fsData.selectedYear) setSelectedYearId(fsData.selectedYear.id);
-      } catch {
-        // keep default fallback settings
+    },
+    []
+  );
+
+  const loadPublicBootstrap = useCallback(
+    async (yearId?: number | null) => {
+      const cachedBoot = loadOfflineBootstrap(yearId);
+      if (cachedBoot) {
+        applyBootstrapPayload(cachedBoot);
+        setBootLoading(false);
       }
-    }
-  }, []);
+      try {
+        const qs = yearId ? `?yearId=${yearId}` : '';
+        const data = await apiFetch<{
+          settings: SchoolSettings;
+          academicYears?: AcademicYear[];
+          currentYear?: AcademicYear;
+          selectedYear?: AcademicYear;
+          exams: Exam[];
+          announcements: Announcement[];
+        }>(`/api/public/bootstrap${qs}`);
+        applyBootstrapPayload(data);
+        saveOfflineBootstrap(data, yearId);
+      } catch {
+        try {
+          const fsData = await fetchPublicBootstrapFromFirestore(yearId);
+          applyBootstrapPayload(fsData);
+          if (fsData.settings || fsData.academicYears.length > 0) {
+            saveOfflineBootstrap(
+              {
+                settings: { ...DEFAULT_SETTINGS, ...fsData.settings },
+                academicYears: fsData.academicYears,
+                selectedYear: fsData.selectedYear,
+                exams: fsData.exams,
+                announcements: fsData.announcements,
+              },
+              yearId
+            );
+          }
+        } catch {
+          // keep cached or default fallback settings
+        }
+      }
+    },
+    [applyBootstrapPayload]
+  );
 
   useEffect(() => {
-    void testFirestoreConnection();
+    registerOfflineAutoSync();
+    if (!isClientOffline()) {
+      void testFirestoreConnection();
+    }
     const unsubToken = initFirebaseIdTokenSync();
 
     (async () => {
+      const currentToken = getAdminSessionToken();
+      if (isClientOffline()) {
+        const cachedAdmin = loadOfflineAdminSession(currentToken);
+        if (cachedAdmin) {
+          setAdmin(cachedAdmin);
+          if (window.location.pathname.startsWith('/admin')) {
+            setView('admin');
+          }
+        }
+      }
       await loadPublicBootstrap();
       try {
         const me = await apiFetch<{ authenticated: boolean; admin: AdminUser }>(
@@ -105,12 +167,29 @@ export default function App() {
         );
         if (me.authenticated && me.admin) {
           setAdmin(me.admin);
+          saveOfflineAdminSession(me.admin, currentToken);
           if (window.location.pathname.startsWith('/admin')) {
             setView('admin');
           }
+        } else if (isClientOffline()) {
+          const cachedAdmin = loadOfflineAdminSession(currentToken);
+          if (cachedAdmin) {
+            setAdmin(cachedAdmin);
+            if (window.location.pathname.startsWith('/admin')) {
+              setView('admin');
+            }
+          }
         }
       } catch {
-        setAdmin(null);
+        const cachedAdmin = isClientOffline() ? loadOfflineAdminSession(currentToken) : null;
+        if (cachedAdmin) {
+          setAdmin(cachedAdmin);
+          if (window.location.pathname.startsWith('/admin')) {
+            setView('admin');
+          }
+        } else {
+          setAdmin(null);
+        }
       } finally {
         setBootLoading(false);
       }
@@ -188,6 +267,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    clearOfflineAdminSession();
     setAdminSessionToken(null);
     setFirebaseIdToken(null);
     setAdmin(null);
@@ -216,12 +296,27 @@ export default function App() {
   };
 
   const isStudentSuperAppActive = Boolean(studentSession) && view === 'public';
+  const homeBgStyle = resolveBackgroundStyle(
+    prefs.homeBackground,
+    HOME_BACKGROUND_PRESETS,
+    prefs.themeMode
+  );
+  const rootBgInline =
+    prefs.homeBackground.presetId !== 'default'
+      ? {
+          backgroundColor: homeBgStyle.backgroundColor,
+          backgroundImage: homeBgStyle.backgroundImage,
+          backgroundSize: homeBgStyle.backgroundSize,
+          backgroundPosition: homeBgStyle.backgroundPosition,
+        }
+      : undefined;
 
   return (
     <ErrorBoundary>
       <div
         dir="rtl"
-        className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]"
+        style={rootBgInline}
+        className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#071224] text-[#0F172A] dark:text-slate-100 transition-colors"
       >
         <Navbar
           settings={settings}
@@ -240,6 +335,7 @@ export default function App() {
           <AdminLogin
             settings={settings}
             onSuccess={(loggedAdmin) => {
+              saveOfflineAdminSession(loggedAdmin, getAdminSessionToken());
               setAdmin(loggedAdmin);
               setView('admin');
             }}
@@ -249,7 +345,10 @@ export default function App() {
           <AdminDashboard
             admin={admin}
             settings={settings}
-            onAdminUpdated={setAdmin}
+            onAdminUpdated={(next) => {
+              saveOfflineAdminSession(next, getAdminSessionToken());
+              setAdmin(next);
+            }}
             onSettingsUpdated={setSettings}
             onPublicDataChanged={() => loadPublicBootstrap(selectedYearId)}
             onLogout={handleLogout}
@@ -283,6 +382,7 @@ export default function App() {
             onGoLogin={() => handleNavigate(admin ? 'admin' : 'login')}
             onStudentLogin={handleStudentLogin}
             onAdminLogin={(loggedAdmin) => {
+              saveOfflineAdminSession(loggedAdmin, getAdminSessionToken());
               setAdmin(loggedAdmin);
               setView('admin');
               if (!window.location.pathname.startsWith('/admin')) {
@@ -300,8 +400,17 @@ export default function App() {
           />
         )}
 
+        <AppearanceSidebarDrawer />
         <OfflineStatusPill />
       </div>
     </ErrorBoundary>
+  );
+}
+
+export default function App() {
+  return (
+    <AppearanceProvider>
+      <AppShell />
+    </AppearanceProvider>
   );
 }

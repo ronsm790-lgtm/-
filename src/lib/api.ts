@@ -81,14 +81,29 @@ export function isStaticHostingApiError(err: unknown): boolean {
 }
 
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  if (url.startsWith('/api/')) {
+  const isServerAiEndpoint =
+    url.startsWith('/api/nazir-ai') || url.startsWith('/.netlify/functions/nazir-ai');
+
+  if (url.startsWith('/api/') && !isServerAiEndpoint) {
     return dispatchFirestoreApi<T>(url, options);
   }
+
+  const extraHeaders: Record<string, string> = {};
+  const adminTok = getAdminSessionToken();
+  if (adminTok) {
+    extraHeaders['X-Admin-Token'] = adminTok;
+  }
+  const fbTok = getFirebaseIdToken();
+  if (fbTok) {
+    extraHeaders['Authorization'] = `Bearer ${fbTok}`;
+  }
+
   const res = await fetch(url, {
     credentials: 'same-origin',
     ...options,
     headers: {
       'Content-Type': 'application/json',
+      ...extraHeaders,
       ...(options?.headers ?? {}),
     },
   });

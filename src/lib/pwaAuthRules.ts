@@ -2,7 +2,6 @@ import type {
   AccountChangeRequestStatus,
   AdminRole,
   FirestoreUserRole,
-  TeacherChannelNotification,
 } from '../types/school.ts';
 
 export interface GoogleBindingEvaluation {
@@ -112,31 +111,4 @@ export function mapAdminRoleToUsersRole(role: AdminRole): FirestoreUserRole {
 
 export function canAccessAttendanceFeature(role: AdminRole | 'student' | 'parent'): boolean {
   return role === 'owner' || role === 'supervisor';
-}
-
-export function canSendTeacherChannelNotification(params: {
-  role: AdminRole;
-  assignments?: Array<{ classId: number; sectionId: number | null; subjectId: number }>;
-  classId: number;
-  sectionId: number | null;
-  subjectId: number | null;
-}): boolean {
-  if (params.role === 'owner' || params.role === 'supervisor') return true;
-  if (params.role !== 'teacher') return false;
-  const assigns = params.assignments ?? [];
-  return assigns.some((a) => {
-    if (a.classId !== params.classId) return false;
-    if (params.subjectId !== null && a.subjectId !== params.subjectId) return false;
-    if (a.sectionId === null) return true;
-    return params.sectionId === a.sectionId;
-  });
-}
-
-export function doesNotificationMatchStudent(
-  notif: Pick<TeacherChannelNotification, 'classId' | 'sectionId'>,
-  student: { classId: number; sectionId: number }
-): boolean {
-  if (Number(notif.classId) !== Number(student.classId)) return false;
-  if (notif.sectionId === null || notif.sectionId === undefined) return true;
-  return Number(notif.sectionId) === Number(student.sectionId);
 }

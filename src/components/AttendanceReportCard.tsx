@@ -22,6 +22,7 @@ import type {
 } from '../types/school.ts';
 import { OfficialSheetHeader, PrincipalSignature } from './ReportCard.tsx';
 import { ActionMenu } from './ui/ActionMenu.tsx';
+import { ResponsiveSheetFrame } from './ui/ResponsiveSheetFrame.tsx';
 
 export function StudentAttendanceSheet({
   report,
@@ -473,13 +474,15 @@ export function AttendanceReportCard({
         </div>
       )}
 
-      <div className="print-sheet-wrapper overflow-x-auto pb-2">
-        <StudentAttendanceSheet
-          report={report}
-          sheetRef={(el) => {
-            sheetRef.current = el;
-          }}
-        />
+      <div className="print-sheet-wrapper pb-2">
+        <ResponsiveSheetFrame>
+          <StudentAttendanceSheet
+            report={report}
+            sheetRef={(el) => {
+              sheetRef.current = el;
+            }}
+          />
+        </ResponsiveSheetFrame>
       </div>
     </div>
   );

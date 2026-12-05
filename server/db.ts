@@ -162,51 +162,76 @@ export function refreshDatabaseGuardState(db: Database.Database): DbGuardState {
 
 export function getDb(): Database.Database {
   if (!dbInstance) {
-    const fileExistedBeforeOpen = fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 0;
-    const db = new Database(DB_PATH);
-    try {
-      if (fileExistedBeforeOpen) {
-        const integrity = db.prepare('PRAGMA integrity_check(1)').get() as
-          | { integrity_check?: string }
-          | undefined;
-        let integrityMsg = String(integrity?.integrity_check || '');
-        if (integrityMsg.toLowerCase() !== 'ok') {
-          // If the mismatch is purely in a secondary/unique index, preserve a pre-repair copy and run REINDEX safely
-          const isIndexOnly =
-            integrityMsg.toLowerCase().includes('index') &&
-            !integrityMsg.toLowerCase().includes('malformed');
-          if (isIndexOnly) {
-            try {
-              const safetyPath = path.join(
-                BACKUPS_DIR,
-                `pre-reindex-${new Date().toISOString().replace(/[:.]/g, '-')}.db`
-              );
-              fs.copyFileSync(DB_PATH, safetyPath);
-              db.exec('REINDEX;');
-              const recheck = db.prepare('PRAGMA integrity_check(1)').get() as
-                | { integrity_check?: string }
-                | undefined;
-              integrityMsg = String(recheck?.integrity_check || '');
-            } catch {
-              // fall through to corruption protection
+    let db: Database.Database | undefined = undefined;
+    const recoverFromLatestBackup = (): boolean => {
+      try {
+        if (!fs.existsSync(BACKUPS_DIR)) return false;
+        const backupFiles = fs
+          .readdirSync(BACKUPS_DIR)
+          .filter((f) => f.endsWith('.db') && !f.includes('pre-reindex'))
+          .map((f) => ({
+            name: f,
+            path: path.join(BACKUPS_DIR, f),
+            mtime: fs.statSync(path.join(BACKUPS_DIR, f)).mtimeMs,
+            isAuto: f.startsWith('auto-backup-'),
+          }))
+          .sort((a, b) => (b.isAuto ? 1 : 0) - (a.isAuto ? 1 : 0) || b.mtime - a.mtime);
+
+        for (const item of backupFiles) {
+          const candidatePath = item.path;
+          try {
+            const testDb = new Database(candidatePath, { readonly: true });
+            const check = testDb.prepare('PRAGMA integrity_check(1)').get() as { integrity_check?: string };
+            testDb.close();
+            if (check?.integrity_check?.toLowerCase() === 'ok') {
+              // Remove corrupt WAL/SHM artifacts
+              try { fs.unlinkSync(`${DB_PATH}-wal`); } catch {}
+              try { fs.unlinkSync(`${DB_PATH}-shm`); } catch {}
+              fs.copyFileSync(candidatePath, DB_PATH);
+              console.log(`[db] Auto-recovered healthy database from ${item.name}`);
+              return true;
             }
+          } catch {
+            // try next backup
+          }
+        }
+      } catch {
+        // backup discovery error
+      }
+      return false;
+    };
+
+    try {
+      const fileExistedBeforeOpen = fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 0;
+      try {
+        db = new Database(DB_PATH);
+        if (fileExistedBeforeOpen) {
+          let integrityMsg = '';
+          try {
+            const integrity = db.prepare('PRAGMA integrity_check(1)').get() as
+              | { integrity_check?: string }
+              | undefined;
+            integrityMsg = String(integrity?.integrity_check || '');
+          } catch {
+            integrityMsg = 'malformed';
           }
 
           if (integrityMsg.toLowerCase() !== 'ok') {
-            lastGuardState = {
-              status: 'corrupted',
-              integrityCheck: integrityMsg || 'failed',
-              anomalyDetected: true,
-              anomalyMessage:
-                'تم اكتشاف تلف محتمل في ملف قاعدة البيانات الحالي. لم يتم استبداله بقاعدة فارغة حفاظاً على البيانات.',
-              expectedMinStudents: Number(readGuardFile().expectedMinStudents || 0),
-              currentStudents: 0,
-              lastHealthyAt: readGuardFile().lastHealthyAt || null,
-              dataDir: DATA_DIR,
-              backupsDir: BACKUPS_DIR,
-            };
-            throw new Error(lastGuardState.anomalyMessage || 'Database integrity check failed');
+            try { db.close(); } catch {}
+            const recovered = recoverFromLatestBackup();
+            if (recovered) {
+              db = new Database(DB_PATH);
+            } else {
+              throw new Error(`Database corrupted and no healthy backup available: ${integrityMsg}`);
+            }
           }
+        }
+      } catch (openErr) {
+        const recovered = recoverFromLatestBackup();
+        if (recovered) {
+          db = new Database(DB_PATH);
+        } else {
+          throw openErr;
         }
       }
       db.pragma('foreign_keys = ON');
@@ -226,10 +251,12 @@ export function getDb(): Database.Database {
       dbInstance = db;
       refreshDatabaseGuardState(dbInstance);
     } catch (err) {
-      try {
-        db.close();
-      } catch {
-        // ignore close error
+      if (typeof db !== 'undefined' && db) {
+        try {
+          db.close();
+        } catch {
+          // ignore close error
+        }
       }
       throw err;
     }
@@ -543,12 +570,25 @@ function initializeSchema(db: Database.Database): void {
 
     CREATE TABLE IF NOT EXISTS announcements (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      title TEXT NOT NULL,
-      body TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      custom_title TEXT NULL,
+      body TEXT NOT NULL DEFAULT '',
       publish_date TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('published','draft','archived')),
+      category TEXT NOT NULL DEFAULT 'إعلان',
+      attachments_json TEXT NULL,
+      voice_note_json TEXT NULL,
+      author_role TEXT NULL,
+      author_username TEXT NULL,
+      author_full_name TEXT NULL,
+      author_signature TEXT NULL,
+      audience_mode TEXT NOT NULL DEFAULT 'all',
+      audience_targets_json TEXT NULL,
+      audience_target_keys_json TEXT NULL,
+      audience_summary TEXT NOT NULL DEFAULT 'الجميع',
       created_by TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NULL
     );
 
     CREATE TABLE IF NOT EXISTS audit_logs (
@@ -588,6 +628,42 @@ function initializeSchema(db: Database.Database): void {
       FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE CASCADE,
       FOREIGN KEY (exam_id) REFERENCES exams(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS validation_override_logs (
+      id TEXT PRIMARY KEY,
+      academic_year_id INTEGER NOT NULL DEFAULT 1,
+      actor_username TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      actor_role TEXT NOT NULL CHECK (actor_role IN ('owner','supervisor','teacher')),
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      record_label TEXT NOT NULL,
+      issue_code TEXT NOT NULL,
+      issue_message TEXT NOT NULL,
+      original_value TEXT NOT NULL DEFAULT '',
+      new_value TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_validation_override_logs_year
+      ON validation_override_logs (academic_year_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS import_file_history (
+      id TEXT PRIMARY KEY,
+      academic_year_id INTEGER NOT NULL DEFAULT 1,
+      import_type TEXT NOT NULL CHECK (import_type IN ('students','grades')),
+      file_hash TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      row_count INTEGER NOT NULL DEFAULT 0,
+      imported_count INTEGER NOT NULL DEFAULT 0,
+      imported_by_username TEXT NOT NULL,
+      imported_by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_import_file_history_scope
+      ON import_file_history (academic_year_id, import_type, file_hash);
   `);
 
   // Ensure default Academic Year row exists before migrating existing rows
@@ -632,6 +708,14 @@ function initializeSchema(db: Database.Database): void {
   // Idempotent migration: admins.google_email
   if (!tableHasColumn(db, 'admins', 'google_email')) {
     db.exec('ALTER TABLE admins ADD COLUMN google_email TEXT NULL');
+  }
+
+  // Idempotent migration: students.google_uid & students.google_email
+  if (!tableHasColumn(db, 'students', 'google_uid')) {
+    db.exec('ALTER TABLE students ADD COLUMN google_uid TEXT NULL');
+  }
+  if (!tableHasColumn(db, 'students', 'google_email')) {
+    db.exec('ALTER TABLE students ADD COLUMN google_email TEXT NULL');
   }
 
   // Idempotent migration: classes.is_ministerial
@@ -905,7 +989,92 @@ function initializeSchema(db: Database.Database): void {
       UNIQUE(provider, remote_id)
     );
     CREATE INDEX IF NOT EXISTS idx_cloud_backup_objects_provider ON cloud_backup_objects(provider, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS app_notifications (
+      id TEXT PRIMARY KEY,
+      recipient_key TEXT NULL,
+      recipient_role TEXT NULL,
+      target_keys_json TEXT NULL,
+      category TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      read_by_json TEXT NOT NULL DEFAULT '[]',
+      navigation_target TEXT NOT NULL DEFAULT 'home',
+      navigation_meta_json TEXT NULL,
+      created_by TEXT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_app_notifications_created ON app_notifications(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS private_inquiries (
+      id TEXT PRIMARY KEY,
+      recipient_type TEXT NOT NULL CHECK (recipient_type IN ('administration','teacher')),
+      student_id INTEGER NOT NULL DEFAULT 0,
+      student_national_id TEXT NOT NULL,
+      student_name TEXT NOT NULL,
+      class_id INTEGER NOT NULL DEFAULT 0,
+      class_name TEXT NOT NULL DEFAULT '',
+      section_id INTEGER NOT NULL DEFAULT 0,
+      section_name TEXT NOT NULL DEFAULT '',
+      teacher_username TEXT NULL,
+      teacher_name TEXT NULL,
+      subject_id INTEGER NULL,
+      subject_name TEXT NULL,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','in_progress','answered')),
+      last_message_preview TEXT NOT NULL DEFAULT '',
+      last_sender_role TEXT NOT NULL DEFAULT 'student',
+      unread_by_recipient INTEGER NOT NULL DEFAULT 1,
+      unread_by_student INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      answered_at TEXT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_private_inquiries_student ON private_inquiries(student_national_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_private_inquiries_recipient ON private_inquiries(recipient_type, teacher_username, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS private_inquiry_messages (
+      id TEXT PRIMARY KEY,
+      inquiry_id TEXT NOT NULL,
+      sender_role TEXT NOT NULL CHECK (sender_role IN ('student','administration','teacher')),
+      sender_key TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      text TEXT NOT NULL DEFAULT '',
+      attachment_json TEXT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (inquiry_id) REFERENCES private_inquiries(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_private_inquiry_messages_thread ON private_inquiry_messages(inquiry_id, created_at ASC);
+
+    DROP TABLE IF EXISTS teacher_channels;
+    DROP TABLE IF EXISTS channel_requests;
+    DROP TABLE IF EXISTS channel_posts;
+    DROP TABLE IF EXISTS teacher_notifications;
+    DROP TABLE IF EXISTS channel_visual_settings;
+    DROP TABLE IF EXISTS channel_audit_logs;
   `);
+
+  const announcementMigrations: Array<[string, string]> = [
+    ['custom_title', 'TEXT NULL'],
+    ['category', "TEXT NOT NULL DEFAULT 'إعلان'"],
+    ['attachments_json', 'TEXT NULL'],
+    ['voice_note_json', 'TEXT NULL'],
+    ['author_role', 'TEXT NULL'],
+    ['author_username', 'TEXT NULL'],
+    ['author_full_name', 'TEXT NULL'],
+    ['author_signature', 'TEXT NULL'],
+    ['audience_mode', "TEXT NOT NULL DEFAULT 'all'"],
+    ['audience_targets_json', 'TEXT NULL'],
+    ['audience_target_keys_json', 'TEXT NULL'],
+    ['audience_summary', "TEXT NOT NULL DEFAULT 'الجميع'"],
+    ['updated_at', 'TEXT NULL'],
+  ];
+  for (const [col, def] of announcementMigrations) {
+    if (!tableHasColumn(db, 'announcements', col)) {
+      db.exec(`ALTER TABLE announcements ADD COLUMN ${col} ${def}`);
+    }
+  }
 }
 
 export function isLiteraryClassName(className: string): boolean {
@@ -1075,6 +1244,7 @@ export const OWNER_DEFAULT_PERMISSIONS: AdminPermissions = {
   manageAnnouncements: true,
   manageSettings: true,
   manageNotes: true,
+  manageSchedules: true,
 };
 
 function seedInitialData(db: Database.Database): void {
@@ -1785,6 +1955,7 @@ export const TEACHER_DEFAULT_PERMISSIONS: AdminPermissions = {
   manageAnnouncements: false,
   manageSettings: false,
   manageNotes: false,
+  manageSchedules: false,
 };
 
 export function getTeacherAssignments(adminId: number, academicYearId?: number): TeacherAssignment[] {
@@ -1870,13 +2041,25 @@ export function mapAdminRow(row: Record<string, unknown>, academicYearId?: numbe
           manageAnnouncements: true,
           manageSettings: false,
           manageNotes: true,
+          manageSchedules: true,
         };
   try {
     const parsed = JSON.parse(String(row.permissions_json || '{}')) as Partial<AdminPermissions>;
     if (role === 'teacher') {
       permissions = {
         ...TEACHER_DEFAULT_PERMISSIONS,
+        manageGrades:
+          parsed.manageGrades !== undefined
+            ? Boolean(parsed.manageGrades)
+            : TEACHER_DEFAULT_PERMISSIONS.manageGrades,
         publishGrades: Boolean(parsed.publishGrades),
+        manageImportExport:
+          parsed.manageImportExport !== undefined
+            ? Boolean(parsed.manageImportExport)
+            : TEACHER_DEFAULT_PERMISSIONS.manageImportExport,
+        manageAnnouncements: Boolean(parsed.manageAnnouncements),
+        manageNotes: Boolean(parsed.manageNotes),
+        manageSchedules: Boolean(parsed.manageSchedules),
       };
     } else {
       permissions = { ...permissions, ...parsed };
@@ -2274,13 +2457,49 @@ export function listStudents(academicYearId?: number): Student[] {
   return rows.sort((a, b) => a.fullName.localeCompare(b.fullName, 'ar', { sensitivity: 'base' }));
 }
 
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export function listAnnouncements(onlyPublished = false): Announcement[] {
   const sql = onlyPublished
-    ? `SELECT id, title, body, publish_date as publishDate, status, created_by as createdBy, created_at as createdAt
-       FROM announcements WHERE status = 'published' ORDER BY publish_date DESC, id DESC`
-    : `SELECT id, title, body, publish_date as publishDate, status, created_by as createdBy, created_at as createdAt
-       FROM announcements ORDER BY publish_date DESC, id DESC`;
-  return getDb().prepare(sql).all() as Announcement[];
+    ? `SELECT * FROM announcements WHERE status = 'published' ORDER BY COALESCE(created_at, publish_date) DESC, id DESC`
+    : `SELECT * FROM announcements ORDER BY COALESCE(created_at, publish_date) DESC, id DESC`;
+  const rows = getDb().prepare(sql).all() as Array<Record<string, any>>;
+  return rows.map((r) => {
+    const attachments = parseJsonSafe<Announcement['attachments']>(r.attachments_json, []);
+    const voiceNote = parseJsonSafe<Announcement['voiceNote']>(r.voice_note_json, null);
+    const audienceTargets = parseJsonSafe<Announcement['audienceTargets']>(r.audience_targets_json, []);
+    const audienceTargetKeys = parseJsonSafe<string[]>(r.audience_target_keys_json, ['all']);
+    const authorRole = (r.author_role ? String(r.author_role) : 'owner') as Announcement['authorRole'];
+    return {
+      id: Number(r.id),
+      title: String(r.title || ''),
+      customTitle: r.custom_title ? String(r.custom_title) : null,
+      body: String(r.body || ''),
+      publishDate: String(r.publish_date || ''),
+      status: (String(r.status || 'published') as Announcement['status']),
+      category: (r.category ? String(r.category) : 'إعلان') as Announcement['category'],
+      attachments: Array.isArray(attachments) ? attachments : [],
+      voiceNote: voiceNote && voiceNote.url ? voiceNote : null,
+      authorRole,
+      authorUsername: r.author_username ? String(r.author_username) : String(r.created_by || ''),
+      authorFullName: r.author_full_name ? String(r.author_full_name) : undefined,
+      authorSignature: r.author_signature ? String(r.author_signature) : 'إعدادية المنتظر',
+      audienceMode: (r.audience_mode ? String(r.audience_mode) : 'all') as Announcement['audienceMode'],
+      audienceTargets: Array.isArray(audienceTargets) ? audienceTargets : [],
+      audienceTargetKeys: Array.isArray(audienceTargetKeys) && audienceTargetKeys.length > 0 ? audienceTargetKeys : ['all'],
+      audienceSummary: r.audience_summary ? String(r.audience_summary) : 'الجميع',
+      createdBy: String(r.created_by || ''),
+      createdAt: String(r.created_at || ''),
+      updatedAt: r.updated_at ? String(r.updated_at) : undefined,
+    };
+  });
 }
 
 export function listGrades(academicYearId?: number): GradeRecord[] {
@@ -3089,5 +3308,158 @@ export function getLatestSyncRevision(): number {
   return row?.rev ?? 0;
 }
 
+export function recordValidationOverridesSqlite(
+  records: Array<{
+    id: string;
+    academicYearId: number;
+    actorUsername: string;
+    actorName: string;
+    actorRole: AdminRole;
+    entityType: string;
+    entityId: string;
+    recordLabel: string;
+    issueCode: string;
+    issueMessage: string;
+    originalValue: string;
+    newValue: string;
+    reason: string;
+    createdAt?: string;
+  }>
+): void {
+  if (records.length === 0) return;
+  const db = getDb();
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO validation_override_logs (
+      id, academic_year_id, actor_username, actor_name, actor_role,
+      entity_type, entity_id, record_label, issue_code, issue_message,
+      original_value, new_value, reason, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const tx = db.transaction(() => {
+    for (const r of records) {
+      stmt.run(
+        r.id,
+        r.academicYearId || 1,
+        r.actorUsername,
+        r.actorName || r.actorUsername,
+        r.actorRole,
+        r.entityType,
+        String(r.entityId || ''),
+        r.recordLabel,
+        r.issueCode,
+        r.issueMessage,
+        String(r.originalValue ?? ''),
+        String(r.newValue ?? ''),
+        r.reason,
+        r.createdAt || new Date().toISOString()
+      );
+    }
+  });
+  tx();
+}
 
+export function listValidationOverridesSqlite(yearId?: number | null, limit = 200) {
+  const db = getDb();
+  if (yearId) {
+    return db
+      .prepare(
+        `SELECT id, academic_year_id as academicYearId, actor_username as actorUsername,
+                actor_name as actorName, actor_role as actorRole, entity_type as entityType,
+                entity_id as entityId, record_label as recordLabel, issue_code as issueCode,
+                issue_message as issueMessage, original_value as originalValue,
+                new_value as newValue, reason, created_at as createdAt
+         FROM validation_override_logs
+         WHERE academic_year_id = ?
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(yearId, limit);
+  }
+  return db
+    .prepare(
+      `SELECT id, academic_year_id as academicYearId, actor_username as actorUsername,
+              actor_name as actorName, actor_role as actorRole, entity_type as entityType,
+              entity_id as entityId, record_label as recordLabel, issue_code as issueCode,
+              issue_message as issueMessage, original_value as originalValue,
+              new_value as newValue, reason, created_at as createdAt
+       FROM validation_override_logs
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .all(limit);
+}
 
+export function recordImportedFileHistorySqlite(record: {
+  id: string;
+  academicYearId: number;
+  importType: 'students' | 'grades';
+  fileHash: string;
+  fileName: string;
+  rowCount: number;
+  importedCount: number;
+  importedByUsername: string;
+  importedByName: string;
+  createdAt?: string;
+}): void {
+  getDb()
+    .prepare(
+      `INSERT OR IGNORE INTO import_file_history (
+        id, academic_year_id, import_type, file_hash, file_name,
+        row_count, imported_count, imported_by_username, imported_by_name, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      record.id,
+      record.academicYearId || 1,
+      record.importType,
+      record.fileHash,
+      record.fileName,
+      record.rowCount,
+      record.importedCount,
+      record.importedByUsername,
+      record.importedByName || record.importedByUsername,
+      record.createdAt || new Date().toISOString()
+    );
+}
+
+export function listImportedFileHistorySqlite(
+  yearId?: number | null,
+  importType?: 'students' | 'grades'
+) {
+  const db = getDb();
+  const conds: string[] = [];
+  const params: Array<string | number> = [];
+  if (yearId) {
+    conds.push('academic_year_id = ?');
+    params.push(yearId);
+  }
+  if (importType) {
+    conds.push('import_type = ?');
+    params.push(importType);
+  }
+  const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+  return db
+    .prepare(
+      `SELECT id, academic_year_id as academicYearId, import_type as importType,
+              file_hash as fileHash, file_name as fileName, row_count as rowCount,
+              imported_count as importedCount, imported_by_username as importedByUsername,
+              imported_by_name as importedByName, created_at as createdAt
+       FROM import_file_history
+       ${where}
+       ORDER BY created_at DESC
+       LIMIT 200`
+    )
+    .all(...params);
+}
+
+export function listAllYearGradesSqlite(yearId: number): GradeRecord[] {
+  return getDb()
+    .prepare(
+      `SELECT id, academic_year_id as academicYearId, student_id as studentId,
+              subject_id as subjectId, exam_id as examId, score, status,
+              notes, updated_by as updatedBy, updated_at as updatedAt, published_at as publishedAt
+       FROM grades
+       WHERE academic_year_id = ?`
+    )
+    .all(yearId) as GradeRecord[];
+}

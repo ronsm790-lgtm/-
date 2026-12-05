@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { AdminPermissions, AdminRole, AdminUser } from '../src/types/school.ts';
 
 const SESSION_COOKIE_NAME = 'al_muntadhar_session';
+const STUDENT_SESSION_COOKIE_NAME = 'al_muntadhar_student_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 1000 * 60 * 10; // 10 minutes
@@ -135,6 +136,97 @@ export function clearSessionCookie(req: Request, res: Response): void {
   });
 }
 
+export interface StudentSessionPayload {
+  sid: number;
+  nationalId: string;
+  academicYearId: number;
+  exp: number;
+}
+
+export interface AuthenticatedStudentContext {
+  id: number;
+  academicYearId: number;
+  nationalId: string;
+  fullName: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+}
+
+export function createStudentSessionToken(student: {
+  id: number;
+  nationalId: string;
+  academicYearId: number;
+}): string {
+  const payload: StudentSessionPayload = {
+    sid: student.id,
+    nationalId: String(student.nationalId || '').trim(),
+    academicYearId: Number(student.academicYearId || 1),
+    exp: Date.now() + SESSION_TTL_MS * 14, // 7 days for PWA convenience
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', runtimeSessionSecret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyStudentSessionToken(token: string | undefined): StudentSessionPayload | null {
+  if (!token || !token.includes('.')) return null;
+  const [encoded, sig] = token.split('.');
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', runtimeSessionSecret)
+    .update(encoded)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as StudentSessionPayload;
+    if (!parsed.sid || !parsed.nationalId || !parsed.exp || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function extractStudentSessionToken(req: Request): string | undefined {
+  const cookies = parseCookies(req);
+  if (cookies[STUDENT_SESSION_COOKIE_NAME]) {
+    return cookies[STUDENT_SESSION_COOKIE_NAME];
+  }
+  const headerToken = req.headers['x-student-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  return undefined;
+}
+
+export function setStudentSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = isHttpsRequest(req);
+  res.cookie(STUDENT_SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+    maxAge: SESSION_TTL_MS * 14,
+    path: '/',
+  });
+}
+
+export function clearStudentSessionCookie(req: Request, res: Response): void {
+  const isHttps = isHttpsRequest(req);
+  res.clearCookie(STUDENT_SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+    path: '/',
+  });
+}
+
 // Brute-force login rate limiter keyed by client IP + normalized username
 const attemptMap = new Map<string, { count: number; lockedUntil: number; firstAttemptAt: number }>();
 
@@ -196,6 +288,7 @@ export function getSessionCookieName(): string {
 
 export interface AdminRequest extends Request {
   admin?: AdminUser;
+  student?: AuthenticatedStudentContext;
 }
 
 export function csrfOriginGuard(req: Request, res: Response, next: NextFunction): void {

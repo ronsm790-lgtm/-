@@ -2,8 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canAccessAttendanceFeature,
-  canSendTeacherChannelNotification,
-  doesNotificationMatchStudent,
   evaluateStudentGoogleBinding,
   formatArabicRequestStatus,
   isSafeImageSource,
@@ -73,40 +71,10 @@ test('validateAccountChangeRequestInput requires both safe national ID image and
   assert.equal(formatArabicRequestStatus('pending'), 'قيد المراجعة');
 });
 
-test('RBAC prevents teachers from accessing attendance and scopes teacher channel notifications', () => {
+test('RBAC prevents teachers and students from accessing attendance management', () => {
   assert.equal(canAccessAttendanceFeature('owner'), true);
   assert.equal(canAccessAttendanceFeature('supervisor'), true);
   assert.equal(canAccessAttendanceFeature('teacher'), false);
   assert.equal(canAccessAttendanceFeature('student'), false);
   assert.equal(canAccessAttendanceFeature('parent'), false);
-
-  const assignments = [{ classId: 3, sectionId: 1, subjectId: 10 }];
-  assert.equal(
-    canSendTeacherChannelNotification({
-      role: 'teacher',
-      assignments,
-      classId: 3,
-      sectionId: 1,
-      subjectId: 10,
-    }),
-    true
-  );
-  assert.equal(
-    canSendTeacherChannelNotification({
-      role: 'teacher',
-      assignments,
-      classId: 3,
-      sectionId: 2,
-      subjectId: 10,
-    }),
-    false
-  );
-  assert.equal(
-    doesNotificationMatchStudent({ classId: 3, sectionId: null }, { classId: 3, sectionId: 2 }),
-    true
-  );
-  assert.equal(
-    doesNotificationMatchStudent({ classId: 3, sectionId: 1 }, { classId: 3, sectionId: 2 }),
-    false
-  );
 });

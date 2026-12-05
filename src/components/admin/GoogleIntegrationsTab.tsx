@@ -24,6 +24,8 @@ import {
   OperationType,
   uploadBackupToGoogleDrive,
 } from '../../lib/firebase.ts';
+import { loadOfflineAdminNotes, saveOfflineAdminNotes } from '../../lib/offlineCache.ts';
+import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import type { AdminNote, Exam, SchoolClass, Student } from '../../types/school.ts';
 
 interface GoogleIntegrationsTabProps {
@@ -66,11 +68,14 @@ export function GoogleIntegrationsTab({
   const [backingUpDrive, setBackingUpDrive] = useState(false);
 
   const loadNotes = async () => {
+    const cached = loadOfflineAdminNotes();
+    if (cached) setNotes(cached);
     try {
       const data = await apiFetch<{ notes: AdminNote[] }>('/api/admin/notes');
       setNotes(data.notes);
+      saveOfflineAdminNotes(data.notes);
     } catch {
-      // ignore
+      // keep cached notes when offline
     }
   };
 
@@ -249,23 +254,45 @@ export function GoogleIntegrationsTab({
     e.preventDefault();
     if (!noteTitle.trim()) return;
     setError(null);
+    const payload = {
+      title: noteTitle.trim(),
+      content: noteContent.trim(),
+      pinned: notePinned,
+      color: 'gold',
+    };
     try {
-      await apiFetch('/api/admin/notes', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: noteTitle.trim(),
-          content: noteContent.trim(),
-          pinned: notePinned,
+      const res = await saveWithOfflineFallback(
+        '/api/admin/notes',
+        'POST',
+        payload,
+        `إضافة ملاحظة: ${payload.title}`
+      );
+      if (res.queued) {
+        const localNote: AdminNote = {
+          id: Date.now(),
+          title: payload.title,
+          content: payload.content,
           color: 'gold',
-        }),
-      });
+          pinned: payload.pinned,
+          updatedBy: 'محلي (بانتظار المزامنة)',
+          updatedAt: new Date().toISOString(),
+        };
+        const updated = [localNote, ...notes];
+        setNotes(updated);
+        saveOfflineAdminNotes(updated);
+        setNoteTitle('');
+        setNoteContent('');
+        setNotePinned(false);
+        setStatusMsg('تم حفظ الملاحظة محلياً وستُزامن تلقائياً فور عودة الإنترنت.');
+        return;
+      }
       // Sync to Firestore if signed in with Google
       if (auth.currentUser) {
         try {
           await addDoc(collection(db, 'adminNotes'), {
-            title: noteTitle.trim(),
-            content: noteContent.trim(),
-            pinned: notePinned,
+            title: payload.title,
+            content: payload.content,
+            pinned: payload.pinned,
             ownerUid: auth.currentUser.uid,
             updatedAt: serverTimestamp(),
           });
@@ -283,7 +310,19 @@ export function GoogleIntegrationsTab({
   };
 
   const handleDeleteNote = async (id: number) => {
-    await apiFetch(`/api/admin/notes/${id}`, { method: 'DELETE' });
+    const res = await saveWithOfflineFallback(
+      `/api/admin/notes/${id}`,
+      'DELETE',
+      {},
+      'حذف ملاحظة إدارية'
+    );
+    if (res.queued) {
+      const updated = notes.filter((n) => n.id !== id);
+      setNotes(updated);
+      saveOfflineAdminNotes(updated);
+      setStatusMsg('تم جدولة حذف الملاحظة للمزامنة التلقائية فور عودة الإنترنت.');
+      return;
+    }
     await loadNotes();
   };
 

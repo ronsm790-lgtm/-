@@ -8,6 +8,7 @@ import {
 } from '../lib/exportImage.ts';
 import type { AllPublishedReportCard, PublicReportCard } from '../types/school.ts';
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu.tsx';
+import { ResponsiveSheetFrame } from './ui/ResponsiveSheetFrame.tsx';
 
 function formatScoreCell(score: number | null) {
   if (score === null) {
@@ -775,10 +776,12 @@ export function ReportCard({
         </div>
       )}
 
-      <div className="print-sheet-wrapper overflow-x-auto pb-2">
-        <div ref={sheetRef} className="w-fit mx-auto">
-          <SingleReportSheet report={report} />
-        </div>
+      <div className="print-sheet-wrapper pb-2">
+        <ResponsiveSheetFrame>
+          <div ref={sheetRef} className="w-fit mx-auto">
+            <SingleReportSheet report={report} />
+          </div>
+        </ResponsiveSheetFrame>
       </div>
     </section>
   );
@@ -948,10 +951,12 @@ export function AllResultsReportCard({
         </div>
       )}
 
-      <div className="print-sheet-wrapper overflow-x-auto pb-2">
-        <div ref={sheetRef} className="w-fit mx-auto">
-          <AllResultsReportSheet allReport={allReport} />
-        </div>
+      <div className="print-sheet-wrapper pb-2">
+        <ResponsiveSheetFrame>
+          <div ref={sheetRef} className="w-fit mx-auto">
+            <AllResultsReportSheet allReport={allReport} />
+          </div>
+        </ResponsiveSheetFrame>
       </div>
     </section>
   );

@@ -43,6 +43,14 @@ import {
   saveDailyAttendanceToFirestore,
   saveDirectAttendanceBatchToFirestore,
 } from '../../lib/firestoreService.ts';
+import {
+  buildAttendanceDailyCacheKey,
+  buildAttendanceDirectCacheKey,
+  buildAttendanceSummaryCacheKey,
+  loadOfflineScopedData,
+  saveOfflineScopedData,
+} from '../../lib/offlineCache.ts';
+import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import type {
   AcademicYear,
   AttendanceConfig,
@@ -116,6 +124,16 @@ interface DirectRowState {
   dailyFullAbsentDays: number;
   dailyPartialAbsentLessons: number;
 }
+
+const DEFAULT_CUMULATIVE: DailyRowState['cumulative'] = {
+  effectiveAbsentDays: 0,
+  remainingAbsentLessons: 0,
+  partialAbsentLessonsTotal: 0,
+  totalRawAbsentLessons: 0,
+  leaveDaysCount: 0,
+  warningLevel: 'none',
+  warningLabel: 'سليم (لا يوجد إنذار)',
+};
 
 function todayIsoDate(): string {
   const now = new Date();
@@ -244,6 +262,23 @@ export function AttendanceTab({
 
   const loadDaily = useCallback(async () => {
     setLoadingDaily(true);
+    const cacheKey = buildAttendanceDailyCacheKey({
+      yearId: selectedYearId,
+      date: selectedDate,
+      classId,
+      sectionId,
+    });
+    const cached = loadOfflineScopedData<{ config: AttendanceConfig; rows: DailyRowState[] }>(cacheKey);
+    if (cached && Array.isArray(cached.rows)) {
+      setConfig(cached.config);
+      setDailyRows(
+        cached.rows.map((r) => ({
+          ...r,
+          cumulative: r.cumulative || DEFAULT_CUMULATIVE,
+        }))
+      );
+    }
+
     try {
       const params = new URLSearchParams();
       if (selectedYearId) params.set('yearId', String(selectedYearId));
@@ -256,19 +291,22 @@ export function AttendanceTab({
         rows: DailyRowState[];
       }>(`/api/admin/attendance/daily?${params.toString()}`);
       setConfig(data.config);
-      setDailyRows(
-        data.rows.map((r) => ({
-          ...r,
-          lessons: r.lessons.map((l) => ({
-            lessonNumber: l.lessonNumber,
-            status: l.status,
-            reason: l.reason || '',
-          })),
-        }))
-      );
+      const normalized = (data.rows || []).map((r) => ({
+        ...r,
+        cumulative: r.cumulative || DEFAULT_CUMULATIVE,
+        lessons: (r.lessons || []).map((l) => ({
+          lessonNumber: l.lessonNumber,
+          status: l.status,
+          reason: l.reason || '',
+        })),
+      }));
+      setDailyRows(normalized);
+      saveOfflineScopedData(cacheKey, { config: data.config, rows: normalized });
       setDailyDirty(false);
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الغياب اليومي.' });
+      if (!cached) {
+        setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الغياب اليومي.' });
+      }
     } finally {
       setLoadingDaily(false);
     }
@@ -276,6 +314,23 @@ export function AttendanceTab({
 
   const loadSummary = useCallback(async () => {
     setLoadingSummary(true);
+    const cacheKey = buildAttendanceSummaryCacheKey({
+      yearId: selectedYearId,
+      classId,
+      sectionId,
+      warningFilter,
+    });
+    const cached = loadOfflineScopedData<{
+      config: AttendanceConfig;
+      summaries: StudentAttendanceSummary[];
+      stats: typeof summaryStats;
+    }>(cacheKey);
+    if (cached) {
+      setConfig(cached.config);
+      setSummaries(cached.summaries);
+      setSummaryStats(cached.stats);
+    }
+
     try {
       const params = new URLSearchParams();
       if (selectedYearId) params.set('yearId', String(selectedYearId));
@@ -292,8 +347,13 @@ export function AttendanceTab({
       setConfig(data.config);
       setSummaries(data.summaries);
       setSummaryStats(data.stats);
+      if (!search.trim()) {
+        saveOfflineScopedData(cacheKey, data);
+      }
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل خلاصة الغيابات.' });
+      if (!cached) {
+        setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل خلاصة الغيابات.' });
+      }
     } finally {
       setLoadingSummary(false);
     }
@@ -301,6 +361,20 @@ export function AttendanceTab({
 
   const loadDirect = useCallback(async () => {
     setLoadingDirect(true);
+    const cacheKey = buildAttendanceDirectCacheKey({
+      yearId: selectedYearId,
+      classId,
+      sectionId,
+    });
+    const cached = loadOfflineScopedData<{
+      config: AttendanceConfig;
+      rows: DirectRowState[];
+    }>(cacheKey);
+    if (cached) {
+      setConfig(cached.config);
+      setDirectRows(cached.rows);
+    }
+
     try {
       const params = new URLSearchParams();
       if (selectedYearId) params.set('yearId', String(selectedYearId));
@@ -312,10 +386,13 @@ export function AttendanceTab({
       }>(`/api/admin/attendance/direct?${params.toString()}`);
       setConfig(data.config);
       setDirectRows(data.rows);
+      saveOfflineScopedData(cacheKey, data);
       setDirectRawDrafts({});
       setDirectDirty(false);
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الرفع المباشر.' });
+      if (!cached) {
+        setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الرفع المباشر.' });
+      }
     } finally {
       setLoadingDirect(false);
     }
@@ -439,22 +516,46 @@ export function AttendanceTab({
     setFeedback(null);
     setSavingDaily(true);
     try {
-      const res = await apiFetch<{ updatedExceptions: number; clearedToPresent: number }>(
+      const payload = {
+        ...(selectedYearId ? { yearId: selectedYearId } : {}),
+        date: selectedDate,
+        publishNow,
+        entries: dailyRows.map((r) => ({
+          studentId: r.studentId,
+          notes: r.notes,
+          lessons: r.lessons,
+        })),
+      };
+      const result = await saveWithOfflineFallback<{
+        updatedExceptions: number;
+        clearedToPresent: number;
+      }>(
         '/api/admin/attendance/daily',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(selectedYearId ? { yearId: selectedYearId } : {}),
-            date: selectedDate,
-            publishNow,
-            entries: dailyRows.map((r) => ({
-              studentId: r.studentId,
-              notes: r.notes,
-              lessons: r.lessons,
-            })),
-          }),
-        }
+        'POST',
+        payload,
+        `حفظ سجل الغياب اليومي (${selectedDate})`
       );
+
+      saveOfflineScopedData(
+        buildAttendanceDailyCacheKey({
+          yearId: selectedYearId,
+          date: selectedDate,
+          classId,
+          sectionId,
+        }),
+        { config, rows: dailyRows }
+      );
+
+      if (result.queued) {
+        setDailyDirty(false);
+        setFeedback({
+          type: 'success',
+          message: `تم حفظ سجل يوم ${getArabicDayName(selectedDate)} (${selectedDate}) محلياً وسيُزامن تلقائياً فور عودة الإنترنت.`,
+        });
+        return;
+      }
+
+      const res = result.response!;
       try {
         const fsEntries = dailyRows.flatMap((r) =>
           r.lessons
@@ -619,23 +720,48 @@ export function AttendanceTab({
     setFeedback(null);
     setSavingDirect(true);
     try {
-      const res = await apiFetch<{ upsertedCount: number; clearedCount: number }>(
+      const payload = {
+        ...(selectedYearId ? { yearId: selectedYearId } : {}),
+        publishNow,
+        entries: directRows.map((r) => ({
+          studentId: r.studentId,
+          fullAbsentDays: r.fullAbsentDays,
+          absentLessons: r.absentLessons,
+          leaveDays: r.leaveDays,
+          notes: r.notes,
+        })),
+      };
+      const result = await saveWithOfflineFallback<{
+        upsertedCount: number;
+        clearedCount: number;
+      }>(
         '/api/admin/attendance/direct',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(selectedYearId ? { yearId: selectedYearId } : {}),
-            publishNow,
-            entries: directRows.map((r) => ({
-              studentId: r.studentId,
-              fullAbsentDays: r.fullAbsentDays,
-              absentLessons: r.absentLessons,
-              leaveDays: r.leaveDays,
-              notes: r.notes,
-            })),
-          }),
-        }
+        'POST',
+        payload,
+        'حفظ الرصيد المباشر للغيابات'
       );
+
+      saveOfflineScopedData(
+        buildAttendanceDirectCacheKey({
+          yearId: selectedYearId,
+          classId,
+          sectionId,
+        }),
+        { config, rows: directRows }
+      );
+
+      if (result.queued) {
+        setDirectDirty(false);
+        setDirectRawDrafts({});
+        setFeedback({
+          type: 'success',
+          message:
+            'تم حفظ الرصيد المباشر للأيام والدروس محلياً وسيُزامن تلقائياً فور عودة الاتصال بالإنترنت.',
+        });
+        return;
+      }
+
+      const res = result.response!;
       try {
         await saveDirectAttendanceBatchToFirestore(
           directRows.map((r) => ({
@@ -1037,6 +1163,38 @@ export function AttendanceTab({
         </div>
       )}
 
+      {/* Selected Student Individual Card Preview (accessible from Daily & Summary) */}
+      {loadingStudentReport && (
+        <div className="no-print bg-white border border-slate-200 rounded-xl p-6 text-center text-sm text-slate-600">
+          جاري تجهيز بطاقة الغياب التفصيلية للطالب...
+        </div>
+      )}
+
+      {selectedStudentReport && (
+        <div className="bg-slate-50 border border-[#0B1F3A] rounded-2xl p-4 sm:p-6 space-y-4">
+          <div className="no-print flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <SectionIconBadge icon={IdCard} tone="navy" size="sm" />
+              <h3 className="font-display text-base font-extrabold text-[#0B1F3A] m-0">
+                معاينة بطاقة الطالب الفردية للطباعة
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedStudentReport(null)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+              <span>إغلاق المعاينة</span>
+            </button>
+          </div>
+          <AttendanceReportCard
+            report={selectedStudentReport}
+            onReset={() => setSelectedStudentReport(null)}
+          />
+        </div>
+      )}
+
       {/* ===================================================================== */}
       {/* SUBTAB 1: DAILY 6-LESSON ATTENDANCE & EXCEL TEMPLATE/IMPORT           */}
       {/* ===================================================================== */}
@@ -1428,27 +1586,27 @@ export function AttendanceTab({
                           <td className="p-2 text-xs">
                             <p className="font-extrabold text-[#0B1F3A] m-0 tabular-nums">
                               {formatAbsenceDurationArabic(
-                                row.cumulative.effectiveAbsentDays,
-                                row.cumulative.remainingAbsentLessons
+                                row.cumulative?.effectiveAbsentDays ?? 0,
+                                row.cumulative?.remainingAbsentLessons ?? 0
                               )}
                             </p>
-                            {row.cumulative.partialAbsentLessonsTotal > 0 && (
+                            {(row.cumulative?.partialAbsentLessonsTotal ?? 0) > 0 && (
                               <p className="text-[10.5px] text-slate-500 m-0 tabular-nums">
-                                دروس (دون يوم كامل): {row.cumulative.partialAbsentLessonsTotal}
+                                دروس (دون يوم كامل): {row.cumulative?.partialAbsentLessonsTotal ?? 0}
                               </p>
                             )}
                             <span
                               className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                row.cumulative.warningLevel === 'warning3'
+                                row.cumulative?.warningLevel === 'warning3'
                                   ? 'bg-red-700 text-white'
-                                  : row.cumulative.warningLevel === 'warning2'
+                                  : row.cumulative?.warningLevel === 'warning2'
                                     ? 'bg-orange-100 text-orange-950'
-                                    : row.cumulative.warningLevel === 'warning1'
+                                    : row.cumulative?.warningLevel === 'warning1'
                                       ? 'bg-amber-100 text-amber-900'
                                       : 'bg-slate-100 text-slate-700'
                               }`}
                             >
-                              {row.cumulative.warningLabel}
+                              {row.cumulative?.warningLabel || 'سليم'}
                             </span>
                           </td>
                           <td className="p-1.5">
@@ -1504,6 +1662,16 @@ export function AttendanceTab({
                                 className="px-2 py-1 text-[11px] font-bold rounded bg-emerald-50 hover:bg-emerald-600 text-emerald-900 hover:text-white border border-emerald-200 cursor-pointer transition-colors disabled:opacity-50"
                               >
                                 ح
+                              </button>
+                              <button
+                                type="button"
+                                title="سجل الغياب الفردي للطالب"
+                                aria-label={`عرض سجل الغياب للطالب ${row.fullName}`}
+                                onClick={() => void handleOpenStudentReport(row.studentId)}
+                                className="px-2 py-1 text-[11px] font-bold rounded bg-slate-100 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 cursor-pointer transition-colors inline-flex items-center gap-1"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>سجل</span>
                               </button>
                             </div>
                           </td>
@@ -2251,38 +2419,6 @@ export function AttendanceTab({
               </div>
             </div>
           </div>
-
-          {/* Selected Student Individual Card Preview */}
-          {loadingStudentReport && (
-            <div className="no-print bg-white border border-slate-200 rounded-xl p-6 text-center text-sm text-slate-600">
-              جاري تجهيز بطاقة الغياب التفصيلية للطالب...
-            </div>
-          )}
-
-          {selectedStudentReport && (
-            <div className="bg-slate-50 border-2 border-[#0B1F3A] rounded-2xl p-4 sm:p-6 space-y-4">
-              <div className="no-print flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <SectionIconBadge icon={IdCard} tone="navy" size="sm" />
-                  <h3 className="font-display text-base font-extrabold text-[#0B1F3A] m-0">
-                    معاينة بطاقة الطالب الفردية للطباعة
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedStudentReport(null)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                  <span>إغلاق المعاينة</span>
-                </button>
-              </div>
-              <AttendanceReportCard
-                report={selectedStudentReport}
-                onReset={() => setSelectedStudentReport(null)}
-              />
-            </div>
-          )}
 
           {/* Summary Roster Interactive Table */}
           <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">

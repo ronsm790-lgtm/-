@@ -6,18 +6,25 @@ import {
   Copy,
   Link2,
   Megaphone,
-  MessageSquareWarning,
   Pencil,
   Plus,
-  Send,
   Trash2,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api.ts';
+import {
+  BROADCAST_CATEGORY_LABELS,
+  buildAudienceTargetKeys,
+  formatAudienceSummaryArabic,
+} from '../../lib/announcementRules.ts';
+import { emitTargetedBroadcastNotifications } from '../../lib/notificationsService.ts';
 import type {
+  AdminUser,
   Announcement,
+  AudienceScopeTarget,
+  AudienceTargetMode,
+  BroadcastCategory,
   Exam,
-  GradeObjection,
   PublishLink,
   SchoolClass,
   Section,
@@ -26,6 +33,7 @@ import type {
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface AnnouncementsTabProps {
+  currentAdmin?: Pick<AdminUser, 'username' | 'fullName'>;
   announcements: Announcement[];
   classes: SchoolClass[];
   sections: Section[];
@@ -43,13 +51,8 @@ const STATUS_AR: Record<Announcement['status'], string> = {
   archived: 'مؤرشف',
 };
 
-const OBJECTION_STATUS_AR: Record<GradeObjection['status'], string> = {
-  pending: 'قيد المراجعة',
-  matching: 'مطابقة (تم التدقيق)',
-  mismatching: 'غير مطابقة (تم التعديل)',
-};
-
 export function AnnouncementsTab({
+  currentAdmin,
   announcements,
   classes,
   sections,
@@ -57,7 +60,6 @@ export function AnnouncementsTab({
   exams,
   selectedYearId,
   canManage,
-  canPublish,
   onChanged,
 }: AnnouncementsTabProps) {
   const [editing, setEditing] = useState<Announcement | null>(null);
@@ -65,6 +67,12 @@ export function AnnouncementsTab({
   const [body, setBody] = useState('');
   const [publishDate, setPublishDate] = useState(new Date().toISOString().slice(0, 10));
   const [status, setStatus] = useState<Announcement['status']>('published');
+  const [category, setCategory] = useState<BroadcastCategory>('announcement');
+  const [audienceMode, setAudienceMode] = useState<AudienceTargetMode>('all');
+  const [singleClassId, setSingleClassId] = useState<string>(classes[0] ? String(classes[0].id) : '');
+  const [singleSectionId, setSingleSectionId] = useState<string>('');
+  const [multiTargets, setMultiTargets] = useState<AudienceScopeTarget[]>([]);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -87,25 +95,10 @@ export function AnnouncementsTab({
   const [publishLinks, setPublishLinks] = useState<PublishLink[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Grade Objections Management
-  const [objections, setObjections] = useState<GradeObjection[]>([]);
-  const [loadingObj, setLoadingObj] = useState(false);
-  const [publishingObj, setPublishingObj] = useState(false);
-  const [resolvingId, setResolvingId] = useState<number | null>(null);
-  const [objDrafts, setObjDrafts] = useState<
-    Record<
-      number,
-      {
-        status: 'matching' | 'mismatching';
-        correctedScore: string;
-        adminNote: string;
-      }
-    >
-  >({});
-
   useEffect(() => {
     if (!genClassId && classes[0]) setGenClassId(String(classes[0].id));
-  }, [classes, genClassId]);
+    if (!singleClassId && classes[0]) setSingleClassId(String(classes[0].id));
+  }, [classes, genClassId, singleClassId]);
 
   useEffect(() => {
     if (genExamIds.length === 0 && exams[0]) setGenExamIds([exams[0].id]);
@@ -116,67 +109,58 @@ export function AnnouncementsTab({
     [sections, genClassId]
   );
 
+  const formClassSections = useMemo(
+    () => sections.filter((s) => s.classId === Number(singleClassId)),
+    [sections, singleClassId]
+  );
+
+  useEffect(() => {
+    if (formClassSections.length > 0 && !formClassSections.some((s) => String(s.id) === singleSectionId)) {
+      setSingleSectionId(String(formClassSections[0].id));
+    }
+  }, [formClassSections, singleSectionId]);
+
   const classSubjects = useMemo(
     () =>
       subjects.filter(
-        (sub) => sub.isActive && (sub.classId === null || sub.classId === Number(genClassId))
+        (s) => s.isActive && (s.classId === null || s.classId === Number(genClassId))
       ),
     [subjects, genClassId]
   );
 
-  const loadLinksAndObjections = async () => {
-    const qs = selectedYearId ? `?yearId=${selectedYearId}` : '';
+  const loadLinks = async () => {
     try {
-      const [linksRes, objRes] = await Promise.all([
-        apiFetch<{ links: PublishLink[] }>(`/api/admin/publish-links${qs}`),
-        apiFetch<{ objections: GradeObjection[] }>(`/api/admin/objections${qs}`),
-      ]);
-      setPublishLinks(linksRes.links ?? []);
-      setObjections(objRes.objections ?? []);
-      const drafts: Record<
-        number,
-        { status: 'matching' | 'mismatching'; correctedScore: string; adminNote: string }
-      > = {};
-      for (const ob of objRes.objections ?? []) {
-        drafts[ob.id] = {
-          status: ob.status === 'mismatching' ? 'mismatching' : 'matching',
-          correctedScore:
-            ob.correctedScore !== null && ob.correctedScore !== undefined
-              ? String(ob.correctedScore)
-              : '',
-          adminNote: ob.adminNote || '',
-        };
-      }
-      setObjDrafts(drafts);
+      const qs = selectedYearId ? `?yearId=${selectedYearId}` : '';
+      const linksRes = await apiFetch<{ links: PublishLink[] }>(`/api/admin/publish-links${qs}`);
+      setPublishLinks(linksRes.links);
     } catch {
-      // ignore non-fatal
+      // non-fatal
     }
   };
 
   useEffect(() => {
-    loadLinksAndObjections();
+    void loadLinks();
   }, [selectedYearId]);
 
-  const buildShareUrl = (slug: string) => `${window.location.origin}/?pub=${slug}`;
+  const buildShareUrl = (slug: string) => {
+    if (typeof window === 'undefined') return `/?publish=${slug}`;
+    return `${window.location.origin}/?publish=${slug}`;
+  };
 
-  const copyText = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(key);
-      setTimeout(() => setCopiedId((cur) => (cur === key ? null : cur)), 2500);
-    } catch {
-      setError('تعذر النسخ التلقائي — يمكنك التظليل والنسخ يدوياً.');
-    }
+  const copyText = (key: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedId(key);
+    setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 2200);
   };
 
   const handleGeneratePublishLink = async (e: FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setNotice(null);
     if (!genClassId || genExamIds.length === 0) {
-      setError('يرجى اختيار الصف الدراسي وامتحان واحد على الأقل.');
+      setError('يرجى تحديد الصف الدراسي وامتحان واحد على الأقل لتوليد الرابط.');
       return;
     }
+    setError(null);
+    setNotice(null);
     setGeneratingLink(true);
     try {
       const res = await apiFetch<{
@@ -191,11 +175,11 @@ export function AnnouncementsTab({
         body: JSON.stringify({
           ...(selectedYearId ? { yearId: selectedYearId } : {}),
           classId: Number(genClassId),
-          sectionId: genSectionId || 'all',
+          sectionId: genSectionId === 'all' ? 'all' : Number(genSectionId),
           examIds: genExamIds,
           subjectIds: genSubjectIds,
+          customTitle: genCustomTitle.trim(),
           createAnnouncement: genCreateAnn,
-          customTitle: genCustomTitle.trim() || undefined,
         }),
       });
       setGeneratedOutput(res);
@@ -204,7 +188,7 @@ export function AnnouncementsTab({
           ? 'تم توليد الرابط وإنشاء الإعلان ونشره تلقائياً بناءً على الدرجات المنشورة فقط.'
           : 'تم توليد رابط النشر والصياغة بنجاح (اعتماداً على الدرجات المنشورة فقط).'
       );
-      await loadLinksAndObjections();
+      await loadLinks();
       if (res.announcementCreated) onChanged();
     } catch (err: any) {
       setError(err?.message || 'تعذر توليد الرابط.');
@@ -218,59 +202,9 @@ export function AnnouncementsTab({
     try {
       await apiFetch(`/api/admin/publish-links/${id}`, { method: 'DELETE' });
       if (generatedOutput?.link?.id === id) setGeneratedOutput(null);
-      await loadLinksAndObjections();
+      await loadLinks();
     } catch (err: any) {
       setError(err?.message || 'تعذر حذف الرابط.');
-    }
-  };
-
-  const handleResolveObjection = async (ob: GradeObjection) => {
-    const draft = objDrafts[ob.id] ?? { status: 'matching', correctedScore: '', adminNote: '' };
-    setError(null);
-    setNotice(null);
-    setResolvingId(ob.id);
-    try {
-      await apiFetch(`/api/admin/objections/${ob.id}/resolve`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          status: draft.status,
-          ...(draft.status === 'mismatching'
-            ? { correctedScore: Number(draft.correctedScore) }
-            : {}),
-          adminNote: draft.adminNote.trim(),
-        }),
-      });
-      setNotice(`تم حفظ مراجعة الاعتراض للطالب (${ob.studentName}) بنجاح.`);
-      await loadLinksAndObjections();
-      onChanged();
-    } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ نتيجة مراجعة الاعتراض.');
-    } finally {
-      setResolvingId(null);
-    }
-  };
-
-  const handlePublishAllObjections = async () => {
-    setError(null);
-    setNotice(null);
-    setPublishingObj(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; publishedCount: number }>(
-        '/api/admin/objections/publish',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(selectedYearId ? { yearId: selectedYearId } : {}),
-          }),
-        }
-      );
-      setNotice(`تم نشر نتائج (${res.publishedCount}) اعتراض ليظهر إشعارها في بوابة الطلبة.`);
-      await loadLinksAndObjections();
-      onChanged();
-    } catch (err: any) {
-      setError(err?.message || 'تعذر نشر نتائج الاعتراضات.');
-    } finally {
-      setPublishingObj(false);
     }
   };
 
@@ -280,6 +214,9 @@ export function AnnouncementsTab({
     setBody('');
     setPublishDate(new Date().toISOString().slice(0, 10));
     setStatus('published');
+    setCategory('announcement');
+    setAudienceMode('all');
+    setMultiTargets([]);
   };
 
   const startEdit = (a: Announcement) => {
@@ -288,6 +225,69 @@ export function AnnouncementsTab({
     setBody(a.body);
     setPublishDate(a.publishDate);
     setStatus(a.status);
+    setCategory(a.category || 'announcement');
+    setAudienceMode(a.audienceMode || 'all');
+    if (a.audienceMode === 'multi' && Array.isArray(a.audienceTargets)) {
+      setMultiTargets(a.audienceTargets);
+    } else if (a.audienceTargets && a.audienceTargets[0]) {
+      setSingleClassId(String(a.audienceTargets[0].classId));
+      if (a.audienceTargets[0].sectionId) {
+        setSingleSectionId(String(a.audienceTargets[0].sectionId));
+      }
+      setMultiTargets([]);
+    } else {
+      setMultiTargets([]);
+    }
+  };
+
+  const toggleMultiTarget = (target: AudienceScopeTarget) => {
+    setMultiTargets((prev) => {
+      const exists = prev.some(
+        (t) => t.classId === target.classId && (t.sectionId ?? null) === (target.sectionId ?? null)
+      );
+      if (exists) {
+        return prev.filter(
+          (t) => !(t.classId === target.classId && (t.sectionId ?? null) === (target.sectionId ?? null))
+        );
+      }
+      return [...prev, target];
+    });
+  };
+
+  const resolveAudiencePayload = (): {
+    mode: AudienceTargetMode;
+    targets: AudienceScopeTarget[];
+  } => {
+    if (audienceMode === 'all') {
+      return { mode: 'all', targets: [] };
+    }
+    if (audienceMode === 'class') {
+      const cls = classes.find((c) => c.id === Number(singleClassId));
+      return {
+        mode: 'class',
+        targets: cls
+          ? [{ classId: cls.id, className: cls.name, sectionId: null, sectionName: null }]
+          : [],
+      };
+    }
+    if (audienceMode === 'section') {
+      const cls = classes.find((c) => c.id === Number(singleClassId));
+      const sec = sections.find((s) => s.id === Number(singleSectionId));
+      return {
+        mode: 'section',
+        targets: cls
+          ? [
+              {
+                classId: cls.id,
+                className: cls.name,
+                sectionId: sec ? sec.id : null,
+                sectionName: sec ? sec.name : null,
+              },
+            ]
+          : [],
+      };
+    }
+    return { mode: 'multi', targets: multiTargets };
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -296,7 +296,26 @@ export function AnnouncementsTab({
     setError(null);
     setNotice(null);
     try {
-      const payload = { title: title.trim(), body: body.trim(), publishDate, status };
+      const { mode, targets } = resolveAudiencePayload();
+      if (mode !== 'all' && targets.length === 0) {
+        setError('يرجى تحديد صف أو شعبة مستهدفة واحدة على الأقل.');
+        setSaving(false);
+        return;
+      }
+      const audienceTargetKeys = buildAudienceTargetKeys(mode, targets);
+      const audienceSummary = formatAudienceSummaryArabic(mode, targets);
+
+      const payload = {
+        title: title.trim(),
+        body: body.trim(),
+        publishDate,
+        status,
+        category,
+        audienceMode: mode,
+        audienceTargets: targets,
+        audienceTargetKeys,
+        audienceSummary,
+      };
       if (editing) {
         await apiFetch(`/api/admin/announcements/${editing.id}`, {
           method: 'PUT',
@@ -308,6 +327,24 @@ export function AnnouncementsTab({
           body: JSON.stringify(payload),
         });
       }
+
+      if (status === 'published') {
+        void emitTargetedBroadcastNotifications({
+          title: title.trim(),
+          body: body.trim(),
+          category,
+          targetKeys: audienceTargetKeys,
+          audienceSummary,
+          actorName: currentAdmin?.fullName || 'إدارة المدرسة',
+          channelId: 'public_school',
+        });
+      }
+
+      setNotice(
+        editing
+          ? 'تم تحديث الإعلان الموجه بنجاح.'
+          : `تم حفظ ونشر التبليغ (${BROADCAST_CATEGORY_LABELS[category]}) — الفئة: ${audienceSummary}`
+      );
       resetForm();
       onChanged();
     } catch (err: any) {
@@ -327,28 +364,315 @@ export function AnnouncementsTab({
     }
   };
 
-  const pendingObjCount = objections.filter((o) => o.status === 'pending').length;
-  const resolvedUnpublishedCount = objections.filter(
-    (o) => o.status !== 'pending' && !o.isPublished
-  ).length;
-
   return (
     <div className="space-y-6">
       {notice && (
-        <div role="status" className="flex items-center gap-2 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm">
+        <div role="status" className="flex items-center gap-2 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-semibold">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{notice}</span>
         </div>
       )}
       {error && (
-        <div role="alert" className="flex items-center gap-2 p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">
+        <div role="alert" className="flex items-center gap-2 p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm font-semibold">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {/* ===================================================================== */}
-      {/* 1) MANUAL PUBLISH LINK & ANNOUNCEMENT GENERATOR                       */}
+      {/* 1) TARGETED ANNOUNCEMENT & BROADCAST COMPOSER                         */}
+      {/* ===================================================================== */}
+      {canManage && (
+        <form
+          onSubmit={handleSubmit}
+          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-3">
+              <SectionIconBadge icon={Megaphone} tone="blue" />
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                  {editing ? 'تعديل الإعلان الموجه' : 'إنشاء تبليغ أو إعلان موجه'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  اختر التصنيف والفئة المستهدفة بدقة (المدرسة كاملة، صف محدد، شعبة محددة، أو عدة صفوف وشعب).
+                </p>
+              </div>
+            </div>
+            {editing && (
+              <button
+                type="button"
+                onClick={resetForm}
+                className="text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">تصنيف الإعلان</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as BroadcastCategory)}
+                className="min-h-[42px] w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white"
+              >
+                {(Object.entries(BROADCAST_CATEGORY_LABELS) as Array<[BroadcastCategory, string]>).map(
+                  ([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">العنوان</label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                required
+                placeholder="مثال: جدول امتحانات نصف السنة"
+                className="min-h-[42px] w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ النشر</label>
+              <input
+                type="date"
+                value={publishDate}
+                onChange={(e) => setPublishDate(e.target.value)}
+                required
+                className="min-h-[42px] w-full px-3 py-2 text-xs sm:text-sm rounded-lg border border-slate-300 tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">الحالة</label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as Announcement['status'])}
+                className="min-h-[42px] w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white"
+              >
+                <option value="published">منشور للطلاب</option>
+                <option value="draft">مسودة</option>
+                <option value="archived">مؤرشف</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Multi-Audience Target Selector */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+            <p className="text-xs font-bold text-[#0B1F3A]">تحديد الفئة المستهدفة:</p>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'all', label: 'جميع طلبة المدرسة' },
+                  { id: 'class', label: 'صف دراسي محدد (كل الشعب)' },
+                  { id: 'section', label: 'شعبة محددة في صف' },
+                  { id: 'multi', label: 'عدة صفوف أو شعب مخصصة' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setAudienceMode(opt.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                    audienceMode === opt.id
+                      ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {(audienceMode === 'class' || audienceMode === 'section') && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">اختر الصف</label>
+                  <select
+                    value={singleClassId}
+                    onChange={(e) => setSingleClassId(e.target.value)}
+                    className="min-h-[40px] w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {audienceMode === 'section' && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">اختر الشعبة</label>
+                    <select
+                      value={singleSectionId}
+                      onChange={(e) => setSingleSectionId(e.target.value)}
+                      className="min-h-[40px] w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white"
+                    >
+                      {formClassSections.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          شعبة {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {audienceMode === 'multi' && (
+              <div className="space-y-2 pt-1">
+                <p className="text-[11px] text-slate-600">
+                  اختر صفاً كاملاً أو شعباً محددة من القائمة أدناه:
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {classes.map((cls) => {
+                    const clsSecs = sections.filter((s) => s.classId === cls.id);
+                    const wholeClassChecked = multiTargets.some(
+                      (t) => t.classId === cls.id && (t.sectionId === null || t.sectionId === undefined)
+                    );
+                    return (
+                      <div key={cls.id} className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                        <label className="flex items-center gap-2 text-xs font-bold text-[#0B1F3A] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={wholeClassChecked}
+                            onChange={() =>
+                              toggleMultiTarget({
+                                classId: cls.id,
+                                className: cls.name,
+                                sectionId: null,
+                                sectionName: null,
+                              })
+                            }
+                          />
+                          <span>{cls.name} (كافة الشعب)</span>
+                        </label>
+                        {!wholeClassChecked && clsSecs.length > 0 && (
+                          <div className="flex flex-wrap gap-2 pr-5">
+                            {clsSecs.map((sec) => {
+                              const checked = multiTargets.some(
+                                (t) => t.classId === cls.id && t.sectionId === sec.id
+                              );
+                              return (
+                                <label
+                                  key={sec.id}
+                                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      toggleMultiTarget({
+                                        classId: cls.id,
+                                        className: cls.name,
+                                        sectionId: sec.id,
+                                        sectionName: sec.name,
+                                      })
+                                    }
+                                  />
+                                  <span>شعبة {sec.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">نص الإعلان أو التبليغ</label>
+            <textarea
+              rows={3}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              required
+              placeholder="اكتب التفاصيل الكاملة للطلبة المستهدفين..."
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+          >
+            <Plus className="w-4 h-4 text-[#C59B27]" />
+            <span>{saving ? 'جاري الحفظ...' : editing ? 'تحديث الإعلان' : 'نشر وإشعار المستهدفين'}</span>
+          </button>
+        </form>
+      )}
+
+      {/* ===================================================================== */}
+      {/* 2) ANNOUNCEMENTS LIST                                                 */}
+      {/* ===================================================================== */}
+      <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+        {announcements.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500">لا توجد إعلانات مسجلة.</div>
+        ) : (
+          announcements.map((a) => (
+            <div key={a.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                  <span className="font-bold text-[#1E4E8C]">{STATUS_AR[a.status]}</span>
+                  {a.category && (
+                    <>
+                      <span>·</span>
+                      <span className="font-bold text-[#0B1F3A]">
+                        {BROADCAST_CATEGORY_LABELS[a.category] || a.category}
+                      </span>
+                    </>
+                  )}
+                  <span>·</span>
+                  <span className="text-slate-600 font-semibold">
+                    {a.audienceSummary || 'جميع طلبة المدرسة'}
+                  </span>
+                  <span>·</span>
+                  <span>{a.publishDate}</span>
+                </div>
+                <h4 className="font-display font-bold text-base text-[#0B1F3A]">{a.title}</h4>
+                <p className="text-sm text-slate-700 whitespace-pre-line">{a.body}</p>
+              </div>
+              {canManage && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startEdit(a)}
+                    aria-label={`تعديل ${a.title}`}
+                    className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(a.id)}
+                    aria-label={`حذف ${a.title}`}
+                    className="p-2 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* ===================================================================== */}
+      {/* 3) MANUAL PUBLISH LINK & ANNOUNCEMENT GENERATOR                       */}
       {/* ===================================================================== */}
       {canManage && (
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -608,319 +932,6 @@ export function AnnouncementsTab({
           )}
         </section>
       )}
-
-      {/* ===================================================================== */}
-      {/* 2) OBJECTIONS MANAGEMENT SECTION                                      */}
-      {/* ===================================================================== */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-3">
-            <SectionIconBadge icon={MessageSquareWarning} tone="rose" />
-            <div>
-              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                إدارة اعتراضات الطلبة على الدرجات ({objections.length})
-              </h3>
-              <p className="text-xs text-slate-500">
-                قيد المراجعة: <strong className="text-amber-700">{pendingObjCount}</strong> · مدققة بانتظار النشر:{' '}
-                <strong className="text-[#1E4E8C]">{resolvedUnpublishedCount}</strong>
-              </p>
-            </div>
-          </div>
-
-          {canPublish && (
-            <button
-              type="button"
-              disabled={publishingObj || objections.every((o) => o.status === 'pending' || o.isPublished)}
-              onClick={handlePublishAllObjections}
-              className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-            >
-              <Send className="w-4 h-4" />
-              <span>
-                {publishingObj ? 'جاري النشر...' : 'نشر نتائج الاعتراضات المدققة للطلبة'}
-              </span>
-            </button>
-          )}
-        </div>
-
-        {loadingObj ? (
-          <p className="text-xs text-slate-500">جاري تحميل الاعتراضات...</p>
-        ) : objections.length === 0 ? (
-          <p className="text-sm text-slate-500 p-4 text-center bg-slate-50 rounded-lg border border-dashed border-slate-200">
-            لا توجد اعتراضات مقدمة من الطلبة في هذا العام الدراسي.
-          </p>
-        ) : (
-          <div className="space-y-3">
-            {objections.map((ob) => {
-              const draft = objDrafts[ob.id] ?? {
-                status: ob.status === 'mismatching' ? 'mismatching' : 'matching',
-                correctedScore:
-                  ob.correctedScore !== null && ob.correctedScore !== undefined
-                    ? String(ob.correctedScore)
-                    : '',
-                adminNote: ob.adminNote || '',
-              };
-              return (
-                <div
-                  key={ob.id}
-                  className={`border rounded-xl p-4 space-y-3 ${
-                    ob.status === 'pending'
-                      ? 'bg-amber-50/40 border-amber-200'
-                      : ob.status === 'mismatching'
-                        ? 'bg-emerald-50/40 border-emerald-200'
-                        : 'bg-slate-50/60 border-slate-200'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-sm text-[#0B1F3A]">{ob.studentName}</span>
-                      <span className="font-mono text-[#1E4E8C] bg-white px-2 py-0.5 rounded border border-slate-200">
-                        {ob.inquiryCode}
-                      </span>
-                      <span className="text-slate-600 font-semibold">
-                        {ob.className} {ob.sectionName ? `· شعبة ${ob.sectionName}` : ''}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`px-2.5 py-1 rounded font-bold border ${
-                          ob.status === 'pending'
-                            ? 'bg-amber-100 text-amber-900 border-amber-300'
-                            : ob.status === 'mismatching'
-                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                              : 'bg-blue-100 text-[#0B1F3A] border-blue-200'
-                        }`}
-                      >
-                        {OBJECTION_STATUS_AR[ob.status]}
-                      </span>
-                      {ob.isPublished && (
-                        <span className="px-2 py-1 rounded bg-emerald-700 text-white font-bold">
-                          منشور للطالب
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="text-xs text-slate-700 bg-white border border-slate-200 rounded-lg p-3 space-y-1">
-                    <p>
-                      <strong>المادة:</strong> {ob.subjectName} · <strong>الامتحان:</strong> {ob.examName} ·{' '}
-                      <strong>الدرجة المرصودة:</strong>{' '}
-                      <span className="font-mono font-bold text-[#0B1F3A]">
-                        {ob.recordedScore ?? '—'}
-                      </span>
-                    </p>
-                    <p>
-                      <strong>سبب الاعتراض:</strong> {ob.reason}
-                    </p>
-                  </div>
-
-                  {canManage && (
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                      <div className="sm:col-span-3">
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          نتيجة الفحص
-                        </label>
-                        <select
-                          value={draft.status}
-                          onChange={(e) =>
-                            setObjDrafts((prev) => ({
-                              ...prev,
-                              [ob.id]: {
-                                ...draft,
-                                status: e.target.value === 'mismatching' ? 'mismatching' : 'matching',
-                              },
-                            }))
-                          }
-                          className="min-h-[40px] w-full px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 bg-white"
-                        >
-                          <option value="matching">مطابقة (الدرجة صحيحة)</option>
-                          <option value="mismatching">غير مطابقة (تعديل الدرجة)</option>
-                        </select>
-                      </div>
-
-                      {draft.status === 'mismatching' && (
-                        <div className="sm:col-span-2">
-                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                            الدرجة الصحيحة
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            step="0.5"
-                            value={draft.correctedScore}
-                            onChange={(e) =>
-                              setObjDrafts((prev) => ({
-                                ...prev,
-                                [ob.id]: { ...draft, correctedScore: e.target.value },
-                              }))
-                            }
-                            placeholder="مثال: 85"
-                            className="min-h-[40px] w-full px-2.5 py-1.5 text-xs font-bold text-center rounded-lg border border-emerald-400 bg-white tabular-nums"
-                          />
-                        </div>
-                      )}
-
-                      <div className={draft.status === 'mismatching' ? 'sm:col-span-5' : 'sm:col-span-7'}>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          ملاحظة اللجنة الامتحانية للطالب (اختياري)
-                        </label>
-                        <input
-                          type="text"
-                          value={draft.adminNote}
-                          onChange={(e) =>
-                            setObjDrafts((prev) => ({
-                              ...prev,
-                              [ob.id]: { ...draft, adminNote: e.target.value },
-                            }))
-                          }
-                          placeholder="توضيح قرار التدقيق..."
-                          className="min-h-[40px] w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2 flex justify-end">
-                        <button
-                          type="button"
-                          disabled={resolvingId === ob.id}
-                          onClick={() => handleResolveObjection(ob)}
-                          className="min-h-[40px] w-full px-3 py-1.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-                        >
-                          {resolvingId === ob.id ? 'جاري الحفظ...' : 'اعتماد التدقيق'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* ===================================================================== */}
-      {/* 3) GENERAL ANNOUNCEMENTS FORM & LIST                                  */}
-      {/* ===================================================================== */}
-      {canManage && (
-        <form
-          onSubmit={handleSubmit}
-          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-3">
-              <SectionIconBadge icon={Megaphone} tone="blue" />
-              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                {editing ? 'تعديل الإعلان' : 'نشر إعلان مدرسي عام جديد'}
-              </h3>
-            </div>
-            {editing && (
-              <button
-                type="button"
-                onClick={resetForm}
-                className="text-slate-500 hover:text-slate-800 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-1">
-              <label className="block text-xs font-bold text-slate-700 mb-1">العنوان</label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                required
-                className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ النشر</label>
-              <input
-                type="date"
-                value={publishDate}
-                onChange={(e) => setPublishDate(e.target.value)}
-                required
-                className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">الحالة</label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as Announcement['status'])}
-                className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-              >
-                <option value="published">منشور للطلاب</option>
-                <option value="draft">مسودة</option>
-                <option value="archived">مؤرشف</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">نص الإعلان</label>
-            <textarea
-              rows={3}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              required
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-          >
-            <Plus className="w-4 h-4 text-[#C59B27]" />
-            <span>{saving ? 'جاري الحفظ...' : editing ? 'تحديث الإعلان' : 'حفظ الإعلان'}</span>
-          </button>
-        </form>
-      )}
-
-      <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
-        {announcements.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500">لا توجد إعلانات مسجلة.</div>
-        ) : (
-          announcements.map((a) => (
-            <div key={a.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums">
-                  <span className="font-bold text-[#1E4E8C]">{STATUS_AR[a.status]}</span>
-                  <span>·</span>
-                  <span>{a.publishDate}</span>
-                  <span>·</span>
-                  <span>{a.createdBy}</span>
-                </div>
-                <h4 className="font-display font-bold text-base text-[#0B1F3A]">{a.title}</h4>
-                <p className="text-sm text-slate-700 whitespace-pre-line">{a.body}</p>
-              </div>
-              {canManage && (
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => startEdit(a)}
-                    aria-label={`تعديل ${a.title}`}
-                    className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(a.id)}
-                    aria-label={`حذف ${a.title}`}
-                    className="p-2 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-            </div>
-          ))
-        )}
-      </div>
     </div>
   );
 }

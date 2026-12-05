@@ -19,6 +19,8 @@ test('classifySyncError distinguishes auth, conflict, validation, and network er
   assert.equal(classifySyncError(409, 'تعارض في البيانات'), 'conflict');
   assert.equal(classifySyncError(400, 'قيمة غير صالحة'), 'validation');
   assert.equal(classifySyncError(undefined, 'Failed to fetch'), 'network');
+  assert.equal(classifySyncError(undefined, 'Failed to get document because the client is offline.'), 'network');
+  assert.equal(classifySyncError(undefined, 'unavailable'), 'network');
   assert.equal(classifySyncError(503, 'Service Unavailable'), 'network');
 });
 

@@ -1,0 +1,1368 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  setDoc,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { auth, db, firestoreCommitOfflineSafe } from './firebase.ts';
+import { buildScheduleNotificationDraft } from './notificationRules.ts';
+import { emitAppNotification } from './notificationsService.ts';
+import {
+  loadOfflineExamSchedules,
+  loadOfflineScheduleRevisions,
+  loadOfflineWeeklyScheduleConfigs,
+  loadOfflineWeeklySchedules,
+  saveOfflineExamSchedules,
+  saveOfflineScheduleRevisions,
+  saveOfflineWeeklyScheduleConfigs,
+  saveOfflineWeeklySchedules,
+} from './offlineCache.ts';
+import {
+  calculateWeeklyPeriodTimes,
+  DAY_OF_WEEK_LABELS,
+  EXAM_TYPE_LABELS,
+  formatScheduleNotificationText,
+  sortExamScheduleEntries,
+  sortWeeklyScheduleEntries,
+} from './scheduleRules.ts';
+import type {
+  AdminUser,
+  DayOfWeekKey,
+  ExamScheduleEntry,
+  ExamScheduleTypeKey,
+  ScheduleRevisionAction,
+  ScheduleRevisionLog,
+  WeeklyScheduleConfig,
+  WeeklyScheduleEntry,
+} from '../types/school.ts';
+
+const WEEKLY_EVENT = 'almuntadhar_weekly_schedules_changed';
+const WEEKLY_CONFIGS_EVENT = 'almuntadhar_weekly_configs_changed';
+const EXAMS_EVENT = 'almuntadhar_exam_schedules_changed';
+const REVISIONS_EVENT = 'almuntadhar_schedule_revisions_changed';
+const DELETED_WEEKLY_KEY = 'almuntadhar_deleted_weekly_ids_v1';
+const DELETED_EXAMS_KEY = 'almuntadhar_deleted_exam_ids_v1';
+
+function readDeletedIds(key: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function addDeletedId(key: string, id: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const set = readDeletedIds(key);
+    set.add(id);
+    window.localStorage.setItem(key, JSON.stringify(Array.from(set).slice(-300)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function removeDeletedId(key: string, id: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const set = readDeletedIds(key);
+    if (set.delete(id)) {
+      window.localStorage.setItem(key, JSON.stringify(Array.from(set)));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function dispatchScheduleEvent(eventName: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(eventName));
+  }
+}
+
+export function buildWeeklySlotId(params: {
+  academicYearId: number;
+  classId: number;
+  sectionId: number | null;
+  dayOfWeek: DayOfWeekKey;
+  periodNumber: number;
+}): string {
+  return `wk_y${params.academicYearId}_c${params.classId}_s${params.sectionId ?? 'all'}_${params.dayOfWeek}_p${params.periodNumber}`;
+}
+
+export function subscribeToWeeklySchedules(
+  onData: (items: WeeklyScheduleEntry[]) => void
+): Unsubscribe {
+  let remoteItems: WeeklyScheduleEntry[] = [];
+
+  const emitMerged = () => {
+    const localItems = loadOfflineWeeklySchedules() ?? [];
+    const deleted = readDeletedIds(DELETED_WEEKLY_KEY);
+    const byId = new Map<string, WeeklyScheduleEntry>();
+    for (const it of localItems) {
+      if (!deleted.has(it.id)) byId.set(it.id, it);
+    }
+    for (const it of remoteItems) {
+      if (!deleted.has(it.id)) {
+        const prev = byId.get(it.id);
+        if (!prev || (it.updatedAt || '') >= (prev.updatedAt || '')) {
+          byId.set(it.id, it);
+        }
+      }
+    }
+    onData(sortWeeklyScheduleEntries(Array.from(byId.values())));
+  };
+
+  emitMerged();
+  const onLocal = () => emitMerged();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(WEEKLY_EVENT, onLocal);
+  }
+
+  let unsubSnap: (() => void) | null = null;
+  try {
+    unsubSnap = onSnapshot(
+      collection(db, 'weekly_schedules'),
+      (snap) => {
+        const list: WeeklyScheduleEntry[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as WeeklyScheduleEntry;
+          if (data && data.id) list.push(data);
+        });
+        remoteItems = list;
+        if (list.length > 0) {
+          saveOfflineWeeklySchedules(list);
+        }
+        emitMerged();
+      },
+      () => {
+        emitMerged();
+      }
+    );
+  } catch {
+    // Fallback to offline cache cleanly
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(WEEKLY_EVENT, onLocal);
+    }
+    unsubSnap?.();
+  };
+}
+
+export function subscribeToExamSchedules(
+  onData: (items: ExamScheduleEntry[]) => void
+): Unsubscribe {
+  let remoteItems: ExamScheduleEntry[] = [];
+
+  const emitMerged = () => {
+    const localItems = loadOfflineExamSchedules() ?? [];
+    const deleted = readDeletedIds(DELETED_EXAMS_KEY);
+    const byId = new Map<string, ExamScheduleEntry>();
+    for (const it of localItems) {
+      if (!deleted.has(it.id)) byId.set(it.id, it);
+    }
+    for (const it of remoteItems) {
+      if (!deleted.has(it.id)) {
+        const prev = byId.get(it.id);
+        if (!prev || (it.updatedAt || '') >= (prev.updatedAt || '')) {
+          byId.set(it.id, it);
+        }
+      }
+    }
+    onData(sortExamScheduleEntries(Array.from(byId.values())));
+  };
+
+  emitMerged();
+  const onLocal = () => emitMerged();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(EXAMS_EVENT, onLocal);
+  }
+
+  let unsubSnap: (() => void) | null = null;
+  try {
+    unsubSnap = onSnapshot(
+      collection(db, 'exam_schedules'),
+      (snap) => {
+        const list: ExamScheduleEntry[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as ExamScheduleEntry;
+          if (data && data.id) list.push(data);
+        });
+        remoteItems = list;
+        if (list.length > 0) {
+          saveOfflineExamSchedules(list);
+        }
+        emitMerged();
+      },
+      () => {
+        emitMerged();
+      }
+    );
+  } catch {
+    // Fallback cleanly
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(EXAMS_EVENT, onLocal);
+    }
+    unsubSnap?.();
+  };
+}
+
+export function subscribeToScheduleRevisions(
+  onData: (items: ScheduleRevisionLog[]) => void
+): Unsubscribe {
+  let remoteItems: ScheduleRevisionLog[] = [];
+
+  const emitMerged = () => {
+    const localItems = loadOfflineScheduleRevisions() ?? [];
+    const byId = new Map<string, ScheduleRevisionLog>();
+    for (const it of localItems) byId.set(it.id, it);
+    for (const it of remoteItems) byId.set(it.id, it);
+    const sorted = Array.from(byId.values())
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .slice(0, 200);
+    onData(sorted);
+  };
+
+  emitMerged();
+  const onLocal = () => emitMerged();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(REVISIONS_EVENT, onLocal);
+  }
+
+  let unsubSnap: (() => void) | null = null;
+  if (auth.currentUser) {
+    try {
+      unsubSnap = onSnapshot(
+        collection(db, 'schedule_revisions'),
+        (snap) => {
+          const list: ScheduleRevisionLog[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as ScheduleRevisionLog;
+            if (data && data.id) list.push(data);
+          });
+          remoteItems = list;
+          if (list.length > 0) {
+            saveOfflineScheduleRevisions(list);
+          }
+          emitMerged();
+        },
+        () => emitMerged()
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(REVISIONS_EVENT, onLocal);
+    }
+    unsubSnap?.();
+  };
+}
+
+async function appendScheduleRevision(params: {
+  academicYearId: number;
+  scheduleKind: 'weekly' | 'exam';
+  action: ScheduleRevisionAction;
+  entityId: string;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+  summary: string;
+  actor: AdminUser;
+}): Promise<ScheduleRevisionLog> {
+  const id = `rev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const entry: ScheduleRevisionLog = {
+    id,
+    academicYearId: params.academicYearId,
+    scheduleKind: params.scheduleKind,
+    action: params.action,
+    entityId: params.entityId,
+    classId: params.classId,
+    className: params.className,
+    sectionId: params.sectionId,
+    sectionName: params.sectionName,
+    summary: params.summary,
+    actorUsername: params.actor.username,
+    actorName: params.actor.fullName,
+    createdAt: new Date().toISOString(),
+  };
+
+  const current = loadOfflineScheduleRevisions() ?? [];
+  saveOfflineScheduleRevisions([entry, ...current].slice(0, 250));
+  dispatchScheduleEvent(REVISIONS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'schedule_revisions', id), entry));
+    } catch {
+      // Keep local mirror intact even if current session uses local staff token
+    }
+  }
+
+  return entry;
+}
+
+export async function upsertWeeklyScheduleSlot(params: {
+  slot: Omit<WeeklyScheduleEntry, 'id' | 'createdAt' | 'updatedAt' | 'updatedBy' | 'updatedByName'> & {
+    id?: string;
+    createdAt?: string;
+  };
+  actor: AdminUser;
+  notifyStudents: boolean;
+  isEdit?: boolean;
+}): Promise<WeeklyScheduleEntry> {
+  const now = new Date().toISOString();
+  const id =
+    params.slot.id ||
+    buildWeeklySlotId({
+      academicYearId: params.slot.academicYearId,
+      classId: params.slot.classId,
+      sectionId: params.slot.sectionId,
+      dayOfWeek: params.slot.dayOfWeek,
+      periodNumber: params.slot.periodNumber,
+    });
+
+  removeDeletedId(DELETED_WEEKLY_KEY, id);
+
+  const saved: WeeklyScheduleEntry = {
+    ...params.slot,
+    id,
+    updatedBy: params.actor.username,
+    updatedByName: params.actor.fullName,
+    createdAt: params.slot.createdAt || now,
+    updatedAt: now,
+  };
+
+  const existing = loadOfflineWeeklySchedules() ?? [];
+  const next = existing.filter((w) => w.id !== id).concat(saved);
+  saveOfflineWeeklySchedules(next);
+  dispatchScheduleEvent(WEEKLY_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'weekly_schedules', id), saved));
+    } catch {
+      // Offline / local fallback remains active
+    }
+  }
+
+  const dayLabel = DAY_OF_WEEK_LABELS[saved.dayOfWeek];
+  const scopeText = `${saved.className}${saved.sectionName ? ` - شعبة ${saved.sectionName}` : ' - كل الشعب'}`;
+  const action: ScheduleRevisionAction = params.isEdit
+    ? 'updated'
+    : saved.isPublished
+      ? 'published'
+      : 'created';
+
+  await appendScheduleRevision({
+    academicYearId: saved.academicYearId,
+    scheduleKind: 'weekly',
+    action,
+    entityId: id,
+    classId: saved.classId,
+    className: saved.className,
+    sectionId: saved.sectionId,
+    sectionName: saved.sectionName,
+    summary: `${params.isEdit ? 'تعديل' : 'إضافة'} حصة ${saved.subjectName} (${dayLabel} · الحصة ${saved.periodNumber}) لـ ${scopeText}${saved.teacherName ? ` · ${saved.teacherName}` : ''}`,
+    actor: params.actor,
+  });
+
+  if (params.notifyStudents && saved.isPublished) {
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'weekly',
+      action: params.isEdit ? 'updated' : 'published',
+      className: saved.className,
+      sectionName: saved.sectionName,
+      subjectName: saved.subjectName,
+      dayLabel,
+      periodNumber: saved.periodNumber,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'weekly',
+        action: params.isEdit ? 'updated' : 'published',
+        classId: saved.classId,
+        className: saved.className,
+        sectionId: saved.sectionId,
+        sectionName: saved.sectionName,
+        title: notifText.title,
+        changeSummary: notifText.summary,
+        actorName: params.actor.fullName,
+      })
+    );
+    if (saved.teacherUsername) {
+      await emitAppNotification(
+        buildScheduleNotificationDraft({
+          scheduleKind: 'weekly',
+          action: params.isEdit ? 'updated' : 'published',
+          classId: saved.classId,
+          className: saved.className,
+          sectionId: saved.sectionId,
+          sectionName: saved.sectionName,
+          title: notifText.title,
+          changeSummary: notifText.summary,
+          actorName: params.actor.fullName,
+          recipientRole: 'teacher',
+          teacherUsername: saved.teacherUsername,
+        })
+      );
+    }
+  }
+
+  return saved;
+}
+
+export async function publishWeeklyScheduleForScope(params: {
+  academicYearId: number;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+  publishState: boolean;
+  actor: AdminUser;
+  notifyStudents: boolean;
+}): Promise<number> {
+  const existing = loadOfflineWeeklySchedules() ?? [];
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+
+  const updatedList = existing.map((item) => {
+    const matchesClass =
+      item.academicYearId === params.academicYearId && item.classId === params.classId;
+    const matchesSection =
+      params.sectionId === null || item.sectionId === params.sectionId;
+    if (!matchesClass || !matchesSection) return item;
+    updatedCount += 1;
+    return {
+      ...item,
+      isPublished: params.publishState,
+      updatedBy: params.actor.username,
+      updatedByName: params.actor.fullName,
+      updatedAt: now,
+    };
+  });
+
+  if (updatedCount === 0) return 0;
+
+  saveOfflineWeeklySchedules(updatedList);
+  dispatchScheduleEvent(WEEKLY_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      const batch = writeBatch(db);
+      for (const item of updatedList) {
+        if (
+          item.academicYearId === params.academicYearId &&
+          item.classId === params.classId &&
+          (params.sectionId === null || item.sectionId === params.sectionId)
+        ) {
+          batch.set(doc(db, 'weekly_schedules', item.id), item, { merge: true });
+        }
+      }
+      await firestoreCommitOfflineSafe(batch.commit());
+    } catch {
+      // non-blocking
+    }
+  }
+
+  const scopeText = `${params.className}${params.sectionName ? ` - شعبة ${params.sectionName}` : ' - كل الشعب'}`;
+  await appendScheduleRevision({
+    academicYearId: params.academicYearId,
+    scheduleKind: 'weekly',
+    action: params.publishState ? 'published' : 'unpublished',
+    entityId: `scope_c${params.classId}_s${params.sectionId ?? 'all'}`,
+    classId: params.classId,
+    className: params.className,
+    sectionId: params.sectionId,
+    sectionName: params.sectionName,
+    summary: params.publishState
+      ? `نشر كامل الجدول الأسبوعي (${updatedCount} حصة) لـ ${scopeText}`
+      : `إلغاء نشر الجدول الأسبوعي لـ ${scopeText}`,
+    actor: params.actor,
+  });
+
+  if (params.publishState && params.notifyStudents) {
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'weekly',
+      action: 'published',
+      className: params.className,
+      sectionName: params.sectionName,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'weekly',
+        action: 'published',
+        classId: params.classId,
+        className: params.className,
+        sectionId: params.sectionId,
+        sectionName: params.sectionName,
+        title: notifText.title,
+        changeSummary: notifText.summary,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+
+  return updatedCount;
+}
+
+export async function deleteWeeklyScheduleSlot(params: {
+  slot: WeeklyScheduleEntry;
+  actor: AdminUser;
+  notifyStudents?: boolean;
+}): Promise<void> {
+  addDeletedId(DELETED_WEEKLY_KEY, params.slot.id);
+  const existing = loadOfflineWeeklySchedules() ?? [];
+  saveOfflineWeeklySchedules(existing.filter((w) => w.id !== params.slot.id));
+  dispatchScheduleEvent(WEEKLY_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'weekly_schedules', params.slot.id)));
+    } catch {
+      // ignore
+    }
+  }
+
+  const dayLabel = DAY_OF_WEEK_LABELS[params.slot.dayOfWeek];
+  await appendScheduleRevision({
+    academicYearId: params.slot.academicYearId,
+    scheduleKind: 'weekly',
+    action: 'deleted',
+    entityId: params.slot.id,
+    classId: params.slot.classId,
+    className: params.slot.className,
+    sectionId: params.slot.sectionId,
+    sectionName: params.slot.sectionName,
+    summary: `حذف حصة ${params.slot.subjectName} (${dayLabel} - الحصة ${params.slot.periodNumber}) لـ ${params.slot.className}${params.slot.sectionName ? ` شعبة ${params.slot.sectionName}` : ''}`,
+    actor: params.actor,
+  });
+
+  if (params.notifyStudents && params.slot.isPublished) {
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'weekly',
+      action: 'updated',
+      className: params.slot.className,
+      sectionName: params.slot.sectionName,
+      subjectName: params.slot.subjectName,
+      dayLabel,
+      periodNumber: params.slot.periodNumber,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'weekly',
+        action: 'updated',
+        classId: params.slot.classId,
+        className: params.slot.className,
+        sectionId: params.slot.sectionId,
+        sectionName: params.slot.sectionName,
+        title: notifText.title,
+        changeSummary: `تم حذف أو تعديل حصة ${params.slot.subjectName} يوم ${dayLabel} (الحصة ${params.slot.periodNumber}).`,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+}
+
+export async function upsertExamScheduleEntry(params: {
+  entry: Omit<ExamScheduleEntry, 'id' | 'createdAt' | 'updatedAt' | 'updatedBy' | 'updatedByName'> & {
+    id?: string;
+    createdAt?: string;
+  };
+  actor: AdminUser;
+  notifyStudents: boolean;
+  isEdit?: boolean;
+}): Promise<ExamScheduleEntry> {
+  const now = new Date().toISOString();
+  const id = params.entry.id || `ex_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  removeDeletedId(DELETED_EXAMS_KEY, id);
+
+  const resolvedTitle =
+    params.entry.examTitle.trim() ||
+    EXAM_TYPE_LABELS[params.entry.examType as ExamScheduleTypeKey] ||
+    'امتحان';
+
+  const saved: ExamScheduleEntry = {
+    ...params.entry,
+    id,
+    examTitle: resolvedTitle,
+    updatedBy: params.actor.username,
+    updatedByName: params.actor.fullName,
+    createdAt: params.entry.createdAt || now,
+    updatedAt: now,
+  };
+
+  const existing = loadOfflineExamSchedules() ?? [];
+  const next = existing.filter((e) => e.id !== id).concat(saved);
+  saveOfflineExamSchedules(next);
+  dispatchScheduleEvent(EXAMS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'exam_schedules', id), saved));
+    } catch {
+      // non-blocking
+    }
+  }
+
+  const scopeText = `${saved.className}${saved.sectionName ? ` - شعبة ${saved.sectionName}` : ' - كل الشعب'}`;
+  const revAction: ScheduleRevisionAction = params.isEdit
+    ? 'updated'
+    : saved.isPublished
+      ? 'published'
+      : 'created';
+
+  await appendScheduleRevision({
+    academicYearId: saved.academicYearId,
+    scheduleKind: 'exam',
+    action: revAction,
+    entityId: id,
+    classId: saved.classId,
+    className: saved.className,
+    sectionId: saved.sectionId,
+    sectionName: saved.sectionName,
+    summary: `${params.isEdit ? 'تعديل' : 'إضافة'} امتحان ${saved.subjectName} (${saved.examTitle}) لـ ${scopeText} بتاريخ ${saved.examDate} (${saved.startTime} - ${saved.endTime})`,
+    actor: params.actor,
+  });
+
+  if (params.notifyStudents && saved.isPublished) {
+    const notifAction = params.isEdit ? 'updated' : 'published';
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'exam',
+      action: notifAction,
+      className: saved.className,
+      sectionName: saved.sectionName,
+      subjectName: saved.subjectName,
+      examTitle: saved.examTitle,
+      examDate: saved.examDate,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'exam',
+        action: notifAction,
+        classId: saved.classId,
+        className: saved.className,
+        sectionId: saved.sectionId,
+        sectionName: saved.sectionName,
+        title: notifText.title,
+        changeSummary: notifText.summary,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+
+  return saved;
+}
+
+export async function postponeOrCancelExamSchedule(params: {
+  entry: ExamScheduleEntry;
+  nextStatus: 'postponed' | 'cancelled';
+  newExamDate?: string | null;
+  newStartTime?: string;
+  newEndTime?: string;
+  reason: string;
+  actor: AdminUser;
+  notifyStudents: boolean;
+}): Promise<ExamScheduleEntry> {
+  const now = new Date().toISOString();
+  const updated: ExamScheduleEntry = {
+    ...params.entry,
+    status: params.nextStatus,
+    postponementReason: params.reason.trim(),
+    newExamDate:
+      params.nextStatus === 'postponed' ? params.newExamDate || params.entry.examDate : null,
+    ...(params.newStartTime ? { startTime: params.newStartTime } : {}),
+    ...(params.newEndTime ? { endTime: params.newEndTime } : {}),
+    isPublished: true,
+    updatedBy: params.actor.username,
+    updatedByName: params.actor.fullName,
+    updatedAt: now,
+  };
+
+  const existing = loadOfflineExamSchedules() ?? [];
+  saveOfflineExamSchedules(existing.map((e) => (e.id === updated.id ? updated : e)));
+  dispatchScheduleEvent(EXAMS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'exam_schedules', updated.id), updated));
+    } catch {
+      // non-blocking
+    }
+  }
+
+  const scopeText = `${updated.className}${updated.sectionName ? ` - شعبة ${updated.sectionName}` : ' - كل الشعب'}`;
+  await appendScheduleRevision({
+    academicYearId: updated.academicYearId,
+    scheduleKind: 'exam',
+    action: params.nextStatus,
+    entityId: updated.id,
+    classId: updated.classId,
+    className: updated.className,
+    sectionId: updated.sectionId,
+    sectionName: updated.sectionName,
+    summary:
+      params.nextStatus === 'postponed'
+        ? `تأجيل امتحان ${updated.subjectName} (${updated.examTitle}) لـ ${scopeText} إلى ${updated.newExamDate} — السبب: ${params.reason}`
+        : `إلغاء امتحان ${updated.subjectName} (${updated.examTitle}) لـ ${scopeText} — السبب: ${params.reason}`,
+    actor: params.actor,
+  });
+
+  if (params.notifyStudents) {
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'exam',
+      action: params.nextStatus,
+      className: updated.className,
+      sectionName: updated.sectionName,
+      subjectName: updated.subjectName,
+      examTitle: updated.examTitle,
+      newExamDate: updated.newExamDate,
+      reason: params.reason,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'exam',
+        action: params.nextStatus,
+        classId: updated.classId,
+        className: updated.className,
+        sectionId: updated.sectionId,
+        sectionName: updated.sectionName,
+        title: notifText.title,
+        changeSummary: notifText.summary,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+
+  return updated;
+}
+
+export async function toggleExamSchedulePublish(params: {
+  entry: ExamScheduleEntry;
+  isPublished: boolean;
+  actor: AdminUser;
+  notifyStudents: boolean;
+}): Promise<ExamScheduleEntry> {
+  const now = new Date().toISOString();
+  const updated: ExamScheduleEntry = {
+    ...params.entry,
+    isPublished: params.isPublished,
+    updatedBy: params.actor.username,
+    updatedByName: params.actor.fullName,
+    updatedAt: now,
+  };
+
+  const existing = loadOfflineExamSchedules() ?? [];
+  saveOfflineExamSchedules(existing.map((e) => (e.id === updated.id ? updated : e)));
+  dispatchScheduleEvent(EXAMS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'exam_schedules', updated.id), updated));
+    } catch {
+      // non-blocking
+    }
+  }
+
+  await appendScheduleRevision({
+    academicYearId: updated.academicYearId,
+    scheduleKind: 'exam',
+    action: params.isPublished ? 'published' : 'unpublished',
+    entityId: updated.id,
+    classId: updated.classId,
+    className: updated.className,
+    sectionId: updated.sectionId,
+    sectionName: updated.sectionName,
+    summary: `${params.isPublished ? 'نشر' : 'إلغاء نشر'} موعد امتحان ${updated.subjectName} (${updated.examTitle}) لـ ${updated.className}${updated.sectionName ? ` شعبة ${updated.sectionName}` : ''}`,
+    actor: params.actor,
+  });
+
+  if (params.isPublished && params.notifyStudents) {
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'exam',
+      action: 'published',
+      className: updated.className,
+      sectionName: updated.sectionName,
+      subjectName: updated.subjectName,
+      examTitle: updated.examTitle,
+      examDate: updated.examDate,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'exam',
+        action: 'published',
+        classId: updated.classId,
+        className: updated.className,
+        sectionId: updated.sectionId,
+        sectionName: updated.sectionName,
+        title: notifText.title,
+        changeSummary: notifText.summary,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+
+  return updated;
+}
+
+export async function deleteExamScheduleEntry(params: {
+  entry: ExamScheduleEntry;
+  actor: AdminUser;
+  notifyStudents?: boolean;
+}): Promise<void> {
+  addDeletedId(DELETED_EXAMS_KEY, params.entry.id);
+  const existing = loadOfflineExamSchedules() ?? [];
+  saveOfflineExamSchedules(existing.filter((e) => e.id !== params.entry.id));
+  dispatchScheduleEvent(EXAMS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'exam_schedules', params.entry.id)));
+    } catch {
+      // ignore
+    }
+  }
+
+  await appendScheduleRevision({
+    academicYearId: params.entry.academicYearId,
+    scheduleKind: 'exam',
+    action: 'deleted',
+    entityId: params.entry.id,
+    classId: params.entry.classId,
+    className: params.entry.className,
+    sectionId: params.entry.sectionId,
+    sectionName: params.entry.sectionName,
+    summary: `حذف موعد امتحان ${params.entry.subjectName} (${params.entry.examTitle}) بتاريخ ${params.entry.examDate}`,
+    actor: params.actor,
+  });
+
+  if (params.notifyStudents && params.entry.isPublished) {
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'exam',
+        action: 'updated',
+        classId: params.entry.classId,
+        className: params.entry.className,
+        sectionId: params.entry.sectionId,
+        sectionName: params.entry.sectionName,
+        title: `تحديث جدول ${params.entry.examTitle}`,
+        changeSummary: `تم تعديل أو إزالة موعد امتحان ${params.entry.subjectName} الذي كان مقرراً بتاريخ ${params.entry.examDate}.`,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+}
+
+export function subscribeToWeeklyScheduleConfigs(
+  onData: (items: WeeklyScheduleConfig[]) => void
+): Unsubscribe {
+  let remoteItems: WeeklyScheduleConfig[] = [];
+
+  const emitMerged = () => {
+    const localItems = loadOfflineWeeklyScheduleConfigs() ?? [];
+    const byId = new Map<string, WeeklyScheduleConfig>();
+    for (const it of localItems) byId.set(it.id, it);
+    for (const it of remoteItems) {
+      const prev = byId.get(it.id);
+      if (!prev || (it.updatedAt || '') >= (prev.updatedAt || '')) {
+        byId.set(it.id, it);
+      }
+    }
+    onData(Array.from(byId.values()));
+  };
+
+  emitMerged();
+  const onLocal = () => emitMerged();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(WEEKLY_CONFIGS_EVENT, onLocal);
+  }
+
+  let unsubSnap: (() => void) | null = null;
+  try {
+    unsubSnap = onSnapshot(
+      collection(db, 'weekly_schedule_configs'),
+      (snap) => {
+        const list: WeeklyScheduleConfig[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as WeeklyScheduleConfig;
+          if (data && data.id) list.push(data);
+        });
+        remoteItems = list;
+        if (list.length > 0) {
+          saveOfflineWeeklyScheduleConfigs(list);
+        }
+        emitMerged();
+      },
+      () => emitMerged()
+    );
+  } catch {
+    // Fallback to offline cache
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(WEEKLY_CONFIGS_EVENT, onLocal);
+    }
+    unsubSnap?.();
+  };
+}
+
+export async function upsertWeeklyScheduleConfig(params: {
+  config: Omit<WeeklyScheduleConfig, 'updatedBy' | 'updatedAt'>;
+  className: string;
+  sectionName: string | null;
+  actor: AdminUser;
+  recalculateExistingSlots?: boolean;
+}): Promise<{ config: WeeklyScheduleConfig; recalculatedCount: number }> {
+  const now = new Date().toISOString();
+  const saved: WeeklyScheduleConfig = {
+    ...params.config,
+    updatedBy: params.actor.username,
+    updatedAt: now,
+  };
+
+  const existingConfigs = loadOfflineWeeklyScheduleConfigs() ?? [];
+  saveOfflineWeeklyScheduleConfigs(
+    existingConfigs.filter((c) => c.id !== saved.id).concat(saved)
+  );
+  dispatchScheduleEvent(WEEKLY_CONFIGS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(
+        setDoc(doc(db, 'weekly_schedule_configs', saved.id), saved)
+      );
+    } catch {
+      // non-blocking
+    }
+  }
+
+  let recalculatedCount = 0;
+  if (params.recalculateExistingSlots) {
+    const periodTimes = calculateWeeklyPeriodTimes(saved);
+    const timeByPeriod = new Map(periodTimes.map((t) => [t.periodNumber, t]));
+    const existingSlots = loadOfflineWeeklySchedules() ?? [];
+    const updatedSlotsToWrite: WeeklyScheduleEntry[] = [];
+
+    const nextSlots = existingSlots.map((slot) => {
+      const sameScope =
+        slot.academicYearId === saved.academicYearId &&
+        slot.classId === saved.classId &&
+        (saved.sectionId === null || slot.sectionId === saved.sectionId);
+      if (!sameScope) return slot;
+      const calc = timeByPeriod.get(slot.periodNumber);
+      if (!calc) return slot;
+      recalculatedCount += 1;
+      const updated: WeeklyScheduleEntry = {
+        ...slot,
+        shift: saved.shift,
+        startTime: calc.startTime,
+        endTime: calc.endTime,
+        updatedBy: params.actor.username,
+        updatedByName: params.actor.fullName,
+        updatedAt: now,
+      };
+      updatedSlotsToWrite.push(updated);
+      return updated;
+    });
+
+    if (recalculatedCount > 0) {
+      saveOfflineWeeklySchedules(nextSlots);
+      dispatchScheduleEvent(WEEKLY_EVENT);
+      if (auth.currentUser) {
+        try {
+          const batch = writeBatch(db);
+          for (const sl of updatedSlotsToWrite) {
+            batch.set(doc(db, 'weekly_schedules', sl.id), sl, { merge: true });
+          }
+          await firestoreCommitOfflineSafe(batch.commit());
+        } catch {
+          // non-blocking
+        }
+      }
+    }
+  }
+
+  const scopeLabel = `${params.className}${params.sectionName ? ` - شعبة ${params.sectionName}` : ' - كل الشعب'}`;
+  await appendScheduleRevision({
+    academicYearId: saved.academicYearId,
+    scheduleKind: 'weekly',
+    action: 'updated',
+    entityId: saved.id,
+    classId: saved.classId,
+    className: params.className,
+    sectionId: saved.sectionId,
+    sectionName: params.sectionName,
+    summary: `تحديث إعدادات الدوام (${saved.shift === 'afternoon' ? 'المسائي' : 'الصباحي'} - يبدأ ${saved.shiftStartTime}، مدة الحصة ${saved.lessonDurationMinutes} د، الاستراحة ${saved.breakDurationMinutes} د) لـ ${scopeLabel}${recalculatedCount > 0 ? ` وتحديث أوقات ${recalculatedCount} حصة` : ''}`,
+    actor: params.actor,
+  });
+
+  return { config: saved, recalculatedCount };
+}
+
+export async function saveWeeklyScheduleBatch(params: {
+  slots: Array<
+    Omit<WeeklyScheduleEntry, 'id' | 'createdAt' | 'updatedAt' | 'updatedBy' | 'updatedByName'> & {
+      id?: string;
+      createdAt?: string;
+    }
+  >;
+  actor: AdminUser;
+  notifyStudents: boolean;
+  summaryText: string;
+}): Promise<WeeklyScheduleEntry[]> {
+  if (params.slots.length === 0) return [];
+  const now = new Date().toISOString();
+  const savedItems: WeeklyScheduleEntry[] = params.slots.map((slot) => {
+    const id =
+      slot.id ||
+      buildWeeklySlotId({
+        academicYearId: slot.academicYearId,
+        classId: slot.classId,
+        sectionId: slot.sectionId,
+        dayOfWeek: slot.dayOfWeek,
+        periodNumber: slot.periodNumber,
+      });
+    removeDeletedId(DELETED_WEEKLY_KEY, id);
+    return {
+      ...slot,
+      id,
+      updatedBy: params.actor.username,
+      updatedByName: params.actor.fullName,
+      createdAt: slot.createdAt || now,
+      updatedAt: now,
+    };
+  });
+
+  const savedById = new Map(savedItems.map((s) => [s.id, s]));
+  const existing = loadOfflineWeeklySchedules() ?? [];
+  const merged = existing.filter((w) => !savedById.has(w.id)).concat(savedItems);
+  saveOfflineWeeklySchedules(merged);
+  dispatchScheduleEvent(WEEKLY_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      const batch = writeBatch(db);
+      for (const item of savedItems) {
+        batch.set(doc(db, 'weekly_schedules', item.id), item);
+      }
+      await firestoreCommitOfflineSafe(batch.commit());
+    } catch {
+      // non-blocking
+    }
+  }
+
+  const head = savedItems[0];
+  await appendScheduleRevision({
+    academicYearId: head.academicYearId,
+    scheduleKind: 'weekly',
+    action: head.isPublished ? 'published' : 'updated',
+    entityId: `batch_c${head.classId}_s${head.sectionId ?? 'all'}_${Date.now()}`,
+    classId: head.classId,
+    className: head.className,
+    sectionId: head.sectionId,
+    sectionName: head.sectionName,
+    summary: params.summaryText,
+    actor: params.actor,
+  });
+
+  if (params.notifyStudents && savedItems.some((s) => s.isPublished)) {
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'weekly',
+      action: 'updated',
+      className: head.className,
+      sectionName: head.sectionName,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'weekly',
+        action: 'updated',
+        classId: head.classId,
+        className: head.className,
+        sectionId: head.sectionId,
+        sectionName: head.sectionName,
+        title: notifText.title,
+        changeSummary: params.summaryText,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+
+  return savedItems;
+}
+
+export async function saveExamScheduleBatch(params: {
+  entries: Array<
+    Omit<ExamScheduleEntry, 'id' | 'createdAt' | 'updatedAt' | 'updatedBy' | 'updatedByName'> & {
+      id?: string;
+      createdAt?: string;
+    }
+  >;
+  actor: AdminUser;
+  notifyStudents: boolean;
+  summaryText: string;
+}): Promise<ExamScheduleEntry[]> {
+  if (params.entries.length === 0) return [];
+  const now = new Date().toISOString();
+  const savedItems: ExamScheduleEntry[] = params.entries.map((entry, idx) => {
+    const id =
+      entry.id || `ex_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    removeDeletedId(DELETED_EXAMS_KEY, id);
+    const resolvedTitle =
+      entry.examTitle.trim() ||
+      EXAM_TYPE_LABELS[entry.examType as ExamScheduleTypeKey] ||
+      'امتحان';
+    return {
+      ...entry,
+      id,
+      examTitle: resolvedTitle,
+      isArchived: Boolean(entry.isArchived),
+      updatedBy: params.actor.username,
+      updatedByName: params.actor.fullName,
+      createdAt: entry.createdAt || now,
+      updatedAt: now,
+    };
+  });
+
+  const savedById = new Map(savedItems.map((s) => [s.id, s]));
+  const existing = loadOfflineExamSchedules() ?? [];
+  const merged = existing.filter((e) => !savedById.has(e.id)).concat(savedItems);
+  saveOfflineExamSchedules(merged);
+  dispatchScheduleEvent(EXAMS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      const batch = writeBatch(db);
+      for (const item of savedItems) {
+        batch.set(doc(db, 'exam_schedules', item.id), item);
+      }
+      await firestoreCommitOfflineSafe(batch.commit());
+    } catch {
+      // non-blocking
+    }
+  }
+
+  const head = savedItems[0];
+  await appendScheduleRevision({
+    academicYearId: head.academicYearId,
+    scheduleKind: 'exam',
+    action: head.isPublished ? 'published' : 'created',
+    entityId: `exbatch_c${head.classId}_s${head.sectionId ?? 'all'}_${Date.now()}`,
+    classId: head.classId,
+    className: head.className,
+    sectionId: head.sectionId,
+    sectionName: head.sectionName,
+    summary: params.summaryText,
+    actor: params.actor,
+  });
+
+  if (params.notifyStudents && savedItems.some((s) => s.isPublished && !s.isArchived)) {
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'exam',
+      action: 'published',
+      className: head.className,
+      sectionName: head.sectionName,
+      examTitle: head.examTitle,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'exam',
+        action: 'published',
+        classId: head.classId,
+        className: head.className,
+        sectionId: head.sectionId,
+        sectionName: head.sectionName,
+        title: notifText.title,
+        changeSummary: params.summaryText,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+
+  return savedItems;
+}
+
+function matchesExamGroup(
+  item: ExamScheduleEntry,
+  group: {
+    academicYearId: number;
+    examId?: number | null;
+    examTitle: string;
+    classId: number;
+    sectionId: number | null;
+  }
+): boolean {
+  if (item.academicYearId !== group.academicYearId) return false;
+  if (item.classId !== group.classId) return false;
+  if (item.sectionId !== group.sectionId) return false;
+  if (group.examId && item.examId) return item.examId === group.examId;
+  return item.examTitle.trim() === group.examTitle.trim();
+}
+
+export async function publishExamScheduleGroup(params: {
+  academicYearId: number;
+  examId?: number | null;
+  examTitle: string;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+  publishState: boolean;
+  actor: AdminUser;
+  notifyStudents: boolean;
+}): Promise<number> {
+  const existing = loadOfflineExamSchedules() ?? [];
+  const now = new Date().toISOString();
+  const changed: ExamScheduleEntry[] = [];
+
+  const next = existing.map((item) => {
+    if (item.isArchived || !matchesExamGroup(item, params)) return item;
+    const updated: ExamScheduleEntry = {
+      ...item,
+      isPublished: params.publishState,
+      updatedBy: params.actor.username,
+      updatedByName: params.actor.fullName,
+      updatedAt: now,
+    };
+    changed.push(updated);
+    return updated;
+  });
+
+  if (changed.length === 0) return 0;
+
+  saveOfflineExamSchedules(next);
+  dispatchScheduleEvent(EXAMS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      const batch = writeBatch(db);
+      for (const item of changed) {
+        batch.set(doc(db, 'exam_schedules', item.id), item, { merge: true });
+      }
+      await firestoreCommitOfflineSafe(batch.commit());
+    } catch {
+      // non-blocking
+    }
+  }
+
+  const scopeText = `${params.className}${params.sectionName ? ` - شعبة ${params.sectionName}` : ' - كل الشعب'}`;
+  await appendScheduleRevision({
+    academicYearId: params.academicYearId,
+    scheduleKind: 'exam',
+    action: params.publishState ? 'published' : 'unpublished',
+    entityId: `exgrp_c${params.classId}_s${params.sectionId ?? 'all'}`,
+    classId: params.classId,
+    className: params.className,
+    sectionId: params.sectionId,
+    sectionName: params.sectionName,
+    summary: params.publishState
+      ? `نشر كامل جدول ${params.examTitle} (${changed.length} مواد) لـ ${scopeText}`
+      : `إخفاء جدول ${params.examTitle} لـ ${scopeText} مؤقتاً`,
+    actor: params.actor,
+  });
+
+  if (params.publishState && params.notifyStudents) {
+    const notifText = formatScheduleNotificationText({
+      scheduleKind: 'exam',
+      action: 'published',
+      className: params.className,
+      sectionName: params.sectionName,
+      examTitle: params.examTitle,
+    });
+    await emitAppNotification(
+      buildScheduleNotificationDraft({
+        scheduleKind: 'exam',
+        action: 'published',
+        classId: params.classId,
+        className: params.className,
+        sectionId: params.sectionId,
+        sectionName: params.sectionName,
+        title: notifText.title,
+        changeSummary: notifText.summary,
+        actorName: params.actor.fullName,
+      })
+    );
+  }
+
+  return changed.length;
+}
+
+export async function archiveExamScheduleGroup(params: {
+  academicYearId: number;
+  examId?: number | null;
+  examTitle: string;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+  archiveState: boolean;
+  actor: AdminUser;
+}): Promise<number> {
+  const existing = loadOfflineExamSchedules() ?? [];
+  const now = new Date().toISOString();
+  const changed: ExamScheduleEntry[] = [];
+
+  const next = existing.map((item) => {
+    if (!matchesExamGroup(item, params)) return item;
+    const updated: ExamScheduleEntry = {
+      ...item,
+      isArchived: params.archiveState,
+      ...(params.archiveState ? { isPublished: false } : {}),
+      updatedBy: params.actor.username,
+      updatedByName: params.actor.fullName,
+      updatedAt: now,
+    };
+    changed.push(updated);
+    return updated;
+  });
+
+  if (changed.length === 0) return 0;
+
+  saveOfflineExamSchedules(next);
+  dispatchScheduleEvent(EXAMS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      const batch = writeBatch(db);
+      for (const item of changed) {
+        batch.set(doc(db, 'exam_schedules', item.id), item, { merge: true });
+      }
+      await firestoreCommitOfflineSafe(batch.commit());
+    } catch {
+      // non-blocking
+    }
+  }
+
+  const scopeText = `${params.className}${params.sectionName ? ` - شعبة ${params.sectionName}` : ' - كل الشعب'}`;
+  await appendScheduleRevision({
+    academicYearId: params.academicYearId,
+    scheduleKind: 'exam',
+    action: params.archiveState ? 'archived' : 'restored',
+    entityId: `exarch_c${params.classId}_s${params.sectionId ?? 'all'}`,
+    classId: params.classId,
+    className: params.className,
+    sectionId: params.sectionId,
+    sectionName: params.sectionName,
+    summary: params.archiveState
+      ? `أرشفة جدول ${params.examTitle} (${changed.length} مواد) لـ ${scopeText}`
+      : `استعادة جدول ${params.examTitle} (${changed.length} مواد) من الأرشيف لـ ${scopeText}`,
+    actor: params.actor,
+  });
+
+  return changed.length;
+}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   Eye,
@@ -7,6 +8,9 @@ import {
   FileSpreadsheet,
   FileText,
   GraduationCap,
+  History,
+  Link2Off,
+  Mic,
   Pencil,
   Plus,
   Search,
@@ -26,14 +30,25 @@ import {
   saveStudentToFirestore,
 } from '../../lib/firestoreService.ts';
 import { sortStudentsAlphabetically } from '../../lib/gradeRules.ts';
+import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
+import {
+  listStudentPortalAccountsMap,
+  unlinkStudentGoogleAccount,
+} from '../../lib/superAppService.ts';
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
 import { useUndo } from '../../lib/undoManager.tsx';
 import {
+  evaluateValidationGate,
+  validateStudentRecord,
+} from '../../lib/validationRules.ts';
+import {
   GRADE_STATUS_LABELS,
+  type AdminUser,
   type AllPublishedReportCard,
   type Exam,
   type GradeStatus,
   type ImportPreviewResponse,
+  type PortalUserDoc,
   type PublicReportCard,
   type SchoolClass,
   type Section,
@@ -41,28 +56,47 @@ import {
 } from '../../types/school.ts';
 import { AllResultsReportCard, ReportCard } from '../ReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
+import { AccountRequestsTab } from './AccountRequestsTab.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
+import {
+  ValidationFeedbackPanel,
+  ValidationOverrideAuditModal,
+} from './ValidationFeedbackPanel.tsx';
+import { VoiceStudentWorkspace } from './VoiceStudentWorkspace.tsx';
 
 interface StudentsTabProps {
+  currentAdmin?: AdminUser | null;
   students: Student[];
   classes: SchoolClass[];
   sections: Section[];
   exams: Exam[];
   selectedYearId?: number | null;
   canManage: boolean;
+  initialSubTab?: 'list' | 'voice' | 'requests';
+  pendingAccountRequestsCount?: number;
+  onPendingAccountRequestsChange?: (count: number) => void;
   onChanged: () => void;
 }
 
 export function StudentsTab({
+  currentAdmin = null,
   students,
   classes,
   sections,
   exams,
   selectedYearId = null,
   canManage,
+  initialSubTab = 'list',
+  pendingAccountRequestsCount = 0,
+  onPendingAccountRequestsChange,
   onChanged,
 }: StudentsTabProps) {
   const { pushUndo } = useUndo();
+
+  const [studentsSubTab, setStudentsSubTab] = useState<'list' | 'voice' | 'requests'>(initialSubTab);
+  const [portalAccountsMap, setPortalAccountsMap] = useState<Record<string, PortalUserDoc>>({});
+  const [googleFilter, setGoogleFilter] = useState<'all' | 'linked' | 'unlinked'>('all');
+  const [confirmUnlinkCode, setConfirmUnlinkCode] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
   const [filterClassId, setFilterClassId] = useState<string>('');
@@ -85,6 +119,8 @@ export function StudentsTab({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [formOverrideReason, setFormOverrideReason] = useState('');
+  const [showAuditModal, setShowAuditModal] = useState(false);
 
   // Merged Student Excel Import state (students only)
   const [importDefaultClassId, setImportDefaultClassId] = useState<string>(
@@ -93,6 +129,8 @@ export function StudentsTab({
   const [importDefaultSectionId, setImportDefaultSectionId] = useState<string>('');
   const [allowUpdateExisting, setAllowUpdateExisting] = useState<boolean>(false);
   const [rawRows, setRawRows] = useState<Record<string, string>[]>([]);
+  const [importFileName, setImportFileName] = useState('');
+  const [importOverrideReason, setImportOverrideReason] = useState('');
   const [preview, setPreview] = useState<ImportPreviewResponse<any> | null>(null);
   const [importBusy, setImportBusy] = useState(false);
 
@@ -114,6 +152,22 @@ export function StudentsTab({
   const [previewAllReport, setPreviewAllReport] = useState<AllPublishedReportCard | null>(null);
 
   useEffect(() => {
+    setStudentsSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  useEffect(() => {
+    let mounted = true;
+    listStudentPortalAccountsMap()
+      .then((map) => {
+        if (mounted) setPortalAccountsMap(map);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [students]);
+
+  useEffect(() => {
     if (!importDefaultClassId && classes[0]) setImportDefaultClassId(String(classes[0].id));
   }, [classes, importDefaultClassId]);
 
@@ -132,13 +186,91 @@ export function StudentsTab({
     const matched = students.filter((st) => {
       if (filterClassId && st.classId !== Number(filterClassId)) return false;
       if (filterSectionId && st.sectionId !== Number(filterSectionId)) return false;
-      if (q && !st.fullName.toLowerCase().includes(q) && !st.inquiryCode.toLowerCase().includes(q)) {
+      if (googleFilter !== 'all') {
+        const linkedEmail = portalAccountsMap[st.inquiryCode]?.linkedGoogleEmail;
+        if (googleFilter === 'linked' && !linkedEmail) return false;
+        if (googleFilter === 'unlinked' && linkedEmail) return false;
+      }
+      if (
+        q &&
+        !st.fullName.toLowerCase().includes(q) &&
+        !st.inquiryCode.toLowerCase().includes(q) &&
+        !(st.parentWhatsapp || '').toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
     });
     return sortStudentsAlphabetically(matched);
-  }, [students, query, filterClassId, filterSectionId]);
+  }, [students, query, filterClassId, filterSectionId, googleFilter, portalAccountsMap]);
+
+  const handleUnlinkStudentGoogle = async (st: Student) => {
+    setError(null);
+    setNotice(null);
+    try {
+      await unlinkStudentGoogleAccount(st.inquiryCode);
+      setPortalAccountsMap((prev) => {
+        const next = { ...prev };
+        if (next[st.inquiryCode]) {
+          next[st.inquiryCode] = { ...next[st.inquiryCode], linkedGoogleEmail: null, linkedGoogleUid: null };
+        }
+        return next;
+      });
+      setConfirmUnlinkCode(null);
+      setNotice(`تم فك ارتباط حساب Google للطالب (${st.fullName}) بنجاح؛ يمكنه الآن الربط من جديد.`);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر فك ارتباط حساب Google.');
+    }
+  };
+
+  const actorRole = currentAdmin?.role ?? 'teacher';
+
+  const formValidationIssues = useMemo(() => {
+    if (!creating && !editing) return [];
+    const resolvedSecId = Number(sectionId || availableSectionsForForm[0]?.id) || null;
+    return validateStudentRecord(
+      {
+        fullName,
+        inquiryCode,
+        classId: classId ? Number(classId) : null,
+        sectionId: resolvedSecId,
+        parentWhatsapp,
+        notes,
+      },
+      students,
+      classes,
+      sections,
+      {
+        editingStudentId: editing?.id ?? null,
+        editingInquiryCode: editing?.inquiryCode ?? null,
+        academicYearId: selectedYearId ?? editing?.academicYearId ?? null,
+      }
+    );
+  }, [
+    availableSectionsForForm,
+    classId,
+    classes,
+    creating,
+    editing,
+    fullName,
+    inquiryCode,
+    notes,
+    parentWhatsapp,
+    sectionId,
+    sections,
+    selectedYearId,
+    students,
+  ]);
+
+  const formGate = useMemo(
+    () => evaluateValidationGate(formValidationIssues, actorRole, formOverrideReason),
+    [actorRole, formOverrideReason, formValidationIssues]
+  );
+
+  const importGate = useMemo(
+    () => evaluateValidationGate(preview?.validationIssues ?? [], actorRole, importOverrideReason),
+    [actorRole, importOverrideReason, preview?.validationIssues]
+  );
 
   const openCreate = () => {
     const defaultCls = classes[0]?.id ?? '';
@@ -152,6 +284,7 @@ export function StudentsTab({
     setSectionId(String(defaultSec));
     setIsActive(true);
     setNotes('');
+    setFormOverrideReason('');
     setError(null);
   };
 
@@ -165,6 +298,7 @@ export function StudentsTab({
     setSectionId(String(st.sectionId));
     setIsActive(st.isActive);
     setNotes(st.notes);
+    setFormOverrideReason('');
     setError(null);
   };
 
@@ -196,6 +330,10 @@ export function StudentsTab({
     e.preventDefault();
     setError(null);
     setNotice(null);
+    if (!formGate.canSave) {
+      setError(formGate.blockingMessage || 'يرجى معالجة أخطاء التحقق أو توثيق سبب التجاوز قبل الحفظ.');
+      return;
+    }
     setSaving(true);
     try {
       const prevStudent = editing;
@@ -208,13 +346,24 @@ export function StudentsTab({
         sectionId: resolvedSectionId,
         isActive,
         notes: notes.trim(),
+        ...(formOverrideReason.trim() ? { overrideReason: formOverrideReason.trim() } : {}),
         ...(selectedYearId ? { yearId: selectedYearId } : {}),
       };
       if (editing) {
-        await apiFetch(`/api/admin/students/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
+        const res = await saveWithOfflineFallback(
+          `/api/admin/students/${editing.id}`,
+          'PUT',
+          payload,
+          `تحديث بيانات الطالب (${payload.fullName})`
+        );
+        if (res.queued) {
+          setNotice(
+            `تم حفظ تعديلات الطالب (${payload.fullName}) محلياً وستُزامن تلقائياً فور عودة الإنترنت.`
+          );
+          setEditing(null);
+          setCreating(false);
+          return;
+        }
         await syncStudentToCloudSafe({
           inquiryCode: payload.inquiryCode,
           previousInquiryCode: editing.inquiryCode,
@@ -259,10 +408,20 @@ export function StudentsTab({
         }
         setNotice(`تم تحديث بيانات الطالب (${payload.fullName}) وحفظها في Cloud Firestore بنجاح.`);
       } else {
-        await apiFetch('/api/admin/students', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
+        const res = await saveWithOfflineFallback(
+          '/api/admin/students',
+          'POST',
+          payload,
+          `إضافة الطالب (${payload.fullName})`
+        );
+        if (res.queued) {
+          setNotice(
+            `تم حفظ الطالب (${payload.fullName}) محلياً وسيُرفع تلقائياً فور عودة الإنترنت.`
+          );
+          setEditing(null);
+          setCreating(false);
+          return;
+        }
         await syncStudentToCloudSafe({
           inquiryCode: payload.inquiryCode,
           fullName: payload.fullName,
@@ -289,7 +448,16 @@ export function StudentsTab({
     setError(null);
     setNotice(null);
     try {
-      await apiFetch(`/api/admin/students/${st.id}`, { method: 'DELETE' });
+      const res = await saveWithOfflineFallback(
+        `/api/admin/students/${st.id}`,
+        'DELETE',
+        {},
+        `حذف سجل الطالب (${st.fullName})`
+      );
+      if (res.queued) {
+        setNotice(`تم جدولة حذف الطالب (${st.fullName}) للمزامنة التلقائية فور عودة الإنترنت.`);
+        return;
+      }
       try {
         await deleteStudentFromFirestore(st.inquiryCode);
       } catch {
@@ -396,12 +564,16 @@ export function StudentsTab({
     }
   };
 
-  const runImportPreview = async (rowsToPreview: Record<string, string>[]) => {
+  const runImportPreview = async (
+    rowsToPreview: Record<string, string>[],
+    overrideFileName?: string
+  ) => {
     const res = await apiFetch<ImportPreviewResponse<any>>('/api/admin/import/preview', {
       method: 'POST',
       body: JSON.stringify({
         type: 'students',
         rows: rowsToPreview,
+        fileName: overrideFileName ?? importFileName,
         ...(selectedYearId ? { yearId: selectedYearId } : {}),
         options: {
           defaultClassId: importDefaultClassId ? Number(importDefaultClassId) : null,
@@ -426,12 +598,14 @@ export function StudentsTab({
     setError(null);
     setNotice(null);
     setPreview(null);
+    setImportOverrideReason('');
+    setImportFileName(file.name);
     setImportBusy(true);
     try {
       const buffer = await file.arrayBuffer();
       const normalized = parseSpreadsheetBuffer(buffer, file.name);
       setRawRows(normalized);
-      await runImportPreview(normalized);
+      await runImportPreview(normalized, file.name);
     } catch (err: any) {
       setError(err?.message || 'تعذر قراءة ملف Excel / CSV.');
     } finally {
@@ -442,6 +616,10 @@ export function StudentsTab({
 
   const handleCommitStudentImport = async () => {
     if (rawRows.length === 0) return;
+    if (!importGate.canSave) {
+      setError(importGate.blockingMessage || 'يرجى توثيق سبب التجاوز للتحذيرات قبل اعتماد الاستيراد.');
+      return;
+    }
     setImportBusy(true);
     setError(null);
     setNotice(null);
@@ -453,6 +631,8 @@ export function StudentsTab({
           body: JSON.stringify({
             type: 'students',
             rows: rawRows,
+            fileName: importFileName,
+            ...(importOverrideReason.trim() ? { overrideReason: importOverrideReason.trim() } : {}),
             ...(selectedYearId ? { yearId: selectedYearId } : {}),
             options: {
               defaultClassId: importDefaultClassId ? Number(importDefaultClassId) : null,
@@ -481,6 +661,8 @@ export function StudentsTab({
         `تم استيراد ${res.importedCount} طالب بنجاح${res.rejectedCount > 0 ? ` (مرفوض: ${res.rejectedCount})` : ''}.`
       );
       setRawRows([]);
+      setImportFileName('');
+      setImportOverrideReason('');
       setPreview(null);
       onChanged();
     } catch (err: any) {
@@ -525,6 +707,86 @@ export function StudentsTab({
 
   return (
     <div className="space-y-4 print:space-y-0">
+      {/* Sub-Tabs Header: Students List vs Voice Input vs Google Account Change Requests */}
+      <div className="no-print bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="أقسام إدارة الطلاب">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={studentsSubTab === 'list'}
+          onClick={() => setStudentsSubTab('list')}
+          className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+            studentsSubTab === 'list'
+              ? 'bg-[#0B1F3A] text-white'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <UsersRound className={`w-4 h-4 sm:w-5 sm:h-5 ${studentsSubTab === 'list' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'}`} />
+          <span>سجل الطلبة والبيانات ({students.length})</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={studentsSubTab === 'voice'}
+          onClick={() => setStudentsSubTab('voice')}
+          className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+            studentsSubTab === 'voice'
+              ? 'bg-[#0B1F3A] text-white'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <Mic className={`w-4 h-4 sm:w-5 sm:h-5 ${studentsSubTab === 'voice' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'}`} />
+          <span>الإدخال الصوتي</span>
+        </button>
+        {currentAdmin && (currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor') && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studentsSubTab === 'requests'}
+            onClick={() => setStudentsSubTab('requests')}
+            className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+              studentsSubTab === 'requests'
+                ? 'bg-[#0B1F3A] text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <UserCog className={`w-4 h-4 sm:w-5 sm:h-5 ${studentsSubTab === 'requests' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'}`} />
+            <span>طلبات تغيير الحسابات</span>
+            {pendingAccountRequestsCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold tabular-nums">
+                {pendingAccountRequestsCount}
+              </span>
+            )}
+          </button>
+        )}
+      </div>
+
+      {studentsSubTab === 'requests' && currentAdmin ? (
+        <AccountRequestsTab
+          currentAdmin={currentAdmin}
+          onPendingCountChanged={onPendingAccountRequestsChange}
+        />
+      ) : studentsSubTab === 'voice' ? (
+        <VoiceStudentWorkspace
+          students={students}
+          classes={classes}
+          sections={sections}
+          selectedYearId={selectedYearId}
+          actorRole={actorRole}
+          canManage={canManage}
+          onJumpToStudentSearch={(nameQuery) => {
+            setQuery(nameQuery);
+            setShowStudentsList(true);
+            setStudentsSubTab('list');
+          }}
+          onEditStudent={(st) => {
+            openEdit(st);
+            setShowStudentsList(true);
+            setStudentsSubTab('list');
+          }}
+          onChanged={onChanged}
+        />
+      ) : (
+        <>
       {/* Toolbar */}
       <div className="no-print bg-white border border-slate-200 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -535,11 +797,11 @@ export function StudentsTab({
                 دليل وسجلات الطلبة
               </h3>
               <p className="text-[11px] text-slate-500">
-                بحث فوري، تصفية حسب الصف والشعبة، واستيراد وتصدير قوائم الطلبة.
+                بحث فوري، تصفية حسب الصف والشعبة وحالة ربط Google، واستيراد وتصدير قوائم الطلبة.
               </p>
             </div>
           </div>
-          <span className="text-xs font-bold bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg tabular-nums">
+          <span className="text-xs font-bold text-[#1E4E8C] tabular-nums">
             المطابقون: {filtered.length}
           </span>
         </div>
@@ -551,7 +813,7 @@ export function StudentsTab({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="بحث بالاسم أو رقم الهوية الوطنية..."
+              placeholder="بحث بالاسم، الهوية الوطنية، أو واتساب..."
               className="min-h-[44px] w-full pr-9 pl-3 py-2 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-none"
             />
           </div>
@@ -587,6 +849,17 @@ export function StudentsTab({
                   {s.className} — {s.name}
                 </option>
               ))}
+          </select>
+
+          <select
+            aria-label="حالة ربط Google"
+            value={googleFilter}
+            onChange={(e) => setGoogleFilter(e.target.value as 'all' | 'linked' | 'unlinked')}
+            className="min-h-[44px] px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white"
+          >
+            <option value="all">كل حالات الربط</option>
+            <option value="linked">مرتبط بحساب Google</option>
+            <option value="unlinked">غير مرتبط</option>
           </select>
         </div>
 
@@ -649,6 +922,17 @@ export function StudentsTab({
                 dividerBefore: true,
                 onClick: () => setShowStudentsList((v) => !v),
               },
+              ...(actorRole === 'owner' || actorRole === 'supervisor'
+                ? [
+                    {
+                      id: 'st-audit-overrides',
+                      label: 'سجل التجاوزات التدقيقي',
+                      description: 'مراجعة أسباب تجاوز التحذيرات وسجلات الاستيراد',
+                      icon: History,
+                      onClick: () => setShowAuditModal(true),
+                    },
+                  ]
+                : []),
             ]}
           />
         </div>
@@ -784,6 +1068,30 @@ export function StudentsTab({
 
           {preview && (
             <div className="space-y-3 pt-2 border-t border-slate-100">
+              {preview.duplicateFileWarning && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 text-xs text-amber-950 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold">{preview.duplicateFileWarning.message}</p>
+                    <p className="text-[11px] text-amber-800">
+                      اسم الملف الحالي: {preview.duplicateFileWarning.fileName} — بصمة البيانات:{' '}
+                      <span className="font-mono">{preview.duplicateFileWarning.fileHash}</span>
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {(preview.validationIssues?.length ?? 0) > 0 && (
+                <ValidationFeedbackPanel
+                  issues={preview.validationIssues ?? []}
+                  actorRole={actorRole}
+                  overrideReason={importOverrideReason}
+                  onOverrideReasonChange={setImportOverrideReason}
+                  title="فحص ملف الاستيراد واكتشاف التكرارات"
+                  compact
+                />
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 text-xs">
                 <div className="flex items-center gap-4 tabular-nums">
                   <span>
@@ -795,11 +1103,16 @@ export function StudentsTab({
                   <span className="text-red-700">
                     مرفوض: <strong>{preview.invalidCount}</strong>
                   </span>
+                  {(preview.warningCount ?? 0) > 0 && (
+                    <span className="text-amber-700">
+                      تحذيرات: <strong>{preview.warningCount}</strong>
+                    </span>
+                  )}
                 </div>
                 {preview.validCount > 0 && (
                   <button
                     type="button"
-                    disabled={importBusy}
+                    disabled={importBusy || !importGate.canSave}
                     onClick={handleCommitStudentImport}
                     className="min-h-[40px] px-4 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
                   >
@@ -816,16 +1129,37 @@ export function StudentsTab({
                       <th className="px-2.5 py-2 text-right">الحالة</th>
                       <th className="px-2.5 py-2 text-right">اسم الطالب</th>
                       <th className="px-2.5 py-2 text-right">رقم الهوية</th>
-                      <th className="px-2.5 py-2 text-right">السبب</th>
+                      <th className="px-2.5 py-2 text-right">الملاحظات والتحذيرات</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {preview.rows.map((r) => (
-                      <tr key={r.rowNumber} className={r.valid ? 'bg-white' : 'bg-red-50/50'}>
+                      <tr
+                        key={r.rowNumber}
+                        className={
+                          !r.valid
+                            ? 'bg-red-50/50'
+                            : (r.warnings?.length ?? 0) > 0
+                              ? 'bg-amber-50/50'
+                              : 'bg-white'
+                        }
+                      >
                         <td className="px-2.5 py-1.5 font-mono tabular-nums">{r.rowNumber}</td>
                         <td className="px-2.5 py-1.5 font-bold">
-                          <span className={r.valid ? 'text-emerald-700' : 'text-red-700'}>
-                            {r.valid ? 'صالح' : 'مرفوض'}
+                          <span
+                            className={
+                              !r.valid
+                                ? 'text-red-700'
+                                : (r.warnings?.length ?? 0) > 0
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                            }
+                          >
+                            {!r.valid
+                              ? 'مرفوض'
+                              : (r.warnings?.length ?? 0) > 0
+                                ? 'صالح مع تحذير'
+                                : 'صالح'}
                           </span>
                         </td>
                         <td className="px-2.5 py-1.5 font-bold text-[#0B1F3A]">
@@ -834,7 +1168,15 @@ export function StudentsTab({
                         <td className="px-2.5 py-1.5 font-mono text-[#1E4E8C] tabular-nums">
                           {r.normalized?.inquiryCode || r.raw['رقم الهوية الوطنية'] || '—'}
                         </td>
-                        <td className="px-2.5 py-1.5 text-red-700">{r.errors.join(' | ') || '—'}</td>
+                        <td className="px-2.5 py-1.5">
+                          {r.errors.length > 0 && (
+                            <span className="text-red-700 block">{r.errors.join(' | ')}</span>
+                          )}
+                          {(r.warnings?.length ?? 0) > 0 && (
+                            <span className="text-amber-800 block">{r.warnings!.join(' | ')}</span>
+                          )}
+                          {r.errors.length === 0 && (r.warnings?.length ?? 0) === 0 && '—'}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -942,6 +1284,17 @@ export function StudentsTab({
             </div>
           </div>
 
+          {formValidationIssues.length > 0 && (
+            <ValidationFeedbackPanel
+              issues={formValidationIssues}
+              actorRole={actorRole}
+              overrideReason={formOverrideReason}
+              onOverrideReasonChange={setFormOverrideReason}
+              title="نتائج فحص بيانات الطالب"
+              compact
+            />
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
             <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
               <input
@@ -965,7 +1318,7 @@ export function StudentsTab({
               </button>
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || !formGate.canSave}
                 className="min-h-[44px] px-5 py-2 text-sm font-bold text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] rounded-lg cursor-pointer disabled:opacity-60"
               >
                 {saving ? 'جاري الحفظ...' : 'حفظ البيانات'}
@@ -1050,6 +1403,7 @@ export function StudentsTab({
                     <th className="px-3 py-2 text-right">اسم الطالب (ترتيب أ ← ي)</th>
                     <th className="px-2.5 py-2 text-center">رقم الهوية الوطنية</th>
                     <th className="px-2.5 py-2 text-right">الصف والشعبة</th>
+                    <th className="px-2.5 py-2 text-right">ربط حساب Google</th>
                     <th className="px-2.5 py-2 text-center">الحالة</th>
                     <th className="px-2.5 py-2 text-left">الإجراءات</th>
                   </tr>
@@ -1057,6 +1411,7 @@ export function StudentsTab({
                 <tbody className="divide-y divide-slate-200/70">
                   {filtered.map((st, idx) => {
                     const theme = getClassColorTheme(st.className || '');
+                    const linkedEmail = portalAccountsMap[st.inquiryCode]?.linkedGoogleEmail || null;
                     return (
                       <tr key={st.id} className={`${theme.rowBg} ${theme.rowHoverBg} transition-colors`}>
                         <td className="px-2.5 py-1.5 text-center tabular-nums text-[11px] text-slate-500 font-semibold">
@@ -1068,12 +1423,47 @@ export function StudentsTab({
                         <td className="px-2.5 py-1.5 text-center font-mono text-[11px] font-semibold text-[#1E4E8C] tabular-nums">
                           {st.inquiryCode}
                         </td>
-                        <td className="px-2.5 py-1.5 whitespace-nowrap">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded border text-[11px] font-bold ${theme.badgeBg} ${theme.badgeText} ${theme.badgeBorder}`}
-                          >
-                            {st.className} · شعبة {st.sectionName}
-                          </span>
+                        <td className="px-2.5 py-1.5 whitespace-nowrap text-[11px] font-bold text-[#0B1F3A]">
+                          {st.className} · شعبة {st.sectionName}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-[11px]">
+                          {linkedEmail ? (
+                            <div className="flex items-center gap-1.5">
+                              <span dir="ltr" className="font-mono text-emerald-700 font-semibold truncate max-w-[160px]" title={linkedEmail}>
+                                {linkedEmail}
+                              </span>
+                              {canManage &&
+                                (confirmUnlinkCode === st.inquiryCode ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleUnlinkStudentGoogle(st)}
+                                      className="text-rose-700 font-bold hover:underline cursor-pointer"
+                                    >
+                                      تأكيد فك الربط
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmUnlinkCode(null)}
+                                      className="text-slate-500 cursor-pointer"
+                                    >
+                                      إلغاء
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmUnlinkCode(st.inquiryCode)}
+                                    title="فك ربط حساب Google"
+                                    className="p-1 text-amber-700 hover:bg-amber-50 rounded cursor-pointer"
+                                  >
+                                    <Link2Off className="w-3.5 h-3.5" />
+                                  </button>
+                                ))}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">غير مرتبط</span>
+                          )}
                         </td>
                         <td className="px-2.5 py-1.5 text-center text-[11px] font-bold">
                           <span className={st.isActive ? 'text-emerald-700' : 'text-slate-400'}>
@@ -1235,6 +1625,15 @@ export function StudentsTab({
           )}
         </div>
       )}
+        </>
+      )}
+
+      <ValidationOverrideAuditModal
+        isOpen={showAuditModal}
+        onClose={() => setShowAuditModal(false)}
+        selectedYearId={selectedYearId}
+        filterEntityType="student"
+      />
     </div>
   );
 }

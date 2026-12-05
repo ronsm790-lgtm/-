@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   PlusSquare,
@@ -8,27 +8,46 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { subscribeOfflineQueue } from '../lib/offlineSync.ts';
 import { useOnlineStatus, usePWAInstall } from '../lib/pwa.ts';
 
 export function OfflineStatusPill() {
   const { isOnline, justReconnected } = useOnlineStatus();
+  const [pendingCount, setPendingCount] = useState(0);
 
-  if (isOnline && !justReconnected) return null;
+  useEffect(() => {
+    return subscribeOfflineQueue((count) => {
+      setPendingCount(count);
+    });
+  }, []);
+
+  if (isOnline && !justReconnected && pendingCount === 0) return null;
 
   return (
     <div
       role="status"
       aria-live="polite"
+      data-testid="offline-status-pill"
       className={`no-print fixed bottom-20 md:bottom-5 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-full shadow-lg border text-xs font-bold transition-all ${
         !isOnline
           ? 'bg-[#0B1F3A] text-amber-200 border-[#C59B27]/70'
-          : 'bg-emerald-900 text-emerald-50 border-emerald-500/60'
+          : pendingCount > 0
+            ? 'bg-[#132F56] text-amber-100 border-[#C59B27]/60'
+            : 'bg-emerald-900 text-emerald-50 border-emerald-500/60'
       }`}
     >
       {!isOnline ? (
         <>
           <WifiOff className="w-4 h-4 text-[#C59B27] shrink-0" />
-          <span>الوضع بدون إنترنت — تصفح البيانات المخزنة مع المزامنة التلقائية لاحقاً</span>
+          <span>
+            غير متصل — تصفح البيانات المخزنة
+            {pendingCount > 0 ? ` (${pendingCount} عملية بانتظار المزامنة التلقائية)` : ' مع المزامنة التلقائية لاحقاً'}
+          </span>
+        </>
+      ) : pendingCount > 0 ? (
+        <>
+          <Wifi className="w-4 h-4 text-[#C59B27] shrink-0 animate-pulse" />
+          <span>متصل — جاري مزامنة {pendingCount} تغييرات تلقائياً...</span>
         </>
       ) : (
         <>

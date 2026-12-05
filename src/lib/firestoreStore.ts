@@ -2,14 +2,17 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
   query,
   setDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase.ts';
+import {
+  db,
+  isClientOffline,
+  resilientGetDoc,
+  resilientGetDocs,
+} from './firebase.ts';
 import {
   deriveDeterministicStudentId,
   generateRandomHex,
@@ -39,6 +42,7 @@ import type {
   GradeObjection,
   GradeRecord,
   GradeStatus,
+  ImportedFileRecord,
   MinisterialDecision,
   OverallExemption,
   PublishLink,
@@ -51,6 +55,7 @@ import type {
   SyncEvent,
   SyncEventCategory,
   TeacherAssignment,
+  ValidationOverrideRecord,
 } from '../types/school.ts';
 
 export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
@@ -79,6 +84,7 @@ export const OWNER_DEFAULT_PERMISSIONS: AdminPermissions = {
   manageAnnouncements: true,
   manageSettings: true,
   manageNotes: true,
+  manageSchedules: true,
 };
 
 export const TEACHER_DEFAULT_PERMISSIONS: AdminPermissions = {
@@ -90,6 +96,7 @@ export const TEACHER_DEFAULT_PERMISSIONS: AdminPermissions = {
   manageAnnouncements: false,
   manageSettings: false,
   manageNotes: false,
+  manageSchedules: false,
 };
 
 export interface StoredAdminRecord {
@@ -101,6 +108,7 @@ export interface StoredAdminRecord {
   passwordSalt: string;
   passwordHash: string;
   googleEmail?: string | null;
+  avatarUrl?: string | null;
   permissions: AdminPermissions;
   assignments?: TeacherAssignment[];
   createdAt: string;
@@ -434,8 +442,8 @@ function serializeStructureForFirestore(structure: StoredStructure): string {
 let structureInitPromise: Promise<StoredStructure> | null = null;
 
 export async function loadSchoolStructure(): Promise<StoredStructure> {
-  const snap = await getDoc(doc(db, 'school_state', 'structure'));
-  if (snap.exists()) {
+  const snap = await resilientGetDoc(doc(db, 'school_state', 'structure')).catch(() => null);
+  if (snap?.exists()) {
     const rawJson = String((snap.data() as Record<string, unknown>)?.payloadJson || '');
     if (rawJson) {
       const parsed = normalizeStructurePayload(rawJson);
@@ -443,6 +451,10 @@ export async function loadSchoolStructure(): Promise<StoredStructure> {
         return parsed;
       }
     }
+  }
+
+  if (isClientOffline()) {
+    return buildDefaultStructure();
   }
 
   if (!structureInitPromise) {
@@ -485,11 +497,13 @@ export function resolveYearFromStructure(
 // ============================================================================
 
 export async function loadSchoolSettings(): Promise<SchoolSettings> {
-  const snap = await getDoc(doc(db, 'school_state', 'settings')).catch(() => null);
+  const snap = await resilientGetDoc(doc(db, 'school_state', 'settings')).catch(() => null);
   if (!snap?.exists()) {
-    await setDoc(doc(db, 'school_state', 'settings'), DEFAULT_SCHOOL_SETTINGS, { merge: true }).catch(
-      () => {}
-    );
+    if (!isClientOffline()) {
+      await setDoc(doc(db, 'school_state', 'settings'), DEFAULT_SCHOOL_SETTINGS, { merge: true }).catch(
+        () => {}
+      );
+    }
     return { ...DEFAULT_SCHOOL_SETTINGS };
   }
   const raw = snap.data() as Partial<SchoolSettings>;
@@ -578,7 +592,7 @@ export async function listSyncEventsFromFirestore(options?: {
   limitCount?: number;
   publishedOnly?: boolean;
 }): Promise<SyncEvent[]> {
-  const snap = await getDocs(collection(db, 'sync_events')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'sync_events')).catch(() => null);
   if (!snap) return [];
   const all: SyncEvent[] = [];
   snap.forEach((d) => {
@@ -639,7 +653,7 @@ export async function appendAuditLogToFirestore(params: {
 }
 
 export async function listAuditLogsFromFirestore(limitCount = 100): Promise<AuditLog[]> {
-  const snap = await getDocs(collection(db, 'audit_logs')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'audit_logs')).catch(() => null);
   if (!snap) return [];
   const logs: AuditLog[] = [];
   snap.forEach((d) => {
@@ -695,9 +709,11 @@ function normalizeAdminRecord(raw: Record<string, unknown>, docId: string): Stor
 }
 
 export async function ensureInitialOwnerExists(): Promise<void> {
+  if (isClientOffline()) return;
   if (!ownerSeedPromise) {
     ownerSeedPromise = (async () => {
-      const snap = await getDocs(collection(db, 'school_admins'));
+      const snap = await resilientGetDocs(collection(db, 'school_admins'));
+      if (!snap) return;
       let hasOwner = false;
       snap.forEach((d) => {
         const data = d.data();
@@ -770,8 +786,9 @@ export function hydrateAdminForUi(
 
 export async function listStoredAdmins(): Promise<StoredAdminRecord[]> {
   await ensureInitialOwnerExists();
-  const snap = await getDocs(collection(db, 'school_admins'));
+  const snap = await resilientGetDocs(collection(db, 'school_admins')).catch(() => null);
   const list: StoredAdminRecord[] = [];
+  if (!snap) return list;
   snap.forEach((d) => {
     list.push(normalizeAdminRecord(d.data() as Record<string, unknown>, d.id));
   });
@@ -786,8 +803,8 @@ export async function findStoredAdminByUsername(username: string): Promise<Store
   await ensureInitialOwnerExists();
   const clean = username.trim().toLowerCase();
   if (!clean) return null;
-  const direct = await getDoc(doc(db, 'school_admins', clean));
-  if (direct.exists()) {
+  const direct = await resilientGetDoc(doc(db, 'school_admins', clean)).catch(() => null);
+  if (direct?.exists()) {
     return normalizeAdminRecord(direct.data() as Record<string, unknown>, direct.id);
   }
   const all = await listStoredAdmins();
@@ -854,12 +871,14 @@ export async function createFirestoreSession(admin: StoredAdminRecord): Promise<
 
 export async function resolveFirestoreSession(token: string | null): Promise<StoredAdminRecord | null> {
   if (!token) return null;
-  const snap = await getDoc(doc(db, 'school_sessions', token)).catch(() => null);
+  const snap = await resilientGetDoc(doc(db, 'school_sessions', token)).catch(() => null);
   if (!snap?.exists()) return null;
   const data = snap.data() as { username?: string; expiresAt?: string };
   if (!data?.username) return null;
   if (data.expiresAt && Date.parse(data.expiresAt) < Date.now()) {
-    await deleteDoc(doc(db, 'school_sessions', token)).catch(() => {});
+    if (!isClientOffline()) {
+      await deleteDoc(doc(db, 'school_sessions', token)).catch(() => {});
+    }
     return null;
   }
   const admin = await findStoredAdminByUsername(data.username);
@@ -893,7 +912,7 @@ export async function recordGoogleAccessRequest(params: {
 }): Promise<StoredGoogleAccessRequest> {
   const cleanEmail = params.email.trim().toLowerCase();
   const docId = cleanEmail.replace(/[^a-z0-9._-]/g, '_');
-  const existing = await getDoc(doc(db, 'google_access_requests', docId)).catch(() => null);
+  const existing = await resilientGetDoc(doc(db, 'google_access_requests', docId)).catch(() => null);
   if (existing?.exists()) {
     return existing.data() as StoredGoogleAccessRequest;
   }
@@ -911,7 +930,7 @@ export async function recordGoogleAccessRequest(params: {
 }
 
 export async function listGoogleAccessRequests(): Promise<StoredGoogleAccessRequest[]> {
-  const snap = await getDocs(collection(db, 'google_access_requests')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'google_access_requests')).catch(() => null);
   if (!snap) return [];
   const items: StoredGoogleAccessRequest[] = [];
   snap.forEach((d) => items.push(d.data() as StoredGoogleAccessRequest));
@@ -967,8 +986,9 @@ export async function listAllStudentsFromFirestore(
   structure?: StoredStructure
 ): Promise<Student[]> {
   const stStruct = structure || (await loadSchoolStructure());
-  const snap = await getDocs(collection(db, 'students'));
+  const snap = await resilientGetDocs(collection(db, 'students')).catch(() => null);
   const list: Student[] = [];
+  if (!snap) return list;
   snap.forEach((d) => {
     list.push(normalizeStudentDoc(d.id, d.data() as Record<string, unknown>, stStruct));
   });
@@ -1052,14 +1072,14 @@ export async function upsertStudentDocInFirestore(params: {
 
     const yearPrefix = params.academicYearId > 1 ? `y${params.academicYearId}_` : '';
     const [gSnap, attSnap, dirSnap, qSnap] = await Promise.all([
-      getDocs(query(collection(db, 'grades'), where('inquiryCode', '==', prevCode))),
-      getDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', prevCode))),
-      getDoc(doc(db, 'attendance_direct', prevCode)),
-      getDoc(doc(db, 'grade6_qualifications', `${params.academicYearId}_${prevCode}`)),
+      resilientGetDocs(query(collection(db, 'grades'), where('inquiryCode', '==', prevCode))),
+      resilientGetDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', prevCode))),
+      resilientGetDoc(doc(db, 'attendance_direct', prevCode)),
+      resilientGetDoc(doc(db, 'grade6_qualifications', `${params.academicYearId}_${prevCode}`)),
     ]);
 
     const batch = writeBatch(db);
-    gSnap.docs.forEach((d) => {
+    gSnap?.docs.forEach((d) => {
       const gd = d.data();
       const newDocId = `${yearPrefix}${code}_${gd.subjectId}_${gd.examId}`;
       batch.set(
@@ -1069,7 +1089,7 @@ export async function upsertStudentDocInFirestore(params: {
       );
       batch.delete(d.ref);
     });
-    attSnap.docs.forEach((d) => {
+    attSnap?.docs.forEach((d) => {
       const ad = d.data();
       const newDocId = `${yearPrefix}${code}_${ad.date}_${ad.lessonNumber}`;
       batch.set(
@@ -1079,7 +1099,7 @@ export async function upsertStudentDocInFirestore(params: {
       );
       batch.delete(d.ref);
     });
-    if (dirSnap.exists()) {
+    if (dirSnap?.exists()) {
       batch.set(
         doc(db, 'attendance_direct', yearPrefix ? `${yearPrefix}${code}` : code),
         { ...dirSnap.data(), inquiryCode: code, studentId: numericId, studentName: docPayload.fullName },
@@ -1087,7 +1107,7 @@ export async function upsertStudentDocInFirestore(params: {
       );
       batch.delete(dirSnap.ref);
     }
-    if (qSnap.exists()) {
+    if (qSnap?.exists()) {
       batch.set(
         doc(db, 'grade6_qualifications', `${params.academicYearId}_${code}`),
         { ...qSnap.data(), inquiryCode: code, studentId: numericId },
@@ -1097,12 +1117,12 @@ export async function upsertStudentDocInFirestore(params: {
     }
     await batch.commit();
   } else {
-    const existingSnap = await getDoc(doc(db, 'students', code));
+    const existingSnap = await resilientGetDoc(doc(db, 'students', code));
     await setDoc(
       doc(db, 'students', code),
       {
         ...docPayload,
-        ...(existingSnap.exists() ? {} : { createdAt: now }),
+        ...(existingSnap?.exists() ? {} : { createdAt: now }),
       },
       { merge: true }
     );
@@ -1138,12 +1158,16 @@ export async function deleteStudentCascadeFromFirestore(
 
   await deleteDoc(doc(db, 'students', code));
   const [gradesSnap, dailySnap, objSnap] = await Promise.all([
-    getDocs(query(collection(db, 'grades'), where('inquiryCode', '==', code))),
-    getDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', code))),
-    getDocs(query(collection(db, 'objections'), where('inquiryCode', '==', code))),
+    resilientGetDocs(query(collection(db, 'grades'), where('inquiryCode', '==', code))),
+    resilientGetDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', code))),
+    resilientGetDocs(query(collection(db, 'objections'), where('inquiryCode', '==', code))),
   ]);
 
-  const docsToDelete = [...gradesSnap.docs.map((d) => d.ref), ...dailySnap.docs.map((d) => d.ref), ...objSnap.docs.map((d) => d.ref)];
+  const docsToDelete = [
+    ...(gradesSnap ? gradesSnap.docs.map((d) => d.ref) : []),
+    ...(dailySnap ? dailySnap.docs.map((d) => d.ref) : []),
+    ...(objSnap ? objSnap.docs.map((d) => d.ref) : []),
+  ];
   docsToDelete.push(doc(db, 'attendance_direct', code));
   if (academicYearId) {
     if (academicYearId > 1) {
@@ -1167,7 +1191,8 @@ export async function listYearGradesFromFirestore(
   yearId: number,
   studentsByCode?: Map<string, Student>
 ): Promise<GradeRecord[]> {
-  const snap = await getDocs(collection(db, 'grades'));
+  const snap = await resilientGetDocs(collection(db, 'grades')).catch(() => null);
+  if (!snap) return [];
   const stuList = studentsByCode ? null : await listYearStudentsFromFirestore(yearId);
   const codeMap =
     studentsByCode || new Map((stuList || []).map((s) => [s.inquiryCode, s]));
@@ -1268,7 +1293,7 @@ export async function listGrade6QualificationsFromFirestore(yearId: number): Pro
   subjectQualifications: Grade6SubjectQualification[];
   overallQualifications: Grade6OverallQualification[];
 }> {
-  const snap = await getDocs(collection(db, 'grade6_qualifications')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'grade6_qualifications')).catch(() => null);
   const subjectQualifications: Grade6SubjectQualification[] = [];
   const overallQualifications: Grade6OverallQualification[] = [];
   if (!snap) return { subjectQualifications, overallQualifications };
@@ -1340,7 +1365,7 @@ export async function listExemptionsFromFirestore(
   subjectExemptions: SubjectExemption[];
   overallExemptions: OverallExemption[];
 }> {
-  const snap = await getDocs(collection(db, 'exemptions')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'exemptions')).catch(() => null);
   const subjectExemptions: SubjectExemption[] = [];
   const overallExemptions: OverallExemption[] = [];
   if (!snap) return { subjectExemptions, overallExemptions };
@@ -1416,7 +1441,7 @@ export async function listYearDailyAttendanceFromFirestore(
   yearId: number,
   studentsByCode?: Map<string, Student>
 ): Promise<AttendanceRawRow[]> {
-  const snap = await getDocs(collection(db, 'attendance')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'attendance')).catch(() => null);
   if (!snap) return [];
   const codeMap =
     studentsByCode ||
@@ -1531,7 +1556,7 @@ export async function listYearDirectAttendanceFromFirestore(
   yearId: number,
   studentsByCode?: Map<string, Student>
 ): Promise<AttendanceDirectRow[]> {
-  const snap = await getDocs(collection(db, 'attendance_direct')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'attendance_direct')).catch(() => null);
   if (!snap) return [];
   const codeMap =
     studentsByCode ||
@@ -1630,29 +1655,59 @@ export async function saveDirectAttendanceToFirestoreStore(params: {
 // ============================================================================
 
 export async function listAnnouncementsFromFirestore(onlyPublished = false): Promise<Announcement[]> {
-  const snap = await getDocs(collection(db, 'announcements')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'announcements')).catch(() => null);
   if (!snap) return [];
   const list: Announcement[] = [];
   snap.forEach((d) => {
     const data = d.data() as Record<string, unknown>;
     const status = (data.status as Announcement['status']) || 'published';
     if (onlyPublished && status !== 'published') return;
+    const attachments = Array.isArray(data.attachments)
+      ? (data.attachments as Announcement['attachments'])
+      : [];
+    const voiceNote =
+      data.voiceNote && typeof data.voiceNote === 'object'
+        ? (data.voiceNote as Announcement['voiceNote'])
+        : null;
+    const audienceTargets = Array.isArray(data.audienceTargets)
+      ? (data.audienceTargets as Announcement['audienceTargets'])
+      : [];
+    const audienceTargetKeys = Array.isArray(data.audienceTargetKeys)
+      ? (data.audienceTargetKeys as string[])
+      : ['all'];
     list.push({
       id: Number(data.id || d.id) || deriveDeterministicStudentId(d.id),
       title: String(data.title || '').trim(),
+      customTitle: data.customTitle ? String(data.customTitle).trim() : null,
       body: String(data.body || '').trim(),
       publishDate: String(data.publishDate || ''),
       status,
+      category: (data.category ? String(data.category) : 'إعلان') as Announcement['category'],
+      attachments,
+      voiceNote,
+      authorRole: (data.authorRole ? String(data.authorRole) : 'owner') as Announcement['authorRole'],
+      authorUsername: data.authorUsername ? String(data.authorUsername) : String(data.createdBy || 'admin'),
+      authorFullName: data.authorFullName ? String(data.authorFullName) : undefined,
+      authorSignature: data.authorSignature ? String(data.authorSignature) : 'إعدادية المنتظر',
+      audienceMode: (data.audienceMode ? String(data.audienceMode) : 'all') as Announcement['audienceMode'],
+      audienceTargets,
+      audienceTargetKeys: audienceTargetKeys.length > 0 ? audienceTargetKeys : ['all'],
+      audienceSummary: data.audienceSummary ? String(data.audienceSummary) : 'الجميع',
       createdBy: String(data.createdBy || 'admin'),
       createdAt: String(data.createdAt || ''),
+      updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,
     });
   });
-  list.sort((a, b) => (b.publishDate || '').localeCompare(a.publishDate || '') || b.id - a.id);
+  list.sort(
+    (a, b) =>
+      String(b.createdAt || b.publishDate || '').localeCompare(String(a.createdAt || a.publishDate || '')) ||
+      b.id - a.id
+  );
   return list;
 }
 
 export async function listPublishLinksFromFirestore(yearId?: number | null): Promise<PublishLink[]> {
-  const snap = await getDocs(collection(db, 'publish_links')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'publish_links')).catch(() => null);
   if (!snap) return [];
   const links: PublishLink[] = [];
   snap.forEach((d) => {
@@ -1665,7 +1720,7 @@ export async function listPublishLinksFromFirestore(yearId?: number | null): Pro
 }
 
 export async function listObjectionsFromFirestore(yearId?: number | null): Promise<GradeObjection[]> {
-  const snap = await getDocs(collection(db, 'objections')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'objections')).catch(() => null);
   if (!snap) return [];
   const list: GradeObjection[] = [];
   snap.forEach((d) => {
@@ -1678,7 +1733,7 @@ export async function listObjectionsFromFirestore(yearId?: number | null): Promi
 }
 
 export async function listAdminNotesFromFirestore(): Promise<AdminNote[]> {
-  const snap = await getDocs(collection(db, 'admin_notes')).catch(() => null);
+  const snap = await resilientGetDocs(collection(db, 'admin_notes')).catch(() => null);
   if (!snap) return [];
   const list: AdminNote[] = [];
   snap.forEach((d) => {
@@ -1696,3 +1751,170 @@ export async function listAdminNotesFromFirestore(): Promise<AdminNote[]> {
   list.sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.updatedAt || '').localeCompare(a.updatedAt || ''));
   return list;
 }
+
+// ============================================================================
+// VALIDATION OVERRIDE AUDITS & IMPORTED FILE FINGERPRINT HISTORY (PHASE 4)
+// ============================================================================
+
+const LOCAL_OVERRIDES_STORAGE_KEY = 'al_muntadhar_validation_overrides_v1';
+const LOCAL_IMPORT_HISTORY_STORAGE_KEY = 'al_muntadhar_import_file_history_v1';
+
+function readLocalCache<T>(key: string): T[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCache<T>(key: string, items: T[]): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(items.slice(0, 300)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function recordValidationOverridesToFirestore(
+  records: ValidationOverrideRecord[]
+): Promise<void> {
+  if (records.length === 0) return;
+  const cached = readLocalCache<ValidationOverrideRecord>(LOCAL_OVERRIDES_STORAGE_KEY);
+  const byId = new Map<string, ValidationOverrideRecord>();
+  for (const item of [...records, ...cached]) {
+    if (item && item.id) byId.set(item.id, item);
+  }
+  writeLocalCache(
+    LOCAL_OVERRIDES_STORAGE_KEY,
+    Array.from(byId.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+  );
+
+  for (const rec of records) {
+    await setDoc(doc(db, 'validation_overrides', rec.id), {
+      id: rec.id,
+      academicYearId: Number(rec.academicYearId) || 1,
+      actorUsername: String(rec.actorUsername || '').slice(0, 80),
+      actorName: String(rec.actorName || '').slice(0, 200),
+      actorRole: rec.actorRole,
+      entityType: rec.entityType,
+      entityId: String(rec.entityId || '').slice(0, 128),
+      recordLabel: String(rec.recordLabel || '').slice(0, 250),
+      issueCode: String(rec.issueCode || '').slice(0, 80),
+      issueMessage: String(rec.issueMessage || '').slice(0, 800),
+      originalValue: String(rec.originalValue ?? '').slice(0, 250),
+      newValue: String(rec.newValue ?? '').slice(0, 250),
+      reason: String(rec.reason || '').slice(0, 600),
+      createdAt: rec.createdAt || new Date().toISOString(),
+    }).catch(() => {});
+  }
+}
+
+export async function listValidationOverridesFromFirestore(
+  yearId?: number | null,
+  limitCount = 200
+): Promise<ValidationOverrideRecord[]> {
+  const byId = new Map<string, ValidationOverrideRecord>();
+  for (const localItem of readLocalCache<ValidationOverrideRecord>(LOCAL_OVERRIDES_STORAGE_KEY)) {
+    byId.set(localItem.id, localItem);
+  }
+
+  const snap = await resilientGetDocs(collection(db, 'validation_overrides')).catch(() => null);
+  if (snap) {
+    snap.forEach((d) => {
+      const data = d.data() as Partial<ValidationOverrideRecord>;
+      if (!data || !data.issueCode || !data.reason) return;
+      const rec: ValidationOverrideRecord = {
+        id: String(data.id || d.id),
+        academicYearId: Number(data.academicYearId) || 1,
+        actorUsername: String(data.actorUsername || ''),
+        actorName: String(data.actorName || data.actorUsername || ''),
+        actorRole: (data.actorRole as AdminRole) || 'supervisor',
+        entityType: (data.entityType as ValidationOverrideRecord['entityType']) || 'grade',
+        entityId: String(data.entityId || ''),
+        recordLabel: String(data.recordLabel || ''),
+        issueCode: String(data.issueCode || ''),
+        issueMessage: String(data.issueMessage || ''),
+        originalValue: String(data.originalValue ?? ''),
+        newValue: String(data.newValue ?? ''),
+        reason: String(data.reason || ''),
+        createdAt: String(data.createdAt || ''),
+      };
+      byId.set(rec.id, rec);
+    });
+  }
+
+  const all = Array.from(byId.values())
+    .filter((r) => !yearId || r.academicYearId === yearId)
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  return all.slice(0, limitCount);
+}
+
+export async function recordImportedFileHistoryToFirestore(
+  record: ImportedFileRecord
+): Promise<void> {
+  const cached = readLocalCache<ImportedFileRecord>(LOCAL_IMPORT_HISTORY_STORAGE_KEY);
+  const byId = new Map<string, ImportedFileRecord>();
+  for (const item of [record, ...cached]) {
+    if (item && item.id) byId.set(item.id, item);
+  }
+  writeLocalCache(
+    LOCAL_IMPORT_HISTORY_STORAGE_KEY,
+    Array.from(byId.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+  );
+
+  await setDoc(doc(db, 'import_file_history', record.id), {
+    id: record.id,
+    academicYearId: Number(record.academicYearId) || 1,
+    importType: record.importType,
+    fileHash: String(record.fileHash || '').slice(0, 128),
+    fileName: String(record.fileName || '').slice(0, 240),
+    rowCount: Number(record.rowCount) || 0,
+    importedCount: Number(record.importedCount) || 0,
+    importedByUsername: String(record.importedByUsername || '').slice(0, 80),
+    importedByName: String(record.importedByName || '').slice(0, 200),
+    createdAt: record.createdAt || new Date().toISOString(),
+  }).catch(() => {});
+}
+
+export async function listImportedFileHistoryFromFirestore(
+  yearId?: number | null,
+  importType?: 'students' | 'grades'
+): Promise<ImportedFileRecord[]> {
+  const byId = new Map<string, ImportedFileRecord>();
+  for (const localItem of readLocalCache<ImportedFileRecord>(LOCAL_IMPORT_HISTORY_STORAGE_KEY)) {
+    byId.set(localItem.id, localItem);
+  }
+
+  const snap = await resilientGetDocs(collection(db, 'import_file_history')).catch(() => null);
+  if (snap) {
+    snap.forEach((d) => {
+      const data = d.data() as Partial<ImportedFileRecord>;
+      if (!data || !data.fileHash) return;
+      const rec: ImportedFileRecord = {
+        id: String(data.id || d.id),
+        academicYearId: Number(data.academicYearId) || 1,
+        importType: data.importType === 'grades' ? 'grades' : 'students',
+        fileHash: String(data.fileHash),
+        fileName: String(data.fileName || ''),
+        rowCount: Number(data.rowCount) || 0,
+        importedCount: Number(data.importedCount) || 0,
+        importedByUsername: String(data.importedByUsername || ''),
+        importedByName: String(data.importedByName || data.importedByUsername || ''),
+        createdAt: String(data.createdAt || ''),
+      };
+      byId.set(rec.id, rec);
+    });
+  }
+
+  return Array.from(byId.values())
+    .filter((r) => {
+      if (yearId && r.academicYearId !== yearId) return false;
+      if (importType && r.importType !== importType) return false;
+      return true;
+    })
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+}
+

@@ -39,6 +39,7 @@ import {
   SingleReportSheet,
 } from '../ReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
+import { ResponsiveSheetFrame } from '../ui/ResponsiveSheetFrame.tsx';
 
 interface GroupResultsTabProps {
   selectedYearId?: number | null;
@@ -742,7 +743,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
               يرجى اختيار الصف والشعبة والامتحان لعرض القائمة الجماعية.
             </div>
           ) : (
-            <div className="print-sheet-wrapper overflow-x-auto pb-2 space-y-6 print:space-y-0">
+            <div className="print-sheet-wrapper pb-2 space-y-6 print:space-y-0">
               {rosterPages.map((pageRows, pageIdx) => {
                 const nameColClass =
                   roster.subjects.length >= 9
@@ -751,16 +752,16 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                       ? 'w-[160px]'
                       : 'w-[225px]';
                 return (
-                  <div
-                    key={pageIdx}
-                    ref={(el) => {
-                      pageRefs.current[pageIdx] = el;
-                    }}
-                    dir="rtl"
-                    className={`group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-2.5 py-2.5 print:px-[2.5mm] print:py-[2mm] flex flex-col justify-between shadow-md ${
-                      pageIdx < rosterPages.length - 1 ? 'print-page-break print:break-after-page' : ''
-                    }`}
-                  >
+                  <ResponsiveSheetFrame key={pageIdx}>
+                    <div
+                      ref={(el) => {
+                        pageRefs.current[pageIdx] = el;
+                      }}
+                      dir="rtl"
+                      className={`group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-2.5 py-2.5 print:px-[2.5mm] print:py-[2mm] flex flex-col justify-between shadow-md ${
+                        pageIdx < rosterPages.length - 1 ? 'print-page-break print:break-after-page' : ''
+                      }`}
+                    >
                     <div className="w-full space-y-1 print:space-y-0.5">
                       <OfficialSheetHeader
                         density="roster"
@@ -897,11 +898,13 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                         </table>
                       </div>
 
+                      </div>
+
                       <footer className="pt-0.5 text-center">
                         <PrincipalSignature density="roster" />
                       </footer>
                     </div>
-                  </div>
+                  </ResponsiveSheetFrame>
                 );
               })}
             </div>
@@ -1100,59 +1103,61 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
               لا توجد درجات مسجلة ضمن هذا النطاق لعرض بطاقات فردية.
             </div>
           ) : (
-            <div className="print-sheet-wrapper overflow-x-auto pb-4 space-y-8 print:space-y-0">
+            <div className="print-sheet-wrapper pb-4 space-y-8 print:space-y-0">
               {indCardsMode === 'all'
                 ? indAllCards.map((card, idx) => (
-                    <div
-                      key={card.student.inquiryCode}
-                      ref={(el) => {
-                        cardRefs.current[idx] = el;
-                      }}
-                      className={
-                        idx < indAllCards.length - 1
-                          ? 'print-page-break print:break-after-page space-y-2 print:space-y-0'
-                          : 'space-y-2 print:space-y-0'
-                      }
-                    >
-                      <div className="no-print flex items-center justify-end">
-                        <button
-                          type="button"
-                          disabled={indExportMode !== null}
-                          onClick={() => void handleDownloadSingleCardPng(idx, card.student.fullName)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-slate-100 text-[#0B1F3A] border border-slate-300 rounded-md text-xs font-bold cursor-pointer disabled:opacity-50"
-                        >
-                          <ImageDown className="w-3.5 h-3.5 text-[#1E4E8C]" />
-                          <span>حفظ بطاقة {card.student.fullName} كصورة</span>
-                        </button>
+                    <ResponsiveSheetFrame key={card.student.inquiryCode}>
+                      <div
+                        ref={(el) => {
+                          cardRefs.current[idx] = el;
+                        }}
+                        className={
+                          idx < indAllCards.length - 1
+                            ? 'print-page-break print:break-after-page space-y-2 print:space-y-0'
+                            : 'space-y-2 print:space-y-0'
+                        }
+                      >
+                        <div className="no-print flex items-center justify-end">
+                          <button
+                            type="button"
+                            disabled={indExportMode !== null}
+                            onClick={() => void handleDownloadSingleCardPng(idx, card.student.fullName)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-slate-100 text-[#0B1F3A] border border-slate-300 rounded-md text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ImageDown className="w-3.5 h-3.5 text-[#1E4E8C]" />
+                            <span>حفظ بطاقة {card.student.fullName} كصورة</span>
+                          </button>
+                        </div>
+                        <AllResultsReportSheet allReport={card} />
                       </div>
-                      <AllResultsReportSheet allReport={card} />
-                    </div>
+                    </ResponsiveSheetFrame>
                   ))
                 : indSingleCards.map((card, idx) => (
-                    <div
-                      key={card.student.inquiryCode}
-                      ref={(el) => {
-                        cardRefs.current[idx] = el;
-                      }}
-                      className={
-                        idx < indSingleCards.length - 1
-                          ? 'print-page-break print:break-after-page space-y-2 print:space-y-0'
-                          : 'space-y-2 print:space-y-0'
-                      }
-                    >
-                      <div className="no-print flex items-center justify-end">
-                        <button
-                          type="button"
-                          disabled={indExportMode !== null}
-                          onClick={() => void handleDownloadSingleCardPng(idx, card.student.fullName)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-slate-100 text-[#0B1F3A] border border-slate-300 rounded-md text-xs font-bold cursor-pointer disabled:opacity-50"
-                        >
-                          <ImageDown className="w-3.5 h-3.5 text-[#1E4E8C]" />
-                          <span>حفظ بطاقة {card.student.fullName} كصورة</span>
-                        </button>
+                    <ResponsiveSheetFrame key={card.student.inquiryCode}>
+                      <div
+                        ref={(el) => {
+                          cardRefs.current[idx] = el;
+                        }}
+                        className={
+                          idx < indSingleCards.length - 1
+                            ? 'print-page-break print:break-after-page space-y-2 print:space-y-0'
+                            : 'space-y-2 print:space-y-0'
+                        }
+                      >
+                        <div className="no-print flex items-center justify-end">
+                          <button
+                            type="button"
+                            disabled={indExportMode !== null}
+                            onClick={() => void handleDownloadSingleCardPng(idx, card.student.fullName)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 bg-white hover:bg-slate-100 text-[#0B1F3A] border border-slate-300 rounded-md text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ImageDown className="w-3.5 h-3.5 text-[#1E4E8C]" />
+                            <span>حفظ بطاقة {card.student.fullName} كصورة</span>
+                          </button>
+                        </div>
+                        <SingleReportSheet report={card} />
                       </div>
-                      <SingleReportSheet report={card} />
-                    </div>
+                    </ResponsiveSheetFrame>
                   ))}
             </div>
           )}

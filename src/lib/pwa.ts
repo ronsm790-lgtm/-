@@ -6,7 +6,41 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export function registerServiceWorker(): void {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+  if (typeof window === 'undefined') {
+    return;
+  }
+
+  // Purge any stale pre-v5 caches or cached dev module scripts from window.caches
+  if ('caches' in window) {
+    window.caches
+      .keys()
+      .then(async (keys) => {
+        for (const key of keys) {
+          if (!key.startsWith('almuntadhar-pwa-v5')) {
+            await window.caches.delete(key).catch(() => {});
+          } else {
+            const cache = await window.caches.open(key).catch(() => null);
+            if (cache) {
+              const reqs = await cache.keys();
+              for (const req of reqs) {
+                const p = new URL(req.url).pathname;
+                if (
+                  p.startsWith('/node_modules/') ||
+                  p.startsWith('/src/') ||
+                  p.startsWith('/@') ||
+                  p.includes('.vite/')
+                ) {
+                  await cache.delete(req).catch(() => {});
+                }
+              }
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  if (!('serviceWorker' in navigator)) {
     return;
   }
 
@@ -14,6 +48,7 @@ export function registerServiceWorker(): void {
     navigator.serviceWorker
       .register('/sw.js', { scope: '/' })
       .then((registration) => {
+        void registration.update().catch(() => {});
         registration.addEventListener('updatefound', () => {
           const installing = registration.installing;
           if (!installing) return;

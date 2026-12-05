@@ -36,6 +36,7 @@ export interface AdminPermissions {
   manageAnnouncements: boolean;
   manageSettings: boolean;
   manageNotes: boolean;
+  manageSchedules?: boolean;
 }
 
 export interface AdminUser {
@@ -45,6 +46,7 @@ export interface AdminUser {
   role: AdminRole;
   isActive: boolean;
   googleEmail?: string | null;
+  avatarUrl?: string | null;
   permissions: AdminPermissions;
   assignments?: TeacherAssignment[];
   createdAt: string;
@@ -486,14 +488,54 @@ export interface SchoolSettings {
   publicSyncMode?: PublicSyncMode;
 }
 
+export type HomePostCategory =
+  | 'مهم'
+  | 'تنبيه'
+  | 'تنويه'
+  | 'عاجل'
+  | 'إعلان'
+  | 'عطلة رسمية';
+
+export interface AnnouncementAttachment {
+  id?: string;
+  kind: 'image' | 'video' | 'document';
+  url: string;
+  storagePath?: string | null;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface AnnouncementVoiceNote {
+  url: string;
+  storagePath?: string | null;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSec: number;
+}
+
 export interface Announcement {
   id: number;
   title: string;
+  customTitle?: string | null;
   body: string;
   publishDate: string;
   status: 'published' | 'draft' | 'archived';
+  category?: HomePostCategory | BroadcastCategory;
+  attachments?: AnnouncementAttachment[];
+  voiceNote?: AnnouncementVoiceNote | null;
+  authorRole?: AdminRole;
+  authorUsername?: string;
+  authorFullName?: string;
+  authorSignature?: string;
+  audienceMode?: AudienceTargetMode;
+  audienceTargets?: AudienceScopeTarget[];
+  audienceTargetKeys?: string[];
+  audienceSummary?: string;
   createdBy: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AuditLog {
@@ -521,6 +563,8 @@ export interface ImportRowPreview<T> {
   raw: Record<string, string>;
   valid: boolean;
   errors: string[];
+  warnings?: ValidationIssue[];
+  consistency?: GradeConsistencyComparison | null;
   normalized?: T;
 }
 
@@ -528,6 +572,12 @@ export interface ImportPreviewResponse<T> {
   totalRows: number;
   validCount: number;
   invalidCount: number;
+  warningCount?: number;
+  fileHash?: string;
+  fileName?: string;
+  duplicateFileWarning?: DuplicateImportFileWarning | null;
+  validationIssues?: ValidationIssue[];
+  consistencyComparisons?: GradeConsistencyComparison[];
   rows: ImportRowPreview<T>[];
 }
 
@@ -710,6 +760,7 @@ export interface PortalUserDoc {
   linkedGoogleUid?: string | null;
   linkedGoogleEmail?: string | null;
   googleLinkedAt?: string | null;
+  avatarUrl?: string | null;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -754,20 +805,367 @@ export interface StudentPersistentSession {
   loggedInAt: string;
 }
 
-export interface TeacherChannelNotification {
+export type AudienceTargetMode = 'all' | 'class' | 'section' | 'class_section' | 'custom' | 'multi';
+
+export interface AudienceScopeTarget {
+  classId: number;
+  className: string;
+  sectionId?: number | null;
+  sectionName?: string | null;
+}
+
+export type BroadcastCategory =
+  | 'مهم'
+  | 'تنبيه'
+  | 'تنويه'
+  | 'عاجل'
+  | 'إعلان'
+  | 'عطلة رسمية'
+  | 'normal'
+  | 'announcement'
+  | 'official_notice'
+  | 'important_alert'
+  | 'admin_notice'
+  | 'urgent'
+  | 'exam'
+  | 'activity';
+
+export type SupportInquiryStatus = 'open' | 'in_progress' | 'resolved' | 'closed' | 'answered';
+
+export interface SupportInquiry {
+  id: string;
+  studentId?: number;
+  fullName?: string | null;
+  inquiryCode?: string | null;
+  className?: string | null;
+  sectionName?: string | null;
+  subject?: string | null;
+  message?: string | null;
+  question?: string | null;
+  botSuggestion?: string | null;
+  senderName?: string | null;
+  senderRole?: string | null;
+  senderClassName?: string | null;
+  senderSectionName?: string | null;
+  senderNationalId?: string | null;
+  status: SupportInquiryStatus;
+  adminReply?: string | null;
+  repliedBy?: string | null;
+  repliedAt?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type PrivateInquiryStatus = 'new' | 'in_progress' | 'answered';
+export type PrivateInquiryRecipientType = 'administration' | 'teacher';
+
+export interface PrivateInquiryAttachment {
+  kind: 'image' | 'document';
+  url: string;
+  storagePath?: string | null;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface PrivateInquiryMessage {
+  id: string;
+  inquiryId: string;
+  senderRole: 'student' | 'admin' | 'teacher' | 'administration';
+  senderKey: string;
+  senderName: string;
+  text: string;
+  attachment: PrivateInquiryAttachment | null;
+  createdAt: string;
+}
+
+export interface PrivateInquiryThread {
+  id: string;
+  recipientType: PrivateInquiryRecipientType;
+  studentNationalId: string;
+  studentId?: number | null;
+  studentFullName: string;
+  studentName?: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  teacherUsername?: string | null;
+  teacherFullName?: string | null;
+  teacherName?: string | null;
+  subjectId?: number | null;
+  subjectName?: string | null;
+  title: string;
+  status: PrivateInquiryStatus;
+  lastMessagePreview: string;
+  lastMessageSenderRole: 'student' | 'admin' | 'teacher' | 'administration';
+  lastSenderRole?: 'student' | 'admin' | 'teacher' | 'administration';
+  unreadForStudent?: boolean;
+  unreadByStudent?: boolean;
+  unreadForRecipient?: boolean;
+  unreadByRecipient?: boolean;
+  messagesCount: number;
+  createdAt: string;
+  updatedAt: string;
+  answeredAt?: string | null;
+  messages?: PrivateInquiryMessage[];
+}
+
+export interface EligibleInquiryTeacher {
+  teacherUsername: string;
+  teacherFullName: string;
+  teacherAvatarUrl: string | null;
+  subjectId: number;
+  subjectName: string;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+}
+
+export type AppNotificationCategory =
+  | 'announcement'
+  | 'grade'
+  | 'grade_published'
+  | 'grade_saved'
+  | 'attendance'
+  | 'objection'
+  | 'objection_published'
+  | 'objection_resolved'
+  | 'support'
+  | 'system'
+  | 'inquiry_reply'
+  | 'inquiry_new'
+  | 'schedule_published'
+  | 'schedule_updated'
+  | 'exam_postponed'
+  | 'exam_cancelled'
+  | string;
+
+export type AppNotificationNavigationTarget =
+  | 'home'
+  | 'inquiries'
+  | 'grades'
+  | 'attendance'
+  | 'objections'
+  | 'schedules'
+  | 'overview'
+  | 'administration'
+  | string;
+
+export interface AppNotification {
+  id: string;
+  recipientKey?: string | null;
+  recipientRole?: string;
+  targetKeys?: string[];
+  category: AppNotificationCategory;
+  title: string;
+  body: string;
+  isRead: boolean;
+  navigationTarget: AppNotificationNavigationTarget;
+  navigationMeta?: Record<string, any>;
+  createdBy?: string;
+  createdAt: string;
+}
+
+export type DayOfWeekKey =
+  | 'sunday'
+  | 'monday'
+  | 'tuesday'
+  | 'wednesday'
+  | 'thursday'
+  | 'saturday';
+
+export type WeeklyShiftType = 'morning' | 'afternoon';
+
+export interface WeeklyScheduleConfig {
+  id: string;
+  academicYearId: number;
+  classId: number;
+  sectionId: number | null;
+  shift: WeeklyShiftType;
+  shiftStartTime: string;
+  lessonDurationMinutes: number;
+  breakDurationMinutes: number;
+  lessonsCount: number;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface WeeklyScheduleEntry {
   id: string;
   academicYearId: number;
   classId: number;
   className: string;
   sectionId: number | null;
   sectionName: string | null;
-  subjectId: number | null;
-  subjectName: string | null;
-  title: string;
-  body: string;
-  senderUsername: string;
-  senderName: string;
-  senderRole: AdminRole;
+  shift?: WeeklyShiftType;
+  dayOfWeek: DayOfWeekKey;
+  periodNumber: number;
+  startTime: string;
+  endTime: string;
+  subjectId: number;
+  subjectName: string;
+  teacherUsername: string;
+  teacherName: string;
+  room?: string;
+  isPublished: boolean;
+  notes?: string;
+  updatedBy: string;
+  updatedByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ExamScheduleTypeKey =
+  | 'monthly'
+  | 'midyear'
+  | 'final'
+  | 'round1'
+  | 'round2'
+  | 'custom';
+
+export type ExamScheduleStatus = 'scheduled' | 'postponed' | 'cancelled' | 'completed';
+
+export interface ExamScheduleEntry {
+  id: string;
+  academicYearId: number;
+  examId?: number | null;
+  examType: ExamScheduleTypeKey;
+  examTitle: string;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+  subjectId: number;
+  subjectName: string;
+  subdivisionKey?: string | null;
+  examDate: string; // YYYY-MM-DD
+  startTime: string;
+  endTime: string;
+  room?: string;
+  status: ExamScheduleStatus;
+  postponementReason?: string | null;
+  newExamDate?: string | null;
+  isPublished: boolean;
+  isArchived?: boolean;
+  notes?: string;
+  updatedBy: string;
+  updatedByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ScheduleRevisionAction =
+  | 'created'
+  | 'updated'
+  | 'published'
+  | 'unpublished'
+  | 'postponed'
+  | 'cancelled'
+  | 'deleted'
+  | 'archived'
+  | 'restored';
+
+export interface ScheduleRevisionLog {
+  id: string;
+  academicYearId: number;
+  scheduleKind: 'weekly' | 'exam';
+  action: ScheduleRevisionAction;
+  entityId: string;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+  summary: string;
+  actorUsername: string;
+  actorName: string;
   createdAt: string;
 }
 
+export type ValidationSeverity = 'info' | 'warning' | 'critical';
+
+export type ValidationEntityType =
+  | 'student'
+  | 'grade'
+  | 'import_file'
+  | 'teacher_assignment'
+  | 'weekly_schedule'
+  | 'exam_schedule';
+
+export interface ValidationIssue {
+  id: string;
+  code: string;
+  severity: ValidationSeverity;
+  entityType: ValidationEntityType;
+  field?: string;
+  recordId?: string | number | null;
+  recordLabel: string;
+  message: string;
+  originalValue?: string | null;
+  enteredValue?: string | null;
+  canAdminOverride: boolean;
+}
+
+export interface GradeConsistencyComponent {
+  label: string;
+  slot: string;
+  score: number;
+}
+
+export interface GradeConsistencyComparison {
+  targetSlot: string;
+  targetExamName: string;
+  direction: 'derived_check' | 'component_impact';
+  formulaLabel: string;
+  components: GradeConsistencyComponent[];
+  calculatedScore: number;
+  enteredScore: number;
+  difference: number;
+  absDifference: number;
+  isConsistent: boolean;
+}
+
+export interface ValidationOverrideRecord {
+  id: string;
+  academicYearId: number;
+  actorUsername: string;
+  actorName: string;
+  actorRole: AdminRole;
+  entityType: ValidationEntityType;
+  entityId: string;
+  recordLabel: string;
+  issueCode: string;
+  issueMessage: string;
+  originalValue: string;
+  newValue: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface ImportedFileRecord {
+  id: string;
+  academicYearId: number;
+  importType: 'students' | 'grades';
+  fileHash: string;
+  fileName: string;
+  rowCount: number;
+  importedCount: number;
+  importedByUsername: string;
+  importedByName: string;
+  createdAt: string;
+}
+
+export interface DuplicateImportFileWarning {
+  fileHash: string;
+  fileName: string;
+  isExactContentMatch: boolean;
+  previousRecord: ImportedFileRecord;
+  message: string;
+}
+
+export interface VoiceMatchCandidate {
+  student: Student;
+  confidence: number;
+  matchReason: string;
+}

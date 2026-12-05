@@ -20,7 +20,9 @@ import {
   SwitchCamera,
   Upload,
   X,
+  Mic,
 } from 'lucide-react';
+import { VoiceGradeDictationModal } from './VoiceGradeDictationModal.tsx';
 import { apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
 import { groupControlEntriesByClassAndSection } from '../../lib/controlGrouping.ts';
@@ -38,6 +40,7 @@ import {
   validateScoreInput,
 } from '../../lib/gradeRules.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
+import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts';
 import { useUndo } from '../../lib/undoManager.tsx';
 import type { Exam, SchoolClass, Section, Student, Subject } from '../../types/school.ts';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
@@ -125,6 +128,7 @@ export function ControlTab({
   const [lastSavedScanId, setLastSavedScanId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scoreFieldRef = useRef<HTMLInputElement | null>(null);
@@ -607,6 +611,25 @@ export function ControlTab({
           });
           setRecentScans((prev) => prev.filter((item) => item.id !== scanRecordId));
           setLastSavedScanId((prev) => (prev === scanRecordId ? null : prev));
+          const scannedForSubject = recentScans.filter(
+            (sc) => sc.examId === Number(examId) && (!subjectId || sc.subjectId === Number(subjectId))
+          );
+          if (scannedForSubject.length > 0) {
+            void emitStudentGradeNotifications({
+              actorName: 'لجنة الكونترول',
+              action: 'published',
+              items: scannedForSubject.map((sc) => ({
+                studentNationalId: sc.inquiryCode,
+                studentName: sc.fullName,
+                subjectId: sc.subjectId,
+                subjectName: sc.subjectName,
+                examId: sc.examId,
+                examName: sc.examName,
+                score: sc.score,
+                status: 'published',
+              })),
+            });
+          }
           onChanged();
         }
       );
@@ -651,7 +674,25 @@ export function ControlTab({
       setScoreInput('');
       setNotesInput('');
       setManualInput('');
-      if (!result.queued) onChanged();
+      if (!result.queued) {
+        void emitStudentGradeNotifications({
+          actorName: 'لجنة الكونترول',
+          action: 'saved',
+          items: [
+            {
+              studentNationalId: resolvedStudent.inquiryCode,
+              studentName: resolvedStudent.fullName,
+              subjectId: Number(subjectId),
+              subjectName: subjectName || 'المادة',
+              examId: Number(examId),
+              examName: examName || 'الامتحان',
+              score: check.score!,
+              status: 'ready',
+            },
+          ],
+        });
+        onChanged();
+      }
       if (!fullscreenScannerOpen) {
         setTimeout(() => manualInputRef.current?.focus(), 60);
       }
@@ -1329,7 +1370,15 @@ export function ControlTab({
             <div className="space-y-3 pt-2 border-t border-slate-100">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-700">قارئ الكاميرا بملء الشاشة:</span>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsVoiceModalOpen(true)}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-[#0B1F3A] to-[#1E4E8C] text-[#C59B27] border border-[#C59B27]/40 text-xs font-bold rounded-lg cursor-pointer hover:scale-105 transition shadow"
+                  >
+                    <Mic className="w-4 h-4 text-[#C59B27] animate-pulse" />
+                    <span>رصد صوتي ذكي 🎙️</span>
+                  </button>
                   <label
                     title="مسح رمز QR من صورة محفوظة على الجهاز"
                     className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold rounded-lg cursor-pointer"
@@ -1650,6 +1699,47 @@ export function ControlTab({
           </div>
         </div>
       )}
+      <VoiceGradeDictationModal
+        isOpen={isVoiceModalOpen}
+        onClose={() => setIsVoiceModalOpen(false)}
+        students={(allYearStudents.length > 0 ? allYearStudents : cards).map((c) => ({
+          id: c.studentId,
+          academicYearId: selectedYearId || 1,
+          fullName: c.fullName,
+          inquiryCode: c.inquiryCode,
+          classId: c.classId,
+          sectionId: c.sectionId,
+          className: c.className,
+          sectionName: c.sectionName,
+          isActive: true,
+          notes: '',
+          createdAt: '',
+          updatedAt: '',
+        }))}
+        subjects={scopedSubjects}
+        exams={exams}
+        onSaveGrade={async (payload) => {
+          await apiFetch('/api/admin/grades/save', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...(selectedYearId ? { yearId: selectedYearId } : {}),
+              subjectId: payload.subjectId,
+              examId: payload.examId,
+              entries: [
+                {
+                  studentId: payload.studentId,
+                  score: payload.score,
+                  status: 'ready',
+                  notes: payload.notes || 'رصد صوتي كنترول',
+                },
+              ],
+            }),
+          });
+          onChanged();
+        }}
+        defaultSubjectId={Number(subjectId) || undefined}
+        defaultExamId={Number(examId) || undefined}
+      />
     </div>
   );
 }

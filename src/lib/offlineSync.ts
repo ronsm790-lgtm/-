@@ -1,5 +1,10 @@
 import { ApiError, apiFetch } from './api.ts';
 import {
+  getFirestorePendingWriteCount,
+  subscribeFirestorePendingWrites,
+  waitForFirestoreOnlineSync,
+} from './firebase.ts';
+import {
   classifySyncError,
   createOperationId,
   summarizeQueueItems,
@@ -58,9 +63,22 @@ function openQueueDb(): Promise<IDBDatabase> {
   });
 }
 
+let fsBridgeSubscribed = false;
+
+function buildCombinedSummary(items: OfflineMutationItem[]): OfflineQueueCounts {
+  const base = summarizeQueueItems(items);
+  const fsPending = getFirestorePendingWriteCount();
+  return {
+    total: base.total + fsPending,
+    pending: base.pending + fsPending,
+    conflict: base.conflict,
+    failed: base.failed,
+  };
+}
+
 async function notifyListeners(): Promise<OfflineQueueCounts> {
   const items = await listOfflineQueue();
-  const summary = summarizeQueueItems(items);
+  const summary = buildCombinedSummary(items);
   listeners.forEach((cb) => {
     try {
       cb(summary.total, summary);
@@ -72,9 +90,15 @@ async function notifyListeners(): Promise<OfflineQueueCounts> {
 }
 
 export function subscribeOfflineQueue(listener: QueueListener): () => void {
+  if (!fsBridgeSubscribed) {
+    fsBridgeSubscribed = true;
+    subscribeFirestorePendingWrites(() => {
+      void notifyListeners();
+    });
+  }
   listeners.add(listener);
   void listOfflineQueue().then((items) => {
-    const summary = summarizeQueueItems(items);
+    const summary = buildCombinedSummary(items);
     listener(summary.total, summary);
   });
   return () => {
@@ -349,11 +373,20 @@ let listenerRegistered = false;
 export function registerOfflineAutoSync(onSynced?: (synced: number) => void): void {
   if (listenerRegistered || typeof window === 'undefined') return;
   listenerRegistered = true;
-  window.addEventListener('online', () => {
-    void flushOfflineQueue().then((res) => {
-      if (res.synced > 0) {
-        onSynced?.(res.synced);
+  const triggerSync = () => {
+    void (async () => {
+      const hadFsPending = getFirestorePendingWriteCount() > 0;
+      const [res] = await Promise.all([flushOfflineQueue(), waitForFirestoreOnlineSync()]);
+      const syncedTotal = res.synced + (hadFsPending ? 1 : 0);
+      if (syncedTotal > 0) {
+        onSynced?.(syncedTotal);
       }
+    })();
+  };
+  window.addEventListener('online', triggerSync);
+  if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+    void getOfflineQueueCount().then((c) => {
+      if (c > 0) triggerSync();
     });
-  });
+  }
 }

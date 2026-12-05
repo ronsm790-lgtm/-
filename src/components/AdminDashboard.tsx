@@ -1,51 +1,75 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  ArrowRight,
   Bell,
   BookOpen,
+  Building2,
   Calendar,
+  CalendarCheck2,
+  CalendarRange,
   CalendarX2,
   CheckCircle2,
   ChevronDown,
-  ClipboardCheck,
   Cloud,
   CloudOff,
-  FileText,
   GraduationCap,
-  LayoutDashboard,
+  Home,
   LogOut,
-  Megaphone,
-  QrCode,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
   Settings,
   ShieldCheck,
-  UserCheck,
+  UserCog,
   Users,
   WifiOff,
   X,
 } from 'lucide-react';
+import {
+  ADMINISTRATION_SUBSECTION_META,
+  canAccessAdminSubsection,
+  canAccessMainSection,
+  getDefaultAdminSubsection,
+  getDefaultMainSection,
+  getVisibleAdminSubsections,
+  getVisibleMainSections,
+  MAIN_SECTION_META,
+  resolveAdminNavigationTarget,
+  type AdministrationSubSectionKey,
+  type MainAdminSectionKey,
+} from '../lib/adminNavigation.ts';
 import {
   apiFetch,
   getAdminSessionToken,
   getFirebaseIdToken,
   subscribeFirebaseIdToken,
 } from '../lib/api.ts';
+import { getStaffAvatarFromFirestore } from '../lib/staffAvatarService.ts';
 import {
   getGoogleDriveToken,
   googleAdminGateSignIn,
   testFirestoreConnection,
 } from '../lib/firebase.ts';
+import { fetchPrivateInquiries } from '../lib/inquiriesService.ts';
 import {
   loadBrowserRecoveryMirror,
   saveBrowserRecoveryMirror,
   type BrowserRecoveryMirror,
 } from '../lib/localRecoveryVault.ts';
+import { countUnreadNotifications } from '../lib/notificationRules.ts';
+import { subscribeToNotifications } from '../lib/notificationsService.ts';
+import {
+  loadOfflineAdminSnapshot,
+  saveOfflineAdminSnapshot,
+} from '../lib/offlineCache.ts';
 import {
   flushOfflineQueue,
   registerOfflineAutoSync,
   subscribeOfflineQueue,
 } from '../lib/offlineSync.ts';
 import { useRealtimeSync } from '../lib/realtimeSync.ts';
+import { subscribeToWeeklySchedules } from '../lib/schedulesService.ts';
 import { listAccountChangeRequests } from '../lib/superAppService.ts';
 import { formatSyncActorRoleArabic, formatSyncCategoryArabic } from '../lib/syncLogic.ts';
 import { FloatingUndoButton, UndoProvider } from '../lib/undoManager.tsx';
@@ -53,6 +77,8 @@ import type {
   AcademicYear,
   AdminUser,
   Announcement,
+  AppNotification,
+  AppNotificationNavigationTarget,
   AuditLog,
   Exam,
   SchoolClass,
@@ -61,31 +87,21 @@ import type {
   Student,
   Subject,
   SyncEvent,
+  WeeklyScheduleEntry,
 } from '../types/school.ts';
-import { AccountRequestsTab } from './admin/AccountRequestsTab.tsx';
-import { AnnouncementsTab } from './admin/AnnouncementsTab.tsx';
+import { HomeFeedSection } from './HomeFeedSection.tsx';
+import { NotificationsCenterDrawer } from './NotificationsCenterDrawer.tsx';
+import { NazirAssistant } from './NazirAssistant.tsx';
+import { PrivateInquiryCenter } from './PrivateInquiryCenter.tsx';
+import { mapAdminToNazirRole } from '../lib/nazirRules.ts';
 import { AttendanceTab } from './admin/AttendanceTab.tsx';
-import { ControlTab } from './admin/ControlTab.tsx';
-import { GradesTab } from './admin/GradesTab.tsx';
-import { GroupResultsTab } from './admin/GroupResultsTab.tsx';
+import { GradesHubTab, type GradesHubSubTab } from './admin/GradesHubTab.tsx';
 import { OverviewTab } from './admin/OverviewTab.tsx';
+import { SchedulesHubTab } from './admin/SchedulesHubTab.tsx';
 import { SettingsAndUsersTab } from './admin/SettingsAndUsersTab.tsx';
 import { StructureTab } from './admin/StructureTab.tsx';
 import { StudentsTab } from './admin/StudentsTab.tsx';
-import { TeacherNotificationsTab } from './admin/TeacherNotificationsTab.tsx';
 import { TeachersAndUsersTab } from './admin/TeachersAndUsersTab.tsx';
-import { ActionMenu } from './ui/ActionMenu.tsx';
-
-type TabKey =
-  | 'overview'
-  | 'students'
-  | 'grades'
-  | 'control'
-  | 'group_results'
-  | 'account_requests'
-  | 'notifications'
-  | 'structure'
-  | 'settings';
 
 interface AdminDashboardProps {
   admin: AdminUser;
@@ -96,6 +112,24 @@ interface AdminDashboardProps {
   onLogout: () => void;
   onViewPublic: () => void;
 }
+
+const MAIN_SECTION_ICONS: Record<MainAdminSectionKey, typeof Building2> = {
+  home: Home,
+  inquiries: MessageSquare,
+  attendance: CalendarX2,
+  grades: GraduationCap,
+  students: Users,
+  administration: Building2,
+};
+
+const ADMIN_SUBSECTION_ICONS: Record<AdministrationSubSectionKey, typeof Settings> = {
+  general_settings: Settings,
+  school_structure: BookOpen,
+  teachers_staff: GraduationCap,
+  admins_permissions: UserCog,
+  weekly_schedules: CalendarRange,
+  exam_schedules: CalendarCheck2,
+};
 
 function AdminDashboardInner({
   admin,
@@ -110,15 +144,51 @@ function AdminDashboardInner({
   const isTeacher = admin.role === 'teacher';
   const isManager = admin.role === 'owner' || admin.role === 'supervisor';
 
-  const [activeTab, setActiveTab] = useState<TabKey>(() => (isTeacher ? 'grades' : 'overview'));
-  const [studentsSubTab, setStudentsSubTab] = useState<'students' | 'attendance'>('students');
-  const [structureSubTab, setStructureSubTab] = useState<'structure' | 'teachers'>('structure');
-  const [settingsSubTab, setSettingsSubTab] = useState<'announcements' | 'settings'>('settings');
+  const visibleMainSections = useMemo(() => getVisibleMainSections(admin), [admin]);
+  const visibleAdminSubsections = useMemo(() => getVisibleAdminSubsections(admin), [admin]);
+
+  const [activeSection, setActiveSection] = useState<MainAdminSectionKey>(() =>
+    getDefaultMainSection(admin)
+  );
+  const [adminSubTab, setAdminSubTab] = useState<AdministrationSubSectionKey>(() =>
+    getDefaultAdminSubsection(admin)
+  );
+  const [showOverviewSummary, setShowOverviewSummary] = useState(false);
+
+  const [staffAvatarUrl, setStaffAvatarUrl] = useState<string | null>(admin.avatarUrl ?? null);
+  const [studentsSubTab, setStudentsSubTab] = useState<'list' | 'voice' | 'requests'>('list');
+  const [gradesSubTab, setGradesSubTab] = useState<GradesHubSubTab>(
+    isTeacher ? 'grades' : 'control'
+  );
+
+  // Enforce RBAC if admin role/permissions change during session
+  useEffect(() => {
+    if (!canAccessMainSection(admin, activeSection)) {
+      setActiveSection(getDefaultMainSection(admin));
+    }
+    if (!canAccessAdminSubsection(admin, adminSubTab)) {
+      setAdminSubTab(getDefaultAdminSubsection(admin));
+    }
+  }, [activeSection, admin, adminSubTab]);
+
   const [pendingAccountRequestsCount, setPendingAccountRequestsCount] = useState(0);
+  const [pendingObjectionsCount, setPendingObjectionsCount] = useState(0);
+  const [openInquiriesCount, setOpenInquiriesCount] = useState(0);
+
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
 
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [selectedYearId, setSelectedYearId] = useState<number | null>(null);
-  const [stats, setStats] = useState<any>(null);
+  const [stats, setStats] = useState<{
+    totalStudents: number;
+    totalClasses: number;
+    totalSections: number;
+    totalSubjects: number;
+    totalExams: number;
+    publishedGrades: number;
+    unpublishedGrades: number;
+  } | null>(null);
   const [alerts, setAlerts] = useState<Array<{ level: 'warning' | 'info'; message: string }>>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -127,6 +197,7 @@ function AdminDashboardInner({
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [weeklySchedules, setWeeklySchedules] = useState<WeeklyScheduleEntry[]>([]);
 
   // Offline queue banner state
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
@@ -159,6 +230,24 @@ function AdminDashboardInner({
 
   const loadAll = useCallback(
     async (overrideYearId?: number | null) => {
+      const targetHint = overrideYearId !== undefined ? overrideYearId : selectedYearId;
+      const cached = loadOfflineAdminSnapshot(targetHint);
+      if (cached && students.length === 0 && classes.length === 0) {
+        setAcademicYears(cached.academicYears);
+        if (cached.selectedYearId && !selectedYearId) {
+          setSelectedYearId(cached.selectedYearId);
+        }
+        setStats(cached.stats);
+        setAlerts(cached.alerts);
+        setAuditLogs(cached.auditLogs);
+        setStudents(cached.students);
+        setClasses(cached.classes);
+        setSections(cached.sections);
+        setSubjects(cached.subjects);
+        setExams(cached.exams);
+        setAnnouncements(cached.announcements);
+      }
+
       try {
         const yrsRes = await apiFetch<{
           academicYears: AcademicYear[];
@@ -175,7 +264,7 @@ function AdminDashboardInner({
 
         const yearQs = effectiveYearId ? `?yearId=${effectiveYearId}` : '';
         const [ov, st, str, ann] = await Promise.all([
-          apiFetch<{ stats: any; alerts: any[]; auditLogs: AuditLog[] }>(
+          apiFetch<{ stats: typeof stats; alerts: typeof alerts; auditLogs: AuditLog[] }>(
             `/api/admin/overview${yearQs}`
           ),
           apiFetch<{ students: Student[] }>(`/api/admin/students${yearQs}`),
@@ -196,23 +285,109 @@ function AdminDashboardInner({
         setSubjects(str.subjects);
         setExams(str.exams);
         setAnnouncements(ann.announcements);
+
+        saveOfflineAdminSnapshot(
+          {
+            academicYears: yrsRes.academicYears,
+            selectedYearId: effectiveYearId,
+            stats: ov.stats,
+            alerts: ov.alerts,
+            auditLogs: ov.auditLogs,
+            students: st.students,
+            classes: str.classes,
+            sections: str.sections,
+            subjects: str.subjects,
+            exams: str.exams,
+            announcements: ann.announcements,
+          },
+          effectiveYearId
+        );
+
         if (isManager) {
           listAccountChangeRequests()
             .then((reqs) => {
               setPendingAccountRequestsCount(reqs.filter((r) => r.status === 'pending').length);
             })
             .catch(() => {});
+          apiFetch<{ objections: Array<{ status: string }> }>(
+            `/api/admin/objections${yearQs}`
+          )
+            .then((objRes) => {
+              const count = (objRes.objections || []).filter((o) => o.status === 'pending').length;
+              setPendingObjectionsCount(count);
+            })
+            .catch(() => {});
         }
       } catch {
-        // handled per route
+        if (cached) {
+          setAcademicYears(cached.academicYears);
+          if (cached.selectedYearId && !selectedYearId) {
+            setSelectedYearId(cached.selectedYearId);
+          }
+          setStats(cached.stats);
+          setAlerts(cached.alerts);
+          setAuditLogs(cached.auditLogs);
+          setStudents(cached.students);
+          setClasses(cached.classes);
+          setSections(cached.sections);
+          setSubjects(cached.subjects);
+          setExams(cached.exams);
+          setAnnouncements(cached.announcements);
+        }
       }
     },
-    [selectedYearId, isManager]
+    [classes.length, isManager, selectedYearId, students.length]
   );
 
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    getStaffAvatarFromFirestore(admin.username)
+      .then((url) => {
+        if (url) setStaffAvatarUrl(url);
+      })
+      .catch(() => {});
+  }, [admin.username]);
+
+  useEffect(() => {
+    const unsubWeekly = subscribeToWeeklySchedules(setWeeklySchedules);
+    const unsubNotifs = subscribeToNotifications({
+      recipientKey: isTeacher ? admin.username : 'admin',
+      role: isTeacher ? 'teacher' : 'admin',
+      targetKeys: [isTeacher ? `teacher:${admin.username}` : 'admin'],
+      onNotifications: setNotifications,
+    });
+    const refreshInquiryCount = () => {
+      fetchPrivateInquiries(
+        isTeacher
+          ? { kind: 'teacher', role: 'teacher', fullName: admin.fullName, username: admin.username }
+          : {
+              kind: 'management',
+              role: admin.role === 'supervisor' ? 'supervisor' : 'owner',
+              fullName: admin.fullName,
+              username: admin.username,
+            }
+      )
+        .then((list) => {
+          setOpenInquiriesCount(
+            list.filter((i) => i.unreadByRecipient || i.unreadForRecipient || i.status === 'new').length
+          );
+        })
+        .catch(() => {});
+    };
+    refreshInquiryCount();
+    const inqTimer = window.setInterval(refreshInquiryCount, 10000);
+    window.addEventListener('almuntadhar_private_inquiries_changed', refreshInquiryCount);
+
+    return () => {
+      unsubWeekly();
+      unsubNotifs();
+      window.clearInterval(inqTimer);
+      window.removeEventListener('almuntadhar_private_inquiries_changed', refreshInquiryCount);
+    };
+  }, [admin.fullName, admin.role, admin.username, isTeacher]);
 
   const handleIncomingAdminSyncEvent = useCallback(
     (event: SyncEvent) => {
@@ -342,7 +517,6 @@ function AdminDashboardInner({
           return;
         }
 
-        // No Google OAuth gate token — verify direct Cloud Firestore database connection
         const fsHealth = await testFirestoreConnection();
         if (fsHealth.ok) {
           setCloudState('cloud_synced');
@@ -355,7 +529,6 @@ function AdminDashboardInner({
         setCloudState('browser_only');
         await saveLocalMirrorSnapshot(opts?.allowAutoRestore !== false);
       } catch {
-        // Keep current dashboard working if cloud check has a transient failure
         await saveLocalMirrorSnapshot(false);
       } finally {
         reconcileInFlightRef.current = false;
@@ -400,7 +573,6 @@ function AdminDashboardInner({
     };
   }, [runCloudReconcile]);
 
-  // Active-session scheduled Google Drive sync when browser Drive token is authorized
   useEffect(() => {
     if (!isManager) return;
     const timer = window.setInterval(async () => {
@@ -537,149 +709,177 @@ function AdminDashboardInner({
     academicYears[0] ??
     null;
 
-  const navItems: Array<{
-    key: TabKey;
-    label: string;
-    icon: typeof LayoutDashboard;
-    accentClass: string;
-    badge?: number;
-  }> = isTeacher
-    ? [
-        {
-          key: 'grades',
-          label: 'رفع الدرجات (يدوي وجماعي)',
-          icon: ClipboardCheck,
-          accentClass: 'bg-sky-400/15 text-sky-300',
-        },
-        {
-          key: 'notifications',
-          label: 'التبليغات لقنواتي',
-          icon: Bell,
-          accentClass: 'bg-amber-400/15 text-[#C59B27]',
-        },
-        {
-          key: 'overview',
-          label: 'نظرة عامة لموادي',
-          icon: LayoutDashboard,
-          accentClass: 'bg-indigo-400/15 text-indigo-300',
-        },
-        {
-          key: 'settings',
-          label: 'تغيير كلمة المرور',
-          icon: Settings,
-          accentClass: 'bg-emerald-400/15 text-emerald-300',
-        },
-      ]
-    : [
-        {
-          key: 'overview',
-          label: 'نظرة عامة والنشاط',
-          icon: LayoutDashboard,
-          accentClass: 'bg-amber-400/15 text-[#C59B27]',
-        },
-        {
-          key: 'students',
-          label: 'الطلبة والغياب والإنذارات',
-          icon: Users,
-          accentClass: 'bg-indigo-400/15 text-indigo-300',
-        },
-        {
-          key: 'grades',
-          label: 'الدرجات والإعفاء والاستيراد',
-          icon: ClipboardCheck,
-          accentClass: 'bg-sky-400/15 text-sky-300',
-        },
-        {
-          key: 'control',
-          label: 'قسم الكونترول والباركود',
-          icon: QrCode,
-          accentClass: 'bg-amber-400/20 text-[#E6BC4C]',
-        },
-        {
-          key: 'group_results',
-          label: 'قوائم النتائج والبطاقات',
-          icon: FileText,
-          accentClass: 'bg-emerald-400/15 text-emerald-300',
-        },
-        {
-          key: 'account_requests',
-          label: 'طلبات تغيير الحسابات',
-          icon: UserCheck,
-          accentClass: 'bg-rose-400/15 text-rose-300',
-          badge: pendingAccountRequestsCount,
-        },
-        {
-          key: 'notifications',
-          label: 'تبليغات القنوات والصفوف',
-          icon: Bell,
-          accentClass: 'bg-amber-400/15 text-amber-300',
-        },
-        {
-          key: 'structure',
-          label: 'الهيكل الدراسي والكادر',
-          icon: BookOpen,
-          accentClass: 'bg-violet-400/15 text-violet-300',
-        },
-        {
-          key: 'settings',
-          label: 'الإعلانات والإعدادات',
-          icon: Settings,
-          accentClass: 'bg-teal-400/15 text-teal-300',
-        },
-      ];
+  const unreadNotificationsCount = useMemo(
+    () => countUnreadNotifications(notifications),
+    [notifications]
+  );
 
-  const activeLabel = navItems.find((n) => n.key === activeTab)?.label ?? 'لوحة التحكم';
+  const selectMainSection = useCallback(
+    (section: MainAdminSectionKey) => {
+      if (!canAccessMainSection(admin, section)) return;
+      setActiveSection(section);
+      if (section === 'administration') {
+        setShowOverviewSummary(false);
+      }
+    },
+    [admin]
+  );
+
+  const navigateWithTarget = useCallback(
+    (target: string | AppNotificationNavigationTarget) => {
+      const resolved = resolveAdminNavigationTarget(target, admin);
+      if (!resolved) return;
+
+      setActiveSection(resolved.section);
+      if (resolved.section === 'administration') {
+        if (resolved.adminSub) {
+          setAdminSubTab(resolved.adminSub);
+        }
+        setShowOverviewSummary(Boolean(resolved.showOverviewSummary));
+      } else {
+        setShowOverviewSummary(false);
+      }
+
+      if (resolved.studentsSub) {
+        setStudentsSubTab(resolved.studentsSub);
+      }
+      if (resolved.gradesSub) {
+        setGradesSubTab(resolved.gradesSub);
+      }
+    },
+    [admin]
+  );
+
+  const sectionBadges: Partial<Record<MainAdminSectionKey, number>> = useMemo(
+    () => ({
+      home: unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
+      inquiries: openInquiriesCount > 0 ? openInquiriesCount : undefined,
+      students: pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : undefined,
+      grades: pendingObjectionsCount > 0 ? pendingObjectionsCount : undefined,
+    }),
+    [openInquiriesCount, pendingAccountRequestsCount, pendingObjectionsCount, unreadNotificationsCount]
+  );
+
   const roleLabel = isOwner
-    ? 'المدير الأساسي (إدارة كاملة)'
+    ? 'المدير الأساسي (صلاحيات كاملة)'
     : isTeacher
       ? 'الأستاذ (مدرس مادة)'
-      : 'معاون المدير (إدارة كاملة)';
+      : 'معاون المدير (صلاحيات مخصصة)';
 
-  const navigateWithTarget = (target: string) => {
-    if (target === 'attendance') {
-      if (isTeacher) return;
-      setActiveTab('students');
-      setStudentsSubTab('attendance');
-      return;
+  const activeSectionMeta = MAIN_SECTION_META[activeSection];
+  const activeSubLabel = useMemo(() => {
+    if (activeSection === 'home') {
+      return isTeacher ? 'نشر ومتابعة التبليغات ضمن صفوفي' : 'المنشورات والتبليغات الموجهة';
     }
-    if (target === 'structure:teachers' || target === 'teachers') {
-      if (isTeacher) return;
-      setActiveTab('structure');
-      setStructureSubTab('teachers');
-      return;
+    if (activeSection === 'inquiries') {
+      return isTeacher ? 'رسائل واستفسارات طلبتي' : 'رسائل واستفسارات الطلبة للإدارة';
     }
-    if (target === 'announcements') {
-      if (isTeacher) return;
-      setActiveTab('settings');
-      setSettingsSubTab('announcements');
-      return;
+    if (activeSection === 'administration') {
+      if (showOverviewSummary) return 'ملخص النظام وسجل العمليات';
+      return ADMINISTRATION_SUBSECTION_META[adminSubTab]?.label ?? '';
     }
-    if (target === 'account_requests' && isManager) {
-      setActiveTab('account_requests');
-      return;
+    if (activeSection === 'students') {
+      if (studentsSubTab === 'voice') return 'الإدخال الصوتي للطلبة';
+      if (studentsSubTab === 'requests') return 'طلبات تغيير الحسابات';
+      return 'سجلات الطلبة والملفات';
     }
-    if (target === 'notifications') {
-      setActiveTab('notifications');
-      return;
+    if (activeSection === 'grades') {
+      if (gradesSubTab === 'voice') return 'الإدخال الصوتي للدرجات';
+      if (gradesSubTab === 'control') return 'قسم الكونترول والباركود';
+      if (gradesSubTab === 'group_results') return 'قوائم النتائج والبطاقات';
+      if (gradesSubTab === 'objections') return 'مراجعة الاعتراضات';
+      return 'الدرجات والإعفاء والاستيراد';
     }
-    if (
-      target === 'students' ||
-      target === 'structure' ||
-      target === 'settings' ||
-      target === 'grades' ||
-      target === 'control' ||
-      target === 'group_results' ||
-      target === 'overview'
-    ) {
-      setActiveTab(target);
-    }
-  };
+    return 'رصد 6 دروس يومية وإنذارات الغياب';
+  }, [activeSection, adminSubTab, gradesSubTab, isTeacher, showOverviewSummary, studentsSubTab]);
+
+  const nazirRole = mapAdminToNazirRole(admin.role);
+
+  const nazirTeacherData = useMemo(() => {
+    if (!isTeacher) return undefined;
+    const assignments = admin.assignments || [];
+    const assignedScopesSummary = assignments.map((a) => {
+      const cName = classes.find((c) => c.id === a.classId)?.name || `صف ${a.classId}`;
+      const sName =
+        a.sectionId !== null && a.sectionId !== undefined
+          ? sections.find((s) => s.id === a.sectionId)?.name || `شعبة ${a.sectionId}`
+          : 'كل الشعب';
+      const subName = subjects.find((s) => s.id === a.subjectId)?.name || `مادة ${a.subjectId}`;
+      return `${subName} (${cName} - ${sName})`;
+    });
+    const scopedStudents = students.filter((st) =>
+      assignments.some(
+        (a) =>
+          a.classId === st.classId &&
+          (a.sectionId === null || a.sectionId === undefined || a.sectionId === st.sectionId)
+      )
+    );
+    return {
+      fullName: admin.fullName,
+      assignments,
+      assignedScopesSummary,
+      assignedStudentsCount: scopedStudents.length,
+      weeklySlotsCount: assignments.length,
+      openInquiriesCount,
+      unreadNotificationsCount,
+      validationWarningsCount: alerts.filter((a) => a.level === 'warning').length,
+      upcomingTeacherExams: [],
+    };
+  }, [
+    isTeacher,
+    admin.assignments,
+    admin.fullName,
+    classes,
+    sections,
+    subjects,
+    students,
+    openInquiriesCount,
+    unreadNotificationsCount,
+    alerts,
+  ]);
+
+  const nazirAdminData = useMemo(() => {
+    if (isTeacher) return undefined;
+    return {
+      fullName: admin.fullName,
+      role: (admin.role === 'owner' ? 'owner' : 'supervisor') as 'owner' | 'supervisor',
+      permissions: admin.permissions,
+      studentsCount: stats?.totalStudents ?? students.length,
+      teachersCount: 0,
+      pendingObjectionsCount,
+      openInquiriesCount,
+      pendingAccountRequestsCount,
+      unreadNotificationsCount,
+      validationAlertsSummary: {
+        totalWarnings: alerts.length,
+        criticalCount: alerts.filter((a) => a.level === 'warning').length,
+        sampleIssues: alerts.slice(0, 5).map((a) => a.message),
+      },
+      recentAnnouncementsTitles: announcements
+        .filter((a) => a.status === 'published')
+        .slice(0, 5)
+        .map((a) => a.title),
+    };
+  }, [
+    isTeacher,
+    admin.fullName,
+    admin.role,
+    admin.permissions,
+    stats?.totalStudents,
+    students.length,
+    pendingObjectionsCount,
+    openInquiriesCount,
+    pendingAccountRequestsCount,
+    unreadNotificationsCount,
+    alerts,
+    announcements,
+  ]);
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#F8FAFC] flex flex-col lg:flex-row print:block print:bg-white print:min-h-0">
-      {/* Desktop Sidebar */}
-      <aside className="no-print w-full lg:w-[275px] bg-[#0B1F3A] text-slate-200 shrink-0 flex flex-col justify-between border-b lg:border-b-0 lg:border-l border-slate-800">
-        <div className="p-4 space-y-5">
+    <div className="min-h-[calc(100vh-4rem)] bg-[#F8FAFC] dark:bg-[#071224] flex flex-col lg:flex-row print:block print:bg-white print:min-h-0 transition-colors">
+      {/* Desktop Fixed Primary Navigation Sidebar (5 Independent Main Sections) */}
+      <aside className="no-print hidden lg:flex w-[272px] bg-[#0B1F3A] text-slate-200 shrink-0 flex-col justify-between border-l border-slate-800">
+        <div className="p-4 space-y-5 overflow-y-auto">
           <div className="pb-4 border-b border-white/10 space-y-1">
             <p className="text-xs font-bold text-[#C59B27]">{roleLabel}</p>
             <p className="font-display text-sm font-bold text-white truncate">{admin.fullName}</p>
@@ -688,57 +888,59 @@ function AdminDashboardInner({
             </p>
           </div>
 
-          <nav
-            aria-label="أقسام لوحة التحكم"
-            className="flex lg:flex-col gap-1.5 overflow-x-auto lg:overflow-visible pb-2 lg:pb-0"
-          >
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.key;
+          <nav aria-label="الأقسام الرئيسية للوحة التحكم" className="space-y-1.5">
+            {visibleMainSections.map((sec) => {
+              const Icon = MAIN_SECTION_ICONS[sec.id];
+              const isActive = activeSection === sec.id;
+              const badge = sectionBadges[sec.id];
               return (
                 <button
-                  key={item.key}
+                  key={sec.id}
                   type="button"
-                  onClick={() => setActiveTab(item.key)}
-                  className={`group min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap lg:whitespace-normal lg:w-full shrink-0 leading-snug transition-all duration-200 cursor-pointer text-right ${
+                  data-nazir-target={`admin-section-${sec.id}`}
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => selectMainSection(sec.id)}
+                  className={`group min-h-[48px] w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-bold transition-all cursor-pointer text-right ${
                     isActive
-                      ? 'bg-[#1E4E8C] text-white shadow-sm ring-1 ring-white/15'
+                      ? 'bg-[#1E4E8C] text-white shadow-sm ring-1 ring-[#C59B27]/50'
                       : 'text-slate-300 hover:bg-white/8 hover:text-white'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
+                  <span className="flex items-center gap-3 min-w-0">
                     <span
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-3 ${
-                        isActive ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs' : item.accentClass
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                        isActive
+                          ? 'bg-[#C59B27] text-[#0B1F3A]'
+                          : 'bg-white/8 text-slate-300 group-hover:text-white'
                       }`}
                     >
                       <Icon className="w-4 h-4" />
                     </span>
-                    <span className="truncate">{item.label}</span>
+                    <span className="truncate">{sec.label}</span>
                   </span>
-                  {item.badge && item.badge > 0 ? (
-                    <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold tabular-nums shrink-0">
-                      {item.badge}
+                  {Boolean(badge && badge > 0) && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold tabular-nums shrink-0">
+                      {badge}
                     </span>
-                  ) : null}
+                  )}
                 </button>
               );
             })}
           </nav>
         </div>
 
-        <div className="hidden lg:block p-4 border-t border-white/10 space-y-2">
+        <div className="p-4 border-t border-white/10 space-y-2">
           <button
             type="button"
             onClick={onViewPublic}
-            className="min-h-[44px] w-full px-3.5 py-2 text-xs font-bold text-slate-200 bg-white/5 hover:bg-white/10 rounded-lg text-center cursor-pointer"
+            className="min-h-[42px] w-full px-3.5 py-2 text-xs font-bold text-slate-200 bg-white/5 hover:bg-white/10 rounded-lg text-center cursor-pointer"
           >
             معاينة البوابة العامة
           </button>
           <button
             type="button"
             onClick={onLogout}
-            className="min-h-[44px] w-full flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold text-red-200 bg-red-950/40 hover:bg-red-900/50 rounded-lg cursor-pointer"
+            className="min-h-[42px] w-full flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold text-red-200 bg-red-950/40 hover:bg-red-900/50 rounded-lg cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
             <span>تسجيل الخروج الآمن</span>
@@ -749,24 +951,43 @@ function AdminDashboardInner({
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Contextual Header */}
-        <div className="no-print bg-white border-b border-slate-200 px-5 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-xs text-slate-500">
-              {settings.schoolName} / {isTeacher ? 'بوابة المدرس' : 'لوحة الإدارة'}
-              {selectedYearObj ? ` · العام الدراسي ${selectedYearObj.name}` : ''}
-            </p>
-            <h1 className="font-display text-xl font-extrabold text-[#0B1F3A]">{activeLabel}</h1>
+        <header className="no-print bg-white border-b border-slate-200 px-4 sm:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {activeSection !== 'administration' && canAccessMainSection(admin, 'administration') && (
+              <button
+                type="button"
+                onClick={() => selectMainSection('administration')}
+                aria-label="العودة إلى قسم الإدارة"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-[#0B1F3A] text-xs font-bold rounded-lg transition-colors cursor-pointer shrink-0"
+              >
+                <ArrowRight className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">الإدارة</span>
+              </button>
+            )}
+            <div className="min-w-0">
+              <p className="text-xs text-slate-500 truncate">
+                {settings.schoolName}
+                <span aria-hidden="true"> / </span>
+                {activeSectionMeta.label}
+                {selectedYearObj ? ` · ${selectedYearObj.name}` : ''}
+              </p>
+              <h1 className="font-display text-base sm:text-xl font-extrabold text-[#0B1F3A] truncate">
+                {activeSectionMeta.label}
+                <span className="text-slate-400 font-normal mx-1.5 text-sm">·</span>
+                <span className="text-[#1E4E8C] text-sm sm:text-base font-bold">{activeSubLabel}</span>
+              </h1>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
             {academicYears.length > 0 && (
-              <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5">
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
                 <Calendar className="w-4 h-4 text-[#C59B27] shrink-0" />
                 <label
                   htmlFor="admin-year-switch"
-                  className="text-xs font-bold text-slate-600 whitespace-nowrap"
+                  className="hidden sm:inline text-xs font-bold text-slate-600 whitespace-nowrap"
                 >
-                  العام الدراسي النشط:
+                  العام:
                 </label>
                 <div className="relative">
                   <select
@@ -804,20 +1025,24 @@ function AdminDashboardInner({
                     ? `المزامنة والحفظ السحابي الداخلي مفعّل (${cloudLastSyncedAt.slice(0, 19).replace('T', ' ')})`
                     : 'الحفظ السحابي الداخلي التلقائي مفعّل'
                 }
-                className="group min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                aria-label="حالة الربط السحابي"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-bold rounded-lg transition-colors cursor-pointer"
               >
-                <Cloud className="w-3.5 h-3.5 text-emerald-700 shrink-0 transition-transform duration-200 group-hover:scale-110" />
-                <span>الربط السحابي الداخلي: متصل</span>
+                <Cloud className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span className="hidden md:inline">الربط السحابي: متصل</span>
               </button>
             ) : (
               <button
                 type="button"
                 disabled={cloudActionBusy}
                 onClick={handleEnableCloudGoogleSync}
-                className="group min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[#0B1F3A] text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                aria-label="ربط Google السحابي"
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[#0B1F3A] text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-60"
               >
-                <CloudOff className="w-3.5 h-3.5 text-[#1E4E8C] shrink-0 transition-transform duration-200 group-hover:scale-110" />
-                <span>{cloudActionBusy ? 'جاري الربط...' : 'حفظ محلي · ربط Google الداخلي'}</span>
+                <CloudOff className="w-3.5 h-3.5 text-[#1E4E8C] shrink-0" />
+                <span className="hidden md:inline">
+                  {cloudActionBusy ? 'جاري الربط...' : 'ربط Google السحابي'}
+                </span>
               </button>
             )}
 
@@ -825,44 +1050,40 @@ function AdminDashboardInner({
               type="button"
               disabled={liveSyncing}
               onClick={handleManualFullSync}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[#0B1F3A] text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              aria-label="مزامنة البيانات الآن"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[#0B1F3A] text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 text-[#1E4E8C] ${liveSyncing ? 'animate-spin' : ''}`} />
-              <span>{liveSyncing ? 'جاري المزامنة...' : 'مزامنة الآن'}</span>
+              <span className="hidden sm:inline">{liveSyncing ? 'مزامنة...' : 'مزامنة'}</span>
             </button>
 
-            <div className="flex items-center gap-2 lg:hidden">
-              <ActionMenu
-                label="القائمة"
-                icon={LayoutDashboard}
-                variant="navy"
-                size="sm"
-                items={[
-                  ...navItems.map((item) => ({
-                    id: `nav-${item.key}`,
-                    label: item.label,
-                    icon: item.icon,
-                    tone: activeTab === item.key ? ('primary' as const) : ('default' as const),
-                    onClick: () => setActiveTab(item.key),
-                  })),
-                  {
-                    id: 'view-public',
-                    label: 'معاينة البوابة العامة',
-                    dividerBefore: true,
-                    onClick: onViewPublic,
-                  },
-                  {
-                    id: 'logout',
-                    label: 'تسجيل الخروج الآمن',
-                    icon: LogOut,
-                    tone: 'danger',
-                    onClick: onLogout,
-                  },
-                ]}
-              />
-            </div>
+            <button
+              type="button"
+              data-nazir-target="admin-notifications-btn"
+              onClick={() => setNotificationsOpen(true)}
+              aria-label="مركز الإشعارات والتنبيهات"
+              className="relative min-h-[38px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+            >
+              <Bell className="w-4 h-4 text-[#C59B27]" />
+              <span className="hidden sm:inline">الإشعارات</span>
+              {unreadNotificationsCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold tabular-nums">
+                  {unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              title="تسجيل الخروج"
+              aria-label="تسجيل الخروج"
+              className="lg:hidden min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold rounded-lg cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
-        </div>
+        </header>
 
         {/* Automatic Cloud Persistence / Recovery Banners */}
         {cloudBannerMsg && (
@@ -1014,274 +1235,403 @@ function AdminDashboardInner({
           </div>
         )}
 
-        <div className="p-4 sm:p-6 lg:p-8 flex-1 print:p-0">
-          {activeTab === 'overview' && (
-            <OverviewTab
-              admin={admin}
-              stats={stats}
-              alerts={alerts}
-              auditLogs={auditLogs}
-              onRefresh={loadAll}
-              onNavigate={navigateWithTarget}
-            />
-          )}
-
-          {activeTab === 'students' && !isTeacher && (
+        {/* Dedicated Main Page Content */}
+        <main className="p-4 sm:p-6 lg:p-8 flex-1 print:p-0 pb-28 lg:pb-10">
+          {/* =============================================================== */}
+          {/* SECTION 1: ADMINISTRATION (6 Dedicated Subsections)             */}
+          {/* =============================================================== */}
+          {activeSection === 'administration' && canAccessMainSection(admin, 'administration') && (
             <div className="space-y-5">
-              <div className="no-print bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setStudentsSubTab('students')}
-                  className={`group min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                    studentsSubTab === 'students'
-                      ? 'bg-[#0B1F3A] text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1F3A]'
-                  }`}
-                >
-                  <Users
-                    className={`w-4 h-4 transition-transform duration-200 group-hover:scale-110 ${
-                      studentsSubTab === 'students' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'
-                    }`}
-                  />
-                  <span>سجل الطلبة (إضافة واستيراد وتصدير)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStudentsSubTab('attendance')}
-                  className={`group min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                    studentsSubTab === 'attendance'
-                      ? 'bg-[#0B1F3A] text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1F3A]'
-                  }`}
-                >
-                  <CalendarX2
-                    className={`w-4 h-4 transition-transform duration-200 group-hover:scale-110 ${
-                      studentsSubTab === 'attendance' ? 'text-[#C59B27]' : 'text-amber-700'
-                    }`}
-                  />
-                  <span>الغياب والإنذارات (6 دروس)</span>
-                </button>
-              </div>
+              <section className="no-print bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A]">
+                      {isTeacher ? 'جدولي وإعدادات الحساب' : 'لوحة الإدارة والتنظيم المدرسي'}
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {isTeacher
+                        ? 'استعراض الجداول الأسبوعية والامتحانية الخاصة بك وتحديث بيانات حسابك.'
+                        : 'إدارة الإعدادات العامة والهيكل الدراسي والكادر والمعاونين والجداول الأسبوعية والامتحانية من قسم واحد منظم.'}
+                    </p>
+                  </div>
 
-              {studentsSubTab === 'students' ? (
-                <StudentsTab
-                  students={students}
-                  classes={classes}
-                  sections={sections}
-                  exams={exams}
-                  selectedYearId={selectedYearId}
-                  canManage={isManager || admin.permissions.manageStudents}
-                  onChanged={handleDataChanged}
+                  <button
+                    type="button"
+                    data-nazir-target="admin-overview-btn"
+                    onClick={() => setShowOverviewSummary((v) => !v)}
+                    aria-pressed={showOverviewSummary}
+                    className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                      showOverviewSummary
+                        ? 'bg-[#C59B27] text-[#0B1F3A]'
+                        : 'bg-slate-100 hover:bg-slate-200 text-[#0B1F3A]'
+                    }`}
+                  >
+                    <Activity className="w-4 h-4" />
+                    <span>
+                      {showOverviewSummary
+                        ? 'العودة لأقسام الإدارة'
+                        : 'ملخص النظام وسجل العمليات'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* 6 Administration Subsections Navigation (Visible ONLY inside Administration) */}
+                <div
+                  role="tablist"
+                  aria-label="أقسام الإدارة الفرعية"
+                  className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 pt-2 border-t border-slate-100"
+                >
+                  {visibleAdminSubsections.map((sub) => {
+                    const SubIcon = ADMIN_SUBSECTION_ICONS[sub.id];
+                    const isSubActive = !showOverviewSummary && adminSubTab === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSubActive}
+                        onClick={() => {
+                          setAdminSubTab(sub.id);
+                          setShowOverviewSummary(false);
+                        }}
+                        className={`min-h-[50px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-right transition-all cursor-pointer border ${
+                          isSubActive
+                            ? 'bg-[#0B1F3A] text-white border-[#0B1F3A] shadow-xs'
+                            : 'bg-slate-50 hover:bg-slate-100 text-[#0B1F3A] border-slate-200'
+                        }`}
+                      >
+                        <span
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                            isSubActive
+                              ? 'bg-[#C59B27] text-[#0B1F3A]'
+                              : 'bg-white text-[#1E4E8C] border border-slate-200'
+                          }`}
+                        >
+                          <SubIcon className="w-4 h-4" />
+                        </span>
+                        <span className="text-xs font-bold leading-snug line-clamp-2">
+                          {sub.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {showOverviewSummary ? (
+                <OverviewTab
+                  admin={admin}
+                  stats={stats}
+                  alerts={alerts}
+                  auditLogs={auditLogs}
+                  onRefresh={loadAll}
+                  onNavigate={navigateWithTarget}
                 />
               ) : (
-                <AttendanceTab
-                  classes={classes}
-                  sections={sections}
-                  selectedYearId={selectedYearId}
-                  selectedYear={selectedYearObj}
-                  settings={settings}
-                  canEdit={isManager || admin.permissions.manageStudents}
-                  canPublish={isManager || admin.permissions.publishGrades}
-                  canConfigure={
-                    isManager || admin.permissions.manageSettings || admin.permissions.manageStudents
-                  }
-                  syncVersion={syncVersion}
-                  onChanged={handleDataChanged}
-                />
+                <>
+                  {adminSubTab === 'general_settings' &&
+                    canAccessAdminSubsection(admin, 'general_settings') && (
+                      <SettingsAndUsersTab
+                        currentAdmin={{ ...admin, avatarUrl: staffAvatarUrl }}
+                        settings={settings}
+                        onAdminUpdated={(next) => {
+                          if (next.avatarUrl !== undefined) {
+                            setStaffAvatarUrl(next.avatarUrl ?? null);
+                          }
+                          onAdminUpdated?.(next);
+                        }}
+                        onSettingsUpdated={(next) => {
+                          onSettingsUpdated(next);
+                          onPublicDataChanged();
+                        }}
+                        onFullDataRestored={() => {
+                          handleDataChanged();
+                          void loadAll();
+                        }}
+                      />
+                    )}
+
+                  {adminSubTab === 'school_structure' &&
+                    canAccessAdminSubsection(admin, 'school_structure') && (
+                      <StructureTab
+                        classes={classes}
+                        sections={sections}
+                        subjects={subjects}
+                        exams={exams}
+                        academicYears={academicYears}
+                        selectedYearId={selectedYearId}
+                        onSelectYear={(nextId) => {
+                          setSelectedYearId(nextId);
+                        }}
+                        canManage={isManager || admin.permissions.manageStructure}
+                        onChanged={handleDataChanged}
+                      />
+                    )}
+
+                  {adminSubTab === 'teachers_staff' &&
+                    canAccessAdminSubsection(admin, 'teachers_staff') && (
+                      <TeachersAndUsersTab
+                        currentAdmin={admin}
+                        classes={classes}
+                        sections={sections}
+                        subjects={subjects}
+                        selectedYearId={selectedYearId}
+                        sectionMode="teachers"
+                      />
+                    )}
+
+                  {adminSubTab === 'admins_permissions' &&
+                    canAccessAdminSubsection(admin, 'admins_permissions') && (
+                      <TeachersAndUsersTab
+                        currentAdmin={admin}
+                        classes={classes}
+                        sections={sections}
+                        subjects={subjects}
+                        selectedYearId={selectedYearId}
+                        sectionMode="supervisors"
+                      />
+                    )}
+
+                  {adminSubTab === 'weekly_schedules' &&
+                    canAccessAdminSubsection(admin, 'weekly_schedules') && (
+                      <SchedulesHubTab
+                        currentAdmin={admin}
+                        classes={classes}
+                        sections={sections}
+                        subjects={subjects}
+                        exams={exams}
+                        selectedYearId={selectedYearId}
+                        settings={settings}
+                        lockedSubTab="weekly"
+                      />
+                    )}
+
+                  {adminSubTab === 'exam_schedules' &&
+                    canAccessAdminSubsection(admin, 'exam_schedules') && (
+                      <SchedulesHubTab
+                        currentAdmin={admin}
+                        classes={classes}
+                        sections={sections}
+                        subjects={subjects}
+                        exams={exams}
+                        selectedYearId={selectedYearId}
+                        settings={settings}
+                        lockedSubTab="exams"
+                      />
+                    )}
+                </>
               )}
             </div>
           )}
 
-          {activeTab === 'grades' && (
-            <GradesTab
-              admin={admin}
+          {/* =============================================================== */}
+          {/* SECTION 2: STUDENTS                                             */}
+          {/* =============================================================== */}
+          {activeSection === 'students' && canAccessMainSection(admin, 'students') && (
+            <StudentsTab
+              currentAdmin={admin}
+              students={students}
+              classes={classes}
+              sections={sections}
+              exams={exams}
+              selectedYearId={selectedYearId}
+              canManage={isManager || admin.permissions.manageStudents}
+              initialSubTab={studentsSubTab}
+              pendingAccountRequestsCount={pendingAccountRequestsCount}
+              onPendingAccountRequestsChange={setPendingAccountRequestsCount}
+              onChanged={handleDataChanged}
+            />
+          )}
+
+          {/* =============================================================== */}
+          {/* SECTION 3: GRADES AND ACADEMIC ACHIEVEMENT                      */}
+          {/* =============================================================== */}
+          {activeSection === 'grades' && canAccessMainSection(admin, 'grades') && (
+            <GradesHubTab
+              currentAdmin={admin}
               classes={classes}
               sections={sections}
               subjects={subjects}
               exams={exams}
               selectedYearId={selectedYearId}
               selectedYear={selectedYearObj}
-              canEdit={isManager || isTeacher || admin.permissions.manageGrades}
+              syncVersion={syncVersion}
+              initialSubTab={gradesSubTab}
+              pendingObjectionsCount={pendingObjectionsCount}
+              onPendingObjectionsChange={setPendingObjectionsCount}
+              onSubTabChange={setGradesSubTab}
+              onChanged={handleDataChanged}
+            />
+          )}
+
+          {/* =============================================================== */}
+          {/* SECTION 4: ATTENDANCE (INDEPENDENT MAIN SECTION)                */}
+          {/* =============================================================== */}
+          {activeSection === 'attendance' && canAccessMainSection(admin, 'attendance') && (
+            <AttendanceTab
+              classes={classes}
+              sections={sections}
+              selectedYearId={selectedYearId}
+              selectedYear={selectedYearObj}
+              settings={settings}
+              canEdit={isManager || admin.permissions.manageStudents}
               canPublish={isManager || admin.permissions.publishGrades}
+              canConfigure={
+                isManager || admin.permissions.manageSettings || admin.permissions.manageStudents
+              }
               syncVersion={syncVersion}
               onChanged={handleDataChanged}
             />
           )}
 
-          {activeTab === 'control' && !isTeacher && (
-            <ControlTab
+          {/* =============================================================== */}
+          {/* SECTION 5: HOME FEED (الصفحة الرئيسية)                        */}
+          {/* =============================================================== */}
+          {activeSection === 'home' && canAccessMainSection(admin, 'home') && (
+            <HomeFeedSection
+              actor={
+                isTeacher
+                  ? {
+                      kind: 'teacher',
+                      role: 'teacher',
+                      username: admin.username,
+                      fullName: admin.fullName,
+                      assignments: admin.assignments,
+                    }
+                  : {
+                      kind: 'management',
+                      role: (admin.role === 'supervisor' ? 'supervisor' : 'owner') as 'owner' | 'supervisor',
+                      username: admin.username,
+                      fullName: admin.fullName,
+                    }
+              }
+              settings={settings}
               classes={classes}
               sections={sections}
-              subjects={subjects}
-              exams={exams}
-              selectedYearId={selectedYearId}
-              canPublish={isManager || admin.permissions.publishGrades}
-              onChanged={handleDataChanged}
+              weeklySchedules={weeklySchedules}
+              initialAnnouncements={announcements}
             />
           )}
 
-          {activeTab === 'group_results' && !isTeacher && (
-            <GroupResultsTab
-              classes={classes}
-              sections={sections}
-              subjects={subjects}
-              exams={exams}
-              selectedYearId={selectedYearId}
+          {/* =============================================================== */}
+          {/* SECTION 6: PRIVATE INQUIRIES (الاستفسارات)                     */}
+          {/* =============================================================== */}
+          {activeSection === 'inquiries' && canAccessMainSection(admin, 'inquiries') && (
+            <PrivateInquiryCenter
+              viewerRole={admin.role}
+              viewerName={admin.fullName}
+              viewerUsername={admin.username}
+              settings={settings}
+              onOpenCountChanged={setOpenInquiriesCount}
             />
           )}
-
-          {activeTab === 'account_requests' && isManager && (
-            <AccountRequestsTab
-              currentAdmin={admin}
-              onPendingCountChanged={setPendingAccountRequestsCount}
-            />
-          )}
-
-          {activeTab === 'notifications' && (
-            <TeacherNotificationsTab
-              admin={admin}
-              classes={classes}
-              sections={sections}
-              subjects={subjects}
-              selectedYearId={selectedYearId}
-            />
-          )}
-
-          {activeTab === 'structure' && !isTeacher && (
-            <div className="space-y-5">
-              {isManager && (
-                <div className="no-print bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setStructureSubTab('structure')}
-                    className={`group min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                      structureSubTab === 'structure'
-                        ? 'bg-[#0B1F3A] text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1F3A]'
-                    }`}
-                  >
-                    <BookOpen
-                      className={`w-4 h-4 transition-transform duration-200 group-hover:scale-110 ${
-                        structureSubTab === 'structure' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'
-                      }`}
-                    />
-                    <span>الصفوف والشعب والمواد والامتحانات</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStructureSubTab('teachers')}
-                    className={`group min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                      structureSubTab === 'teachers'
-                        ? 'bg-[#0B1F3A] text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1F3A]'
-                    }`}
-                  >
-                    <GraduationCap
-                      className={`w-4 h-4 transition-transform duration-200 group-hover:scale-110 ${
-                        structureSubTab === 'teachers' ? 'text-[#C59B27]' : 'text-indigo-700'
-                      }`}
-                    />
-                    <span>المدرسون والمعاونون والصلاحيات</span>
-                  </button>
-                </div>
-              )}
-
-              {isManager && structureSubTab === 'teachers' ? (
-                <TeachersAndUsersTab
-                  currentAdmin={admin}
-                  classes={classes}
-                  sections={sections}
-                  subjects={subjects}
-                  selectedYearId={selectedYearId}
-                />
-              ) : (
-                <StructureTab
-                  classes={classes}
-                  sections={sections}
-                  subjects={subjects}
-                  exams={exams}
-                  academicYears={academicYears}
-                  selectedYearId={selectedYearId}
-                  onSelectYear={(nextId) => {
-                    setSelectedYearId(nextId);
-                  }}
-                  canManage={isManager || admin.permissions.manageStructure}
-                  onChanged={handleDataChanged}
-                />
-              )}
-            </div>
-          )}
-
-          {activeTab === 'settings' && (
-            <div className="space-y-5">
-              {!isTeacher && (
-                <div className="no-print bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSettingsSubTab('settings')}
-                    className={`group min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                      settingsSubTab === 'settings'
-                        ? 'bg-[#0B1F3A] text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1F3A]'
-                    }`}
-                  >
-                    <Settings
-                      className={`w-4 h-4 transition-transform duration-200 group-hover:rotate-45 ${
-                        settingsSubTab === 'settings' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'
-                      }`}
-                    />
-                    <span>إعدادات المدرسة والحساب والنسخ الفوري</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSettingsSubTab('announcements')}
-                    className={`group min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                      settingsSubTab === 'announcements'
-                        ? 'bg-[#0B1F3A] text-white shadow-xs'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1F3A]'
-                    }`}
-                  >
-                    <Megaphone
-                      className={`w-4 h-4 transition-transform duration-200 group-hover:scale-110 group-hover:-rotate-6 ${
-                        settingsSubTab === 'announcements' ? 'text-[#C59B27]' : 'text-amber-700'
-                      }`}
-                    />
-                    <span>الإعلانات والروابط والاعتراضات</span>
-                  </button>
-                </div>
-              )}
-
-              {!isTeacher && settingsSubTab === 'announcements' ? (
-                <AnnouncementsTab
-                  announcements={announcements}
-                  classes={classes}
-                  sections={sections}
-                  subjects={subjects}
-                  exams={exams}
-                  selectedYearId={selectedYearId}
-                  canManage={isManager || admin.permissions.manageAnnouncements}
-                  canPublish={isManager || admin.permissions.publishGrades}
-                  onChanged={handleDataChanged}
-                />
-              ) : (
-                <SettingsAndUsersTab
-                  currentAdmin={admin}
-                  settings={settings}
-                  onAdminUpdated={onAdminUpdated}
-                  onSettingsUpdated={(next) => {
-                    onSettingsUpdated(next);
-                    onPublicDataChanged();
-                  }}
-                  onFullDataRestored={() => {
-                    handleDataChanged();
-                    void loadAll();
-                  }}
-                />
-              )}
-            </div>
-          )}
-        </div>
+        </main>
       </div>
+
+      {/* Mobile & Tablet Fixed Bottom Dock — Exactly the RBAC-Permitted Main Sections */}
+      <nav
+        aria-label="شريط الأقسام الرئيسية"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200/90 shadow-[0_-4px_25px_rgba(11,31,58,0.08)] pb-safe"
+      >
+        <div className="max-w-2xl mx-auto px-1 py-1.5 flex items-center justify-around gap-0.5">
+          {visibleMainSections.map((sec) => {
+            const Icon = MAIN_SECTION_ICONS[sec.id];
+            const isTabActive = activeSection === sec.id;
+            const badge = sectionBadges[sec.id];
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                aria-current={isTabActive ? 'page' : undefined}
+                onClick={() => selectMainSection(sec.id)}
+                className={`relative min-w-0 flex flex-col items-center justify-center flex-1 min-h-[52px] py-1 px-0.5 rounded-xl transition-all duration-200 cursor-pointer ${
+                  isTabActive
+                    ? 'text-[#0B1F3A]'
+                    : 'text-slate-500 hover:text-[#0B1F3A] hover:bg-slate-50'
+                }`}
+              >
+                <div
+                  className={`relative w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-200 ${
+                    isTabActive
+                      ? 'bg-[#0B1F3A] text-[#C59B27] shadow-md shadow-slate-900/20 scale-105 ring-2 ring-[#C59B27]/40'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  <Icon className="w-4.5 h-4.5" />
+                  {Boolean(badge && badge > 0) && (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center shadow-sm tabular-nums">
+                      {badge}
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`text-[10px] sm:text-xs mt-1 truncate max-w-full transition-colors ${
+                    isTabActive ? 'font-extrabold text-[#0B1F3A]' : 'font-semibold text-slate-600'
+                  }`}
+                >
+                  {sec.shortLabel}
+                </span>
+                {isTabActive && <span className="w-4 h-0.5 rounded-full bg-[#C59B27] mt-0.5" />}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      <NotificationsCenterDrawer
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        notifications={notifications}
+        viewerScope={`${isTeacher ? 'teacher' : 'admin'}_${admin.username}`}
+        viewerRole={isTeacher ? 'teacher' : 'admin'}
+        recipientKey={isTeacher ? admin.username : 'admin'}
+        targetKeys={[isTeacher ? `teacher:${admin.username}` : 'admin']}
+        onNavigateTarget={(dest) => navigateWithTarget(dest.tab)}
+      />
+
+      <NazirAssistant
+        mobileAboveNav={true}
+        role={nazirRole}
+        identityKey={admin.username}
+        schoolName={settings.schoolName}
+        academicYear={selectedYearObj?.name || settings.academicYear}
+        activeTab={activeSection}
+        subTab={
+          activeSection === 'students'
+            ? studentsSubTab
+            : activeSection === 'grades'
+              ? gradesSubTab
+              : activeSection === 'administration'
+                ? adminSubTab
+                : undefined
+        }
+        contextPayload={{
+          role: nazirRole,
+          schoolName: settings.schoolName,
+          academicYear: selectedYearObj?.name || settings.academicYear,
+          currentPage: `${activeSection}:${activeSubLabel}`,
+          teacherData: nazirTeacherData,
+          adminData: nazirAdminData,
+        }}
+        quickActions={
+          visibleMainSections.map((s) => ({
+            label: s.shortLabel,
+            target: s.id,
+          }))
+        }
+        onNavigate={(target) => {
+          if (
+            target === 'home' ||
+            target === 'inquiries' ||
+            target === 'administration' ||
+            target === 'students' ||
+            target === 'grades' ||
+            target === 'attendance'
+          ) {
+            selectMainSection(target);
+          }
+        }}
+      />
 
       <FloatingUndoButton />
     </div>

@@ -38,7 +38,10 @@ export function classifySyncError(statusCode?: number, message?: string): Offlin
     msg.includes('failed to fetch') ||
     msg.includes('networkerror') ||
     msg.includes('load failed') ||
-    msg.includes('network')
+    msg.includes('network') ||
+    msg.includes('unavailable') ||
+    msg.includes('client is offline') ||
+    msg.includes('timeout')
   ) {
     return 'network';
   }

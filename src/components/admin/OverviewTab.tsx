@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bell,
   BookOpenCheck,
+  CalendarRange,
   CheckCircle2,
   ClipboardCheck,
   Clock3,
@@ -12,12 +13,15 @@ import {
   GraduationCap,
   Info,
   Layers,
+  MessageSquare,
   QrCode,
   RefreshCw,
   UserCheck,
+  UserCog,
   Users,
   UsersRound,
 } from 'lucide-react';
+import { resolveAdminNavigationTarget } from '../../lib/adminNavigation.ts';
 import type { AdminUser, AuditLog } from '../../types/school.ts';
 import { SectionIconBadge, type IconBadgeTone } from './SectionIconBadge.tsx';
 
@@ -74,7 +78,7 @@ export function OverviewTab({
                   أهلاً بك، {admin.fullName}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  بوابة المدرس المخصصة لإدخال درجات المواد والصفوف الموكلة إليك وإرسال التبليغات لقنواتك
+                  بوابة المدرس المخصصة لإدخال درجات المواد والصفوف الموكلة إليك ونشر التبليغات في الصفحة الرئيسية والرد على الاستفسارات
                 </p>
               </div>
             </div>
@@ -82,7 +86,7 @@ export function OverviewTab({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => onNavigate('grades')}
+                  onClick={() => onNavigate('grades:grades')}
                   className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer"
                 >
                   <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
@@ -90,11 +94,19 @@ export function OverviewTab({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNavigate('notifications')}
+                  onClick={() => onNavigate('administration:weekly_schedules')}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-[#0B1F3A] border border-slate-300 text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <CalendarRange className="w-4 h-4 text-[#1E4E8C]" />
+                  <span>جدولي والامتحانات</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('home')}
                   className="inline-flex items-center gap-2 px-4 py-2.5 bg-amber-50 hover:bg-amber-100 text-[#0B1F3A] border border-amber-300 text-xs font-bold rounded-lg cursor-pointer"
                 >
                   <Bell className="w-4 h-4 text-[#C59B27]" />
-                  <span>إرسال تبليغ لقنواتي</span>
+                  <span>النشر في الصفحة الرئيسية</span>
                 </button>
               </div>
             )}
@@ -169,21 +181,21 @@ export function OverviewTab({
 
   const quickActions = [
     {
-      key: 'grades',
+      key: 'grades:grades',
       title: 'رفع واعتماد الدرجات',
       desc: 'إدخال يدوي مرن أو رفع Excel مع النشر',
       icon: ClipboardCheck,
       iconBg: 'bg-blue-600/10 text-[#1E4E8C] group-hover:bg-[#1E4E8C] group-hover:text-white',
     },
     {
-      key: 'group_results',
+      key: 'grades:group_results',
       title: 'قوائم النتائج الجماعية',
       desc: 'تصدير كشوف الصفوف بصيغة Word و PDF و PNG',
       icon: FileText,
       iconBg: 'bg-emerald-600/10 text-emerald-800 group-hover:bg-emerald-700 group-hover:text-white',
     },
     {
-      key: 'control',
+      key: 'grades:control',
       title: 'قسم الكونترول والباركود',
       desc: 'بطاقات QR وماسح الكاميرا بملء الشاشة والنشر',
       icon: QrCode,
@@ -191,30 +203,65 @@ export function OverviewTab({
     },
     {
       key: 'students',
-      title: 'الطلبة والغياب والإنذارات',
-      desc: 'سجلات الطلبة، الهويات، والغياب اليومي',
+      title: 'إدارة الطلبة والحسابات',
+      desc: 'سجلات الطلبة، الهويات، وربط حسابات Google',
       icon: Users,
       iconBg: 'bg-indigo-600/10 text-indigo-800 group-hover:bg-indigo-700 group-hover:text-white',
+    },
+    {
+      key: 'attendance',
+      title: 'سجلات الغياب والإنذارات',
+      desc: 'رصد 6 دروس يومية وإنذارات 5/10/15 يوماً',
+      icon: Clock3,
+      iconBg: 'bg-sky-600/10 text-sky-800 group-hover:bg-sky-700 group-hover:text-white',
     },
     ...(isManager
       ? [
           {
-            key: 'account_requests',
+            key: 'students:requests',
             title: 'طلبات تغيير الحسابات',
-            desc: 'مراجعة البطاقة الوطنية والصورة الشخصية وتحديث ربط Google للطلبة',
+            desc: 'مراجعة البطاقة الوطنية وتحديث ربط Google للطلبة',
             icon: UserCheck,
             iconBg: 'bg-rose-600/10 text-rose-700 group-hover:bg-rose-700 group-hover:text-white',
           },
           {
-            key: 'structure:teachers',
-            title: 'الهيكل والكادر التدريسي',
-            desc: 'تعيين المدرسين والمعاونين وتوزيع المواد والصفوف والشعب',
-            icon: GraduationCap,
+            key: 'home',
+            title: 'الصفحة الرئيسية والتبليغات',
+            desc: 'نشر الإعلانات والتبليغات المدرسية الموجهة مع المرفقات',
+            icon: Bell,
+            iconBg: 'bg-amber-500/15 text-[#9B7514] group-hover:bg-[#0B1F3A] group-hover:text-[#C59B27]',
+          },
+          {
+            key: 'inquiries',
+            title: 'الاستفسارات الخاصة',
+            desc: 'متابعة رسائل واستفسارات الطلبة الموجهة للإدارة والرد عليها',
+            icon: MessageSquare,
+            iconBg: 'bg-emerald-600/10 text-emerald-800 group-hover:bg-[#0B1F3A] group-hover:text-[#C59B27]',
+          },
+          {
+            key: 'administration:weekly_schedules',
+            title: 'الجداول الأسبوعية',
+            desc: 'تنظيم ونشر جداول الحصص الأسبوعية للصفوف والشعب مع التصدير PDF',
+            icon: CalendarRange,
+            iconBg: 'bg-sky-600/10 text-sky-800 group-hover:bg-[#0B1F3A] group-hover:text-[#C59B27]',
+          },
+          {
+            key: 'administration:exam_schedules',
+            title: 'جداول الامتحانات',
+            desc: 'نشر مواعيد الامتحانات الشهرية ونصف السنة والنهائية مع الإشعارات',
+            icon: FileCheck2,
+            iconBg: 'bg-amber-500/15 text-[#9B7514] group-hover:bg-[#0B1F3A] group-hover:text-[#C59B27]',
+          },
+          {
+            key: 'administration:teachers_staff',
+            title: 'المدرسون والكادر وإسناداتهم',
+            desc: 'إدارة المدرسين وإسناد المواد والصفوف والشعب والصلاحيات من مكان واحد',
+            icon: UserCog,
             iconBg: 'bg-[#0B1F3A]/10 text-[#0B1F3A] group-hover:bg-[#0B1F3A] group-hover:text-[#C59B27]',
           },
         ]
       : []),
-  ];
+  ].filter((act) => resolveAdminNavigationTarget(act.key, admin) !== null);
 
   return (
     <div className="space-y-6">
