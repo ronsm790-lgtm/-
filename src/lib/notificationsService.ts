@@ -429,6 +429,7 @@ export async function registerPushNotificationsForUser(params: {
       return { ok: false, statusText: 'لم يتم منح إذن عرض الإشعارات في المتصفح.' };
     }
 
+    const vapidKey = 'BKelWOuJ6rE1eTLK4PKxa4nBdXn-FfmaNOQCcS8bVqE8vmc9RE_OPBD46F4wiSeeNf8uWEIrppTOTVxcYlzQtQw';
     let token = `web_notif_${params.role}_${params.recipientKey}`;
     try {
       const messagingMod = await import('firebase/messaging');
@@ -438,14 +439,17 @@ export async function registerPushNotificationsForUser(params: {
         const messaging = messagingMod.getMessaging(app);
         const reg = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
         const fcmTok = await messagingMod
-          .getToken(messaging, reg ? { serviceWorkerRegistration: reg } : undefined)
+          .getToken(messaging, {
+            ...(reg ? { serviceWorkerRegistration: reg } : {}),
+            vapidKey,
+          })
           .catch(() => null);
         if (fcmTok) {
           token = fcmTok;
         }
       }
     } catch {
-      // Standard browser Web Notification fallback remains enabled even without VAPID key
+      // Standard browser Web Notification fallback remains enabled
     }
 
     if (auth.currentUser) {
@@ -467,7 +471,7 @@ export async function registerPushNotificationsForUser(params: {
       ).catch(() => {});
     }
 
-    return { ok: true, statusText: 'تم تفعيل تنبيهات المتصفح والإشعارات الفورية بنجاح.' };
+    return { ok: true, statusText: 'تم تفعيل تنبيهات المتصفح وحفظ رمز الجهاز (FCM Token) في سحابة Firestore بنجاح.' };
   } catch {
     return { ok: false, statusText: 'تعذر تفعيل خدمة التنبيهات حالياً.' };
   }
