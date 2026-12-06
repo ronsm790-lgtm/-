@@ -59,10 +59,11 @@ export function ResponsiveSheetFrame({ children, className = '' }: ResponsiveShe
   const needsScale = dims.containerW > 0 && dims.contentW > dims.containerW + 6;
   const scale =
     fitToScreen && needsScale
-      ? Math.max(0.24, Math.min(1, (dims.containerW - 4) / dims.contentW))
+      ? Math.max(0.22, Math.min(1, (dims.containerW - 8) / dims.contentW))
       : 1;
-  const scaledHeight =
-    scale < 0.999 && dims.contentH > 0 ? Math.ceil(dims.contentH * scale) + 4 : undefined;
+
+  const negativeBottomMargin =
+    scale < 0.999 && dims.contentH > 0 ? Math.round(dims.contentH * (1 - scale)) : 0;
 
   return (
     <div className={`w-full space-y-2 ${className}`}>
@@ -95,24 +96,18 @@ export function ResponsiveSheetFrame({ children, className = '' }: ResponsiveShe
 
       <div
         ref={outerRef}
-        className={`responsive-sheet-outer w-full ${
-          !fitToScreen && needsScale ? 'overflow-x-auto pb-2' : 'overflow-hidden'
-        }`}
-        style={scaledHeight ? { height: `${scaledHeight}px` } : undefined}
+        className={`responsive-sheet-outer w-full overflow-x-auto overflow-y-visible pb-4`}
       >
-        <div
-          className={`responsive-sheet-stage w-full flex ${
-            scale < 0.999 ? 'justify-center' : needsScale && !fitToScreen ? 'justify-start' : 'justify-center'
-          }`}
-        >
+        <div className={`responsive-sheet-stage w-full flex justify-center`}>
           <div
             ref={innerRef}
             className="responsive-sheet-scaler w-fit"
             style={
-              scale < 0.999
+              scale < 0.999 && fitToScreen
                 ? {
                     transform: `scale(${scale})`,
                     transformOrigin: 'top center',
+                    marginBottom: `-${negativeBottomMargin}px`,
                   }
                 : undefined
             }

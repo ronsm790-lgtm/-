@@ -437,7 +437,10 @@ export async function registerPushNotificationsForUser(params: {
       if (supported) {
         const { app } = await import('./firebase.ts');
         const messaging = messagingMod.getMessaging(app);
-        const reg = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
+        let reg = await navigator.serviceWorker?.getRegistration('/firebase-messaging-sw.js').catch(() => undefined);
+        if (!reg) {
+          reg = await navigator.serviceWorker?.register('/firebase-messaging-sw.js').catch(() => undefined);
+        }
         const fcmTok = await messagingMod
           .getToken(messaging, {
             ...(reg ? { serviceWorkerRegistration: reg } : {}),
@@ -471,7 +474,7 @@ export async function registerPushNotificationsForUser(params: {
       ).catch(() => {});
     }
 
-    return { ok: true, statusText: 'تم تفعيل تنبيهات المتصفح وحفظ رمز الجهاز (FCM Token) في سحابة Firestore بنجاح.' };
+    return { ok: true, statusText: 'تم تفعيل تنبيهات المتصفح وتسجيل Service Worker وحفظ رمز الجهاز (FCM Token) في سحابة Firestore بنجاح.' };
   } catch {
     return { ok: false, statusText: 'تعذر تفعيل خدمة التنبيهات حالياً.' };
   }
