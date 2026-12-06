@@ -90,7 +90,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     } catch (err: any) {
       if (err instanceof ApiError && err.data?.requiresSecretCode) {
         setRequiresRebindCode(true);
-        setError(err.message || 'هذا الحساب مرتبط، لتغيير التسجيل ادخل الرمز الخاص 1004LOM15760005606');
+        setError(err.message || 'هذا الحساب مرتبط بحساب Google آخر. يرجى إدخال رمز الدخول الخاص أدناه لتغيير الربط.');
         setLoading(false);
         return;
       }
@@ -186,7 +186,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
       setPendingNotice(null);
       if (err instanceof ApiError && err.data?.requiresSecretCode) {
         setRequiresRebindCode(true);
-        setError(err.message || 'هذا الحساب مرتبط، لتغيير التسجيل ادخل الرمز الخاص 1004LOM15760005606');
+        setError(err.message || 'هذا الحساب مرتبط بحساب Google آخر. يرجى إدخال رمز الدخول الخاص أدناه لتغيير الربط.');
         setLoading(false);
         return;
       }
