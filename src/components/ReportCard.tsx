@@ -10,9 +10,9 @@ import type { AllPublishedReportCard, PublicReportCard } from '../types/school.t
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu.tsx';
 import { ResponsiveSheetFrame } from './ui/ResponsiveSheetFrame.tsx';
 
-function formatScoreCell(score: number | null) {
+function formatScoreCell(score: number | null, blankWhenNull = false) {
   if (score === null) {
-    return <span className="text-neutral-400 font-normal">—</span>;
+    return blankWhenNull ? null : <span className="text-neutral-400 font-normal">—</span>;
   }
   const isFailing = score < 50;
   return (
@@ -302,7 +302,7 @@ export function SingleReportSheet({ report }: { report: PublicReportCard }) {
                     {row.subjectName}
                   </td>
                   <td className="border border-black px-3 py-2.5 text-center text-base">
-                    {formatScoreCell(row.score)}
+                    {formatScoreCell(row.score, true)}
                   </td>
                   {report.hasNotesColumn && (
                     <td className="border border-black px-3 py-2.5 text-center text-xs text-black">
@@ -481,28 +481,28 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                       {row.subjectName}
                     </td>
                     <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.sem1Month1)}
+                      {formatScoreCell(row.sem1Month1, true)}
                     </td>
                     <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.sem1Month2)}
+                      {formatScoreCell(row.sem1Month2, true)}
                     </td>
                     <td className="border border-black px-1 py-1.5 print:py-[3px] text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.sem1Average)}
+                      {formatScoreCell(row.sem1Average, true)}
                     </td>
                     <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.midyear)}
+                      {formatScoreCell(row.midyear, true)}
                     </td>
                     <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.sem2Month1)}
+                      {formatScoreCell(row.sem2Month1, true)}
                     </td>
                     <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.sem2Month2)}
+                      {formatScoreCell(row.sem2Month2, true)}
                     </td>
                     <td className="border border-black px-1 py-1.5 print:py-[3px] text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.sem2Average)}
+                      {formatScoreCell(row.sem2Average, true)}
                     </td>
                     <td className="border border-black px-1 py-1.5 print:py-[3px] text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.annualEffort)}
+                      {formatScoreCell(row.annualEffort, true)}
                     </td>
                     {isMinisterial ? (
                       <td className="border border-black px-2 py-1.5 print:py-[3px] text-center bg-[#E5E7EB] whitespace-nowrap">
@@ -511,7 +511,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                         ) : qual === 'not_qualified' ? (
                           <span className="font-extrabold text-[#DC2626]">غير مؤهل</span>
                         ) : (
-                          <span className="text-neutral-400 font-normal">—</span>
+                          ''
                         )}
                       </td>
                     ) : (
@@ -520,7 +520,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                           {isExempt ? (
                             <span className="font-extrabold text-emerald-800">معفو</span>
                           ) : (
-                            formatScoreCell(row.finalExam)
+                            formatScoreCell(row.finalExam, true)
                           )}
                         </td>
                         <td
@@ -528,7 +528,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                             isSecondRoundUpdated ? 'bg-amber-100/80' : 'bg-[#E5E7EB]'
                           }`}
                         >
-                          {formatScoreCell(row.finalGrade)}
+                          {formatScoreCell(row.finalGrade, true)}
                         </td>
                       </>
                     )}
@@ -545,7 +545,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                         row.notes,
                       ]
                         .filter(Boolean)
-                        .join(' · ') || '—'}
+                        .join(' · ')}
                     </td>
                   </tr>
                 );

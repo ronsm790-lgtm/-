@@ -21,6 +21,7 @@ import {
   fetchAttendanceForStudentFromFirestore,
   fetchGradesForStudentFromFirestore,
 } from '../lib/firestoreService.ts';
+import { buildAllPublishedReportCard } from '../lib/gradeRules.ts';
 import { fetchPrivateInquiries } from '../lib/inquiriesService.ts';
 import { countUnreadNotifications } from '../lib/notificationRules.ts';
 import { subscribeToNotifications } from '../lib/notificationsService.ts';
@@ -62,10 +63,7 @@ import { NotificationsCenterDrawer } from './NotificationsCenterDrawer.tsx';
 import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 import { PrivateInquiryCenter } from './PrivateInquiryCenter.tsx';
 import { NazirAssistant } from './NazirAssistant.tsx';
-import {
-  StudentScheduleHomeSummaryCard,
-  StudentSchedulesFullView,
-} from './StudentSchedulesPanel.tsx';
+import { StudentSchedulesFullView } from './StudentSchedulesPanel.tsx';
 import { BackgroundPickerButton } from './BackgroundPickerButton.tsx';
 import { useAppearance } from '../lib/appearanceContext.tsx';
 import {
@@ -107,6 +105,9 @@ export function StudentDashboard({
   );
   const [activeTab, setActiveTab] = useState<StudentTabKey>('home');
   const [selectedExamId, setSelectedExamId] = useState<string>('all');
+  const [specificExamChoice, setSpecificExamChoice] = useState<string>(() =>
+    exams[0] ? String(exams[0].id) : ''
+  );
 
   const [loadingReport, setLoadingReport] = useState(false);
   const [report, setReport] = useState<PublicReportCard | null>(null);
@@ -140,7 +141,6 @@ export function StudentDashboard({
   // Weekly & Exam Schedules State
   const [weeklySchedules, setWeeklySchedules] = useState<WeeklyScheduleEntry[]>([]);
   const [examSchedules, setExamSchedules] = useState<ExamScheduleEntry[]>([]);
-  const [scheduleSubTabHint, setScheduleSubTabHint] = useState<'weekly' | 'exams'>('weekly');
 
   const studentTargetKeys = useMemo(
     () => [
@@ -210,137 +210,208 @@ export function StudentDashboard({
     studentTargetKeys,
   ]);
 
-  const loadGrades = useCallback(async () => {
-    setLoadingReport(true);
-    setGradesMessage(null);
-    const cached = loadOfflineStudentResults(session.nationalId, selectedYearId, selectedExamId);
-    if (cached) {
-      setObjectionNotices(cached.objectionNotices || []);
-      if (cached.mode === 'all' && cached.allReport) {
-        setAllReport(cached.allReport);
-        setReport(null);
-      } else if (cached.report) {
-        setReport(cached.report);
-        setAllReport(null);
-        setReportExamId(cached.examId ?? (selectedExamId === 'all' ? null : Number(selectedExamId)));
-      }
-    } else {
-      setReport(null);
-      setAllReport(null);
+  useEffect(() => {
+    if (exams.length > 0 && !exams.some((e) => String(e.id) === specificExamChoice)) {
+      setSpecificExamChoice(String(exams[0].id));
     }
+  }, [exams, specificExamChoice]);
 
-    try {
-      const data = await apiFetch<{
-        mode?: 'single' | 'all' | 'registered_no_grades';
-        report?: PublicReportCard;
-        examId?: number;
-        allReport?: AllPublishedReportCard;
-        objectionNotices?: PublicObjectionNoticeItem[];
-        message?: string;
-      }>('/api/public/results', {
-        method: 'POST',
-        body: JSON.stringify({
-          inquiryCode: session.nationalId,
-          examId: selectedExamId === 'all' ? 'all' : Number(selectedExamId),
-          ...(selectedYearId ? { yearId: selectedYearId } : {}),
-        }),
-      });
-      setObjectionNotices(data.objectionNotices || []);
-      if (data.mode === 'all' && data.allReport) {
-        setAllReport(data.allReport);
-        setReport(null);
-        saveOfflineStudentResults(session.nationalId, selectedYearId, selectedExamId, data);
-      } else if (data.report) {
-        setReport(data.report);
-        setAllReport(null);
-        setReportExamId(data.examId ?? (selectedExamId === 'all' ? null : Number(selectedExamId)));
-        saveOfflineStudentResults(session.nationalId, selectedYearId, selectedExamId, data);
-      } else if (!cached) {
-        setGradesMessage(
-          data.message || 'لم تُنشر درجات معتمدة لهذا الامتحان بعد.'
-        );
-      }
-    } catch {
+  const loadGrades = useCallback(
+    async (overrideExamId?: string) => {
+      const targetExamId = overrideExamId ?? selectedExamId;
+      setLoadingReport(true);
+      setGradesMessage(null);
+      const cached = loadOfflineStudentResults(session.nationalId, selectedYearId, targetExamId);
       if (cached) {
-        setLoadingReport(false);
-        return;
-      }
-      try {
-        const fsGrades = await fetchGradesForStudentFromFirestore(session.nationalId);
-        const published = fsGrades.filter((g) => g.status === 'published' && g.score !== null);
-        if (published.length > 0) {
-          const targetExId =
-            selectedExamId === 'all' ? published[0].examId : Number(selectedExamId);
-          const examGrades = published.filter((g) => g.examId === targetExId);
-          const matchedExam = exams.find((e) => e.id === targetExId);
-          if (examGrades.length > 0) {
-            const totalScore = examGrades.reduce((s, g) => s + Number(g.score || 0), 0);
-            const avg = Number((totalScore / examGrades.length).toFixed(2));
-            const scoreRating = (val: number) =>
-              val >= 90
-                ? 'امتياز'
-                : val >= 80
-                  ? 'جيد جداً'
-                  : val >= 70
-                    ? 'جيد'
-                    : val >= 60
-                      ? 'متوسط'
-                      : val >= 50
-                        ? 'مقبول'
-                        : 'راسب';
-            setReport({
-              schoolName: settings.schoolName,
-              republicHeader: settings.republicHeader,
-              ministryHeader: settings.ministryHeader,
-              directorate: settings.directorate,
-              academicYear: settings.academicYear,
-              footerText: settings.footerText,
-              emblemUrl: settings.emblemUrl,
-              ministrySealUrl: settings.ministrySealUrl,
-              primaryColor: settings.primaryColor,
-              accentColor: settings.accentColor,
-              examName: matchedExam?.name || examGrades[0].examName || 'نتيجة الامتحان',
-              issuedAt: new Date().toISOString(),
-              student: {
-                fullName: session.fullName,
-                inquiryCode: session.nationalId,
-                className: session.className,
-                sectionName: session.sectionName,
-              },
-              hasNotesColumn: examGrades.some((g) => Boolean(g.notes?.trim())),
-              hasMaxScoreColumn: true,
-              rows: examGrades.map((g, idx) => {
-                const sc = Number(g.score ?? 0);
-                return {
-                  sequence: idx + 1,
-                  subjectId: g.subjectId,
-                  subjectName: g.subjectName || `مادة ${g.subjectId}`,
-                  maxScore: 100,
-                  score: sc,
-                  rating: scoreRating(sc),
-                  notes: g.notes || '',
-                };
-              }),
-              summary: {
-                subjectCount: examGrades.length,
-                totalScore,
-                totalMaxScore: examGrades.length * 100,
-                average: avg,
-                overallRating: scoreRating(avg),
-              },
-            });
-            setReportExamId(targetExId);
-            return;
-          }
+        setObjectionNotices(cached.objectionNotices || []);
+        if (cached.mode === 'all' && cached.allReport) {
+          setAllReport(cached.allReport);
+          setReport(null);
+        } else if (cached.report) {
+          setReport(cached.report);
+          setAllReport(null);
+          setReportExamId(cached.examId ?? (targetExamId === 'all' ? null : Number(targetExamId)));
         }
-        setGradesMessage('لا توجد درجات منشورة متاحة في الذاكرة المحلية حالياً.');
-      } catch {
-        setGradesMessage('تعذر تحميل الدرجات حالياً.');
+      } else {
+        setReport(null);
+        setAllReport(null);
       }
-    } finally {
-      setLoadingReport(false);
-    }
-  }, [exams, selectedExamId, selectedYearId, session, settings]);
+
+      try {
+        const data = await apiFetch<{
+          mode?: 'single' | 'all' | 'registered_no_grades';
+          report?: PublicReportCard;
+          examId?: number;
+          allReport?: AllPublishedReportCard;
+          objectionNotices?: PublicObjectionNoticeItem[];
+          message?: string;
+        }>('/api/public/results', {
+          method: 'POST',
+          body: JSON.stringify({
+            inquiryCode: session.nationalId,
+            examId: targetExamId === 'all' ? 'all' : Number(targetExamId),
+            ...(selectedYearId ? { yearId: selectedYearId } : {}),
+          }),
+        });
+        setObjectionNotices(data.objectionNotices || []);
+        if (data.mode === 'all' && data.allReport) {
+          setAllReport(data.allReport);
+          setReport(null);
+          saveOfflineStudentResults(session.nationalId, selectedYearId, targetExamId, data);
+        } else if (data.report) {
+          setReport(data.report);
+          setAllReport(null);
+          setReportExamId(data.examId ?? (targetExamId === 'all' ? null : Number(targetExamId)));
+          saveOfflineStudentResults(session.nationalId, selectedYearId, targetExamId, data);
+        } else if (!cached) {
+          setGradesMessage(
+            data.message || 'لم تُنشر درجات معتمدة لهذا الامتحان بعد.'
+          );
+        }
+      } catch {
+        if (cached) {
+          setLoadingReport(false);
+          return;
+        }
+        try {
+          const fsGrades = await fetchGradesForStudentFromFirestore(session.nationalId);
+          const published = fsGrades.filter((g) => g.status === 'published' && g.score !== null);
+          if (targetExamId === 'all') {
+            const derivedSubjectsMap = new Map<number, { id: number; name: string }>();
+            for (const g of published) {
+              if (!derivedSubjectsMap.has(g.subjectId)) {
+                derivedSubjectsMap.set(g.subjectId, {
+                  id: g.subjectId,
+                  name: g.subjectName || `مادة ${g.subjectId}`,
+                });
+              }
+            }
+            const offlineSubjects = Array.from(derivedSubjectsMap.values()).map((s, idx) => ({
+              id: s.id,
+              academicYearId: selectedYearId || 1,
+              name: s.name,
+              maxScore: 100,
+              displayOrder: idx + 1,
+              classId: session.classId,
+              sectionId: null,
+              isActive: true,
+            }));
+            const studentObj = {
+              id: session.studentId || 1,
+              academicYearId: selectedYearId || 1,
+              fullName: session.fullName,
+              inquiryCode: session.nationalId,
+              classId: session.classId,
+              className: session.className,
+              sectionId: session.sectionId,
+              sectionName: session.sectionName,
+              isActive: true,
+              notes: '',
+              createdAt: '',
+              updatedAt: '',
+            };
+            const gradeRecords = published.map((g, idx) => ({
+              id: idx + 1,
+              studentId: studentObj.id,
+              subjectId: g.subjectId,
+              examId: g.examId,
+              score: g.score,
+              status: 'published' as const,
+              notes: g.notes || '',
+              updatedBy: g.updatedBy || 'system',
+              updatedAt: g.updatedAt || '',
+              publishedAt: g.publishedAt || null,
+            }));
+            const builtAll = buildAllPublishedReportCard({
+              student: studentObj,
+              className: session.className,
+              sectionName: session.sectionName,
+              exams,
+              subjects: offlineSubjects,
+              grades: gradeRecords,
+              settings,
+              isMinisterial: session.className.includes('السادس'),
+              allowEmptyCard: true,
+            });
+            if (builtAll) {
+              setAllReport(builtAll);
+              setReport(null);
+              return;
+            }
+          } else if (published.length > 0) {
+            const targetExId = Number(targetExamId);
+            const examGrades = published.filter((g) => g.examId === targetExId);
+            const matchedExam = exams.find((e) => e.id === targetExId);
+            if (examGrades.length > 0) {
+              const totalScore = examGrades.reduce((s, g) => s + Number(g.score || 0), 0);
+              const avg = Number((totalScore / examGrades.length).toFixed(2));
+              const scoreRating = (val: number) =>
+                val >= 90
+                  ? 'امتياز'
+                  : val >= 80
+                    ? 'جيد جداً'
+                    : val >= 70
+                      ? 'جيد'
+                      : val >= 60
+                        ? 'متوسط'
+                        : val >= 50
+                          ? 'مقبول'
+                          : 'راسب';
+              setReport({
+                schoolName: settings.schoolName,
+                republicHeader: settings.republicHeader,
+                ministryHeader: settings.ministryHeader,
+                directorate: settings.directorate,
+                academicYear: settings.academicYear,
+                footerText: settings.footerText,
+                emblemUrl: settings.emblemUrl,
+                ministrySealUrl: settings.ministrySealUrl,
+                primaryColor: settings.primaryColor,
+                accentColor: settings.accentColor,
+                examName: matchedExam?.name || examGrades[0].examName || 'نتيجة الامتحان',
+                issuedAt: new Date().toISOString(),
+                student: {
+                  fullName: session.fullName,
+                  inquiryCode: session.nationalId,
+                  className: session.className,
+                  sectionName: session.sectionName,
+                },
+                hasNotesColumn: examGrades.some((g) => Boolean(g.notes?.trim())),
+                hasMaxScoreColumn: true,
+                rows: examGrades.map((g, idx) => {
+                  const sc = Number(g.score ?? 0);
+                  return {
+                    sequence: idx + 1,
+                    subjectId: g.subjectId,
+                    subjectName: g.subjectName || `مادة ${g.subjectId}`,
+                    maxScore: 100,
+                    score: sc,
+                    rating: scoreRating(sc),
+                    notes: g.notes || '',
+                  };
+                }),
+                summary: {
+                  subjectCount: examGrades.length,
+                  totalScore,
+                  totalMaxScore: examGrades.length * 100,
+                  average: avg,
+                  overallRating: scoreRating(avg),
+                },
+              });
+              setReportExamId(targetExId);
+              return;
+            }
+          }
+          setGradesMessage('لا توجد درجات منشورة متاحة في الذاكرة المحلية حالياً.');
+        } catch {
+          setGradesMessage('تعذر تحميل الدرجات حالياً.');
+        }
+      } finally {
+        setLoadingReport(false);
+      }
+    },
+    [exams, selectedExamId, selectedYearId, session, settings]
+  );
 
   const loadAttendance = useCallback(async () => {
     setLoadingAttendance(true);
@@ -501,10 +572,16 @@ export function StudentDashboard({
     ? allReport.exams.map((ex) => ({
         examId: ex.examId,
         examName: ex.examName,
-        subjects: ex.rows,
+        subjects: ex.rows.filter((r) => r.score !== null),
       }))
     : report && reportExamId
-      ? [{ examId: reportExamId, examName: report.examName, subjects: report.rows }]
+      ? [
+          {
+            examId: reportExamId,
+            examName: report.examName,
+            subjects: report.rows.filter((r) => r.score !== null),
+          },
+        ]
       : [];
 
   const navTabs: Array<{ key: StudentTabKey; label: string; icon: typeof BookOpen }> = [
@@ -614,16 +691,54 @@ export function StudentDashboard({
           <div className="space-y-5" data-nazir-target="student-grades-summary">
             <div className="no-print bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
               <div className="flex flex-wrap items-center gap-2.5">
-                <label htmlFor="student-exam-filter" className="text-xs sm:text-sm font-bold text-[#0B1F3A]">
-                  عرض نتيجة:
-                </label>
+                <button
+                  type="button"
+                  disabled={loadingReport}
+                  onClick={() => {
+                    setSelectedExamId('all');
+                    void loadGrades('all');
+                  }}
+                  className={`min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-extrabold rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
+                    selectedExamId === 'all'
+                      ? 'bg-[#0B1F3A] text-white border-[#C59B27]'
+                      : 'bg-slate-50 hover:bg-slate-100 text-[#0B1F3A] border-slate-300'
+                  }`}
+                >
+                  <BookOpen className="w-4 h-4 text-[#C59B27]" />
+                  <span>عرض كل النتائج</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loadingReport || exams.length === 0}
+                  onClick={() => {
+                    const target = specificExamChoice || (exams[0] ? String(exams[0].id) : '');
+                    if (!target) return;
+                    setSelectedExamId(target);
+                    void loadGrades(target);
+                  }}
+                  className={`min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-extrabold rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
+                    selectedExamId !== 'all'
+                      ? 'bg-[#0B1F3A] text-white border-[#C59B27]'
+                      : 'bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] border-[#C59B27]'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>عرض نتيجة امتحان محدد</span>
+                </button>
+
                 <select
                   id="student-exam-filter"
-                  value={selectedExamId}
-                  onChange={(e) => setSelectedExamId(e.target.value)}
-                  className="min-h-[42px] px-3 py-2 text-xs sm:text-sm font-bold rounded-lg border border-slate-300 bg-white cursor-pointer"
+                  aria-label="تحديد الامتحان"
+                  value={specificExamChoice}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSpecificExamChoice(val);
+                    setSelectedExamId(val);
+                    void loadGrades(val);
+                  }}
+                  className="min-h-[42px] px-3 py-2 text-xs sm:text-sm font-bold rounded-xl border border-slate-300 bg-white cursor-pointer"
                 >
-                  <option value="all">جميع النتائج المنشورة</option>
                   {exams.map((ex) => (
                     <option key={ex.id} value={ex.id}>
                       {ex.name}
@@ -636,10 +751,10 @@ export function StudentDashboard({
                 type="button"
                 disabled={loadingReport}
                 onClick={() => void loadGrades()}
-                className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-60"
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-[#0B1F3A] text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-[#C59B27] ${loadingReport ? 'animate-spin' : ''}`} />
-                <span>تحديث النتائج</span>
+                <RefreshCw className={`w-3.5 h-3.5 text-[#1E4E8C] ${loadingReport ? 'animate-spin' : ''}`} />
+                <span>تحديث</span>
               </button>
             </div>
 
@@ -756,11 +871,13 @@ export function StudentDashboard({
                         {(
                           examChoicesForObjection.find((ex) => String(ex.examId) === objExamId)
                             ?.subjects || []
-                        ).map((s) => (
-                          <option key={s.subjectId} value={s.subjectId}>
-                            {s.subjectName} ({s.score})
-                          </option>
-                        ))}
+                        )
+                          .filter((s) => s.score !== null)
+                          .map((s) => (
+                            <option key={s.subjectId} value={s.subjectId}>
+                              {s.subjectName} ({s.score})
+                            </option>
+                          ))}
                       </select>
                     </div>
                     <textarea
@@ -815,20 +932,9 @@ export function StudentDashboard({
           </div>
         )}
 
-        {/* TAB 3: HOME FEED (الصفحة الرئيسية) */}
+        {/* TAB 3: HOME FEED (الصفحة الرئيسية — التبليغات والمنشورات فقط) */}
         {activeTab === 'home' && (
           <div className="space-y-6">
-            <StudentScheduleHomeSummaryCard
-              session={session}
-              selectedYearId={selectedYearId}
-              weeklySchedules={weeklySchedules}
-              examSchedules={examSchedules}
-              onOpenFullSchedules={(preferred) => {
-                setScheduleSubTabHint(preferred || 'weekly');
-                setActiveTab('schedules');
-              }}
-            />
-
             <HomeFeedSection
               actor={{
                 kind: 'student',
@@ -870,7 +976,6 @@ export function StudentDashboard({
             settings={settings}
             weeklySchedules={weeklySchedules}
             examSchedules={examSchedules}
-            initialSubTab={scheduleSubTabHint}
             onBackHome={() => setActiveTab('home')}
           />
         )}

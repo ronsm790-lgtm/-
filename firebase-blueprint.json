@@ -284,6 +284,7 @@
         "lessonDurationMinutes": { "type": "number" },
         "breakDurationMinutes": { "type": "number" },
         "lessonsCount": { "type": "number" },
+        "formNumber": { "type": "string", "maxLength": 40 },
         "updatedBy": { "type": "string", "maxLength": 80 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
@@ -352,6 +353,22 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "academicYearId", "examType", "examTitle", "classId", "className", "subjectId", "subjectName", "examDate", "startTime", "endTime", "status", "isPublished", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "ExamScheduleConfig": {
+      "title": "ExamScheduleConfig",
+      "description": "Manager-only official instructions displayed below the exam schedule A4 portrait sheet.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "academicYearId": { "type": "number" },
+        "scopeKey": { "type": "string", "maxLength": 120 },
+        "examTitle": { "type": ["string", "null"], "maxLength": 200 },
+        "instructions": { "type": "string", "maxLength": 3000 },
+        "updatedBy": { "type": "string", "maxLength": 80 },
+        "updatedByName": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "academicYearId", "scopeKey", "instructions", "updatedBy", "updatedAt"]
     },
     "ScheduleRevision": {
       "title": "ScheduleRevision",
@@ -483,6 +500,10 @@
     "/exam_schedules/{examSlotId}": {
       "schema": { "$ref": "#/entities/ExamSchedule" },
       "description": "Exam schedules (monthly, midyear, final, round1, round2, custom) with postponement, cancellation, and archiving."
+    },
+    "/exam_schedule_configs/{configId}": {
+      "schema": { "$ref": "#/entities/ExamScheduleConfig" },
+      "description": "Manager-only instructions shown at the bottom of exam schedule A4 sheets."
     },
     "/schedule_revisions/{revisionId}": {
       "schema": { "$ref": "#/entities/ScheduleRevision" },

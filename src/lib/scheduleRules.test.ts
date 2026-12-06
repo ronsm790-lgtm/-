@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildExamScheduleConfigId,
   buildExamScheduleSubjectRows,
   calculateWeeklyPeriodTimes,
   detectExamScheduleConflicts,
@@ -10,20 +11,29 @@ import {
   filterExamScheduleForStudent,
   filterWeeklyScheduleForStaff,
   filterWeeklyScheduleForStudent,
+  formatExamScheduleNotesCell,
   formatScheduleNotificationText,
   formatTimeTo12Hour,
   getArabicWeekdayFromDate,
   inferExamTypeFromName,
   isMonthlyExamForSchedule,
+  normalizeExamInstructionsScopeKey,
   planConsecutiveWeeklySlots,
   planCopyWeeklyDaySlots,
   planCopyWeeklySectionSlots,
   resolveEligibleTeachersForSubject,
+  resolveExamInstructions,
   selectStudentHomeScheduleSummary,
   validateExamScheduleInput,
   validateWeeklySlotInput,
 } from './scheduleRules.ts';
-import type { AdminUser, ExamScheduleEntry, Subject, WeeklyScheduleEntry } from '../types/school.ts';
+import type {
+  AdminUser,
+  ExamScheduleConfig,
+  ExamScheduleEntry,
+  Subject,
+  WeeklyScheduleEntry,
+} from '../types/school.ts';
 
 const weeklyEntries: WeeklyScheduleEntry[] = [
   {
@@ -660,4 +670,90 @@ test('formatTimeTo12Hour converts 24h to clean 12h Arabic format', () => {
   assert.equal(formatTimeTo12Hour('00:00'), '12:00 ص');
   assert.equal(formatTimeTo12Hour(''), '');
 });
+
+test('subject-only weekly slot validation and default config formNumber work cleanly', async () => {
+  const { buildDefaultWeeklyConfig, WEEKDAYS_SUNDAY_TO_THURSDAY } = await import('./scheduleRules.ts');
+  assert.deepEqual(WEEKDAYS_SUNDAY_TO_THURSDAY, [
+    'sunday',
+    'monday',
+    'tuesday',
+    'wednesday',
+    'thursday',
+  ]);
+  assert.equal(
+    validateWeeklySlotInput({
+      classId: 1,
+      subjectId: 10,
+      dayOfWeek: 'thursday',
+      periodNumber: 3,
+    }),
+    null
+  );
+  const cfg = buildDefaultWeeklyConfig({
+    academicYearId: 1,
+    classId: 2,
+    sectionId: 5,
+  });
+  assert.equal(cfg.formNumber, '1');
+});
+
+test('exam schedule instructions resolution, Firestore-safe IDs, and 4-column notes formatting', () => {
+  const defaultId = buildExamScheduleConfigId(1, null);
+  const specificId = buildExamScheduleConfigId(1, 'امتحان الشهر الأول');
+  assert.equal(defaultId, 'excfg_y1_default');
+  assert.match(specificId, /^[a-zA-Z0-9_-]+$/);
+  assert.equal(normalizeExamInstructionsScopeKey('عام'), 'default');
+
+  const configs: ExamScheduleConfig[] = [
+    {
+      id: defaultId,
+      academicYearId: 1,
+      scopeKey: 'default',
+      examTitle: null,
+      instructions: 'الحضور قبل ربع ساعة بالزي المدرسي.',
+      updatedBy: 'manager',
+      updatedAt: '2026-12-06T00:00:00Z',
+    },
+    {
+      id: specificId,
+      academicYearId: 1,
+      scopeKey: normalizeExamInstructionsScopeKey('امتحان الشهر الأول'),
+      examTitle: 'امتحان الشهر الأول',
+      instructions: 'يمنع إدخال الآلة الحاسبة في امتحان الشهر الأول.',
+      updatedBy: 'manager',
+      updatedAt: '2026-12-06T00:05:00Z',
+    },
+  ];
+
+  assert.equal(
+    resolveExamInstructions(configs, 1, 'امتحان الشهر الأول'),
+    'يمنع إدخال الآلة الحاسبة في امتحان الشهر الأول.'
+  );
+  assert.equal(
+    resolveExamInstructions(configs, 1, 'نصف السنة'),
+    'الحضور قبل ربع ساعة بالزي المدرسي.'
+  );
+  assert.equal(resolveExamInstructions(configs, 2, 'نصف السنة'), '');
+
+  assert.equal(
+    formatExamScheduleNotesCell({
+      status: 'postponed',
+      postponementReason: 'عطلة رسمية',
+      room: '1',
+      notes: 'يرجى المراجعة',
+    }),
+    'مؤجل (عطلة رسمية) — قاعة 1 — يرجى المراجعة'
+  );
+  assert.equal(
+    formatExamScheduleNotesCell({
+      status: 'scheduled',
+      postponementReason: null,
+      room: '',
+      notes: '',
+    }),
+    ''
+  );
+});
+
+
 

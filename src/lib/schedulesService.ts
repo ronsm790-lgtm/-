@@ -11,26 +11,31 @@ import { auth, db, firestoreCommitOfflineSafe } from './firebase.ts';
 import { buildScheduleNotificationDraft } from './notificationRules.ts';
 import { emitAppNotification } from './notificationsService.ts';
 import {
+  loadOfflineExamScheduleConfigs,
   loadOfflineExamSchedules,
   loadOfflineScheduleRevisions,
   loadOfflineWeeklyScheduleConfigs,
   loadOfflineWeeklySchedules,
+  saveOfflineExamScheduleConfigs,
   saveOfflineExamSchedules,
   saveOfflineScheduleRevisions,
   saveOfflineWeeklyScheduleConfigs,
   saveOfflineWeeklySchedules,
 } from './offlineCache.ts';
 import {
+  buildExamScheduleConfigId,
   calculateWeeklyPeriodTimes,
   DAY_OF_WEEK_LABELS,
   EXAM_TYPE_LABELS,
   formatScheduleNotificationText,
+  normalizeExamInstructionsScopeKey,
   sortExamScheduleEntries,
   sortWeeklyScheduleEntries,
 } from './scheduleRules.ts';
 import type {
   AdminUser,
   DayOfWeekKey,
+  ExamScheduleConfig,
   ExamScheduleEntry,
   ExamScheduleTypeKey,
   ScheduleRevisionAction,
@@ -42,6 +47,7 @@ import type {
 const WEEKLY_EVENT = 'almuntadhar_weekly_schedules_changed';
 const WEEKLY_CONFIGS_EVENT = 'almuntadhar_weekly_configs_changed';
 const EXAMS_EVENT = 'almuntadhar_exam_schedules_changed';
+const EXAM_CONFIGS_EVENT = 'almuntadhar_exam_configs_changed';
 const REVISIONS_EVENT = 'almuntadhar_schedule_revisions_changed';
 const DELETED_WEEKLY_KEY = 'almuntadhar_deleted_weekly_ids_v1';
 const DELETED_EXAMS_KEY = 'almuntadhar_deleted_exam_ids_v1';
@@ -1008,7 +1014,7 @@ export async function upsertWeeklyScheduleConfig(params: {
     className: params.className,
     sectionId: saved.sectionId,
     sectionName: params.sectionName,
-    summary: `تحديث إعدادات الدوام (${saved.shift === 'afternoon' ? 'المسائي' : 'الصباحي'} - يبدأ ${saved.shiftStartTime}، مدة الحصة ${saved.lessonDurationMinutes} د، الاستراحة ${saved.breakDurationMinutes} د) لـ ${scopeLabel}${recalculatedCount > 0 ? ` وتحديث أوقات ${recalculatedCount} حصة` : ''}`,
+    summary: `تحديث إعدادات الجدول الأسبوعي (نموذج رقم ${saved.formNumber || '1'}، عدد الحصص ${saved.lessonsCount}) لـ ${scopeLabel}`,
     actor: params.actor,
   });
 
@@ -1301,6 +1307,115 @@ export async function publishExamScheduleGroup(params: {
 
   return changed.length;
 }
+
+export function subscribeToExamScheduleConfigs(
+  onData: (items: ExamScheduleConfig[]) => void
+): Unsubscribe {
+  let remoteItems: ExamScheduleConfig[] = [];
+
+  const emitMerged = () => {
+    const localItems = loadOfflineExamScheduleConfigs() ?? [];
+    const byId = new Map<string, ExamScheduleConfig>();
+    for (const it of localItems) byId.set(it.id, it);
+    for (const it of remoteItems) {
+      const prev = byId.get(it.id);
+      if (!prev || (it.updatedAt || '') >= (prev.updatedAt || '')) {
+        byId.set(it.id, it);
+      }
+    }
+    onData(Array.from(byId.values()));
+  };
+
+  emitMerged();
+  const onLocal = () => emitMerged();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(EXAM_CONFIGS_EVENT, onLocal);
+  }
+
+  let unsubSnap: (() => void) | null = null;
+  try {
+    unsubSnap = onSnapshot(
+      collection(db, 'exam_schedule_configs'),
+      (snap) => {
+        const list: ExamScheduleConfig[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as ExamScheduleConfig;
+          if (data && data.id) list.push(data);
+        });
+        remoteItems = list;
+        if (list.length > 0) {
+          saveOfflineExamScheduleConfigs(list);
+        }
+        emitMerged();
+      },
+      () => emitMerged()
+    );
+  } catch {
+    // Fallback to offline cache cleanly
+  }
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(EXAM_CONFIGS_EVENT, onLocal);
+    }
+    unsubSnap?.();
+  };
+}
+
+export async function upsertExamScheduleInstructions(params: {
+  academicYearId: number;
+  examTitle?: string | null;
+  instructions: string;
+  actor: AdminUser;
+}): Promise<ExamScheduleConfig> {
+  if (params.actor.role !== 'owner') {
+    throw new Error('إضافة وتعديل تعليمات جدول الامتحانات متاح للمدير فقط.');
+  }
+
+  const cleanTitle = (params.examTitle || '').trim().replace(/\s+/g, ' ');
+  const scopeKey = normalizeExamInstructionsScopeKey(cleanTitle);
+  const id = buildExamScheduleConfigId(params.academicYearId, cleanTitle);
+  const now = new Date().toISOString();
+
+  const saved: ExamScheduleConfig = {
+    id,
+    academicYearId: params.academicYearId,
+    scopeKey,
+    examTitle: scopeKey === 'default' ? null : cleanTitle,
+    instructions: params.instructions.trim(),
+    updatedBy: params.actor.username,
+    updatedByName: params.actor.fullName,
+    updatedAt: now,
+  };
+
+  const existing = loadOfflineExamScheduleConfigs() ?? [];
+  saveOfflineExamScheduleConfigs(existing.filter((c) => c.id !== id).concat(saved));
+  dispatchScheduleEvent(EXAM_CONFIGS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'exam_schedule_configs', id), saved));
+    } catch {
+      // Offline / local fallback remains active
+    }
+  }
+
+  await appendScheduleRevision({
+    academicYearId: params.academicYearId,
+    scheduleKind: 'exam',
+    action: 'updated',
+    entityId: id,
+    classId: 0,
+    className: scopeKey === 'default' ? 'التعليمات العامة للامتحانات' : cleanTitle,
+    sectionId: null,
+    sectionName: null,
+    summary: `تحديث تعليمات جدول الامتحانات (${scopeKey === 'default' ? 'الافتراضية لجميع الامتحانات' : cleanTitle})`,
+    actor: params.actor,
+  });
+
+  return saved;
+}
+
 
 export async function archiveExamScheduleGroup(params: {
   academicYearId: number;

@@ -4,6 +4,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   ShieldCheck,
   User,
@@ -14,7 +15,10 @@ import {
   setAdminSessionToken,
   setFirebaseIdToken,
 } from '../lib/api.ts';
-import { googleAdminGateSignIn } from '../lib/firebase.ts';
+import {
+  getCurrentFirebaseGoogleEmail,
+  googleAdminGateSignIn,
+} from '../lib/firebase.ts';
 import type { AdminUser, SchoolSettings } from '../types/school.ts';
 
 interface AdminLoginProps {
@@ -27,10 +31,78 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [pendingGoogle, setPendingGoogle] = useState<{
+    email: string;
+    uid: string;
+    idToken: string;
+  } | null>(null);
+  const [requiresRebindCode, setRequiresRebindCode] = useState(false);
+  const [rebindSecretCode, setRebindSecretCode] = useState('');
+  const [firstTimeGoogleStep, setFirstTimeGoogleStep] = useState<{
+    username: string;
+    fullName: string;
+    role?: string;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const completePasswordAndGoogleLogin = async (
+    gAuth: { email: string; uid: string; idToken: string },
+    secretCode?: string
+  ) => {
+    const data = await apiFetch<{
+      ok: boolean;
+      admin?: AdminUser;
+      sessionToken?: string;
+    }>('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: username.trim(),
+        password,
+        googleIdToken: gAuth.idToken,
+        googleEmail: gAuth.email,
+        googleUid: gAuth.uid,
+        ...(secretCode?.trim() ? { securityCode: secretCode.trim() } : {}),
+      }),
+    });
+    if (data.sessionToken) {
+      setAdminSessionToken(data.sessionToken);
+    }
+    setFirebaseIdToken(gAuth.idToken);
+    if (data.admin) {
+      onSuccess(data.admin);
+    }
+  };
+
+  const runGoogleSelectAndComplete = async () => {
+    setError(null);
+    setPendingNotice(null);
+    setLoading(true);
+    try {
+      const gRes = await googleAdminGateSignIn();
+      const chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
+      setPendingGoogle(chosen);
+      setRequiresRebindCode(false);
+      setRebindSecretCode('');
+      await completePasswordAndGoogleLogin(chosen);
+    } catch (err: any) {
+      if (err instanceof ApiError && err.data?.requiresSecretCode) {
+        setRequiresRebindCode(true);
+      }
+      const msg = String(err?.message || '');
+      if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
+        setPendingNotice(
+          'اضغط على زر «عرض حسابات Google والمتابعة بالربط» أدناه لاختيار حساب Google وإتمام التسجيل.'
+        );
+      } else {
+        setError(msg || 'تعذر التحقق من حساب Google.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -38,25 +110,95 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     setPendingNotice(null);
     setLoading(true);
     try {
-      const data = await apiFetch<{ admin: AdminUser; sessionToken?: string }>(
-        '/api/admin/login',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            username: username.trim(),
-            password,
-          }),
+      if (requiresRebindCode) {
+        if (pendingGoogle) {
+          await completePasswordAndGoogleLogin(pendingGoogle, rebindSecretCode);
+          return;
         }
-      );
-      if (data.sessionToken) {
-        setAdminSessionToken(data.sessionToken);
+        const activeEmail = getCurrentFirebaseGoogleEmail();
+        if (activeEmail) {
+          const data = await apiFetch<{
+            ok: boolean;
+            admin?: AdminUser;
+            sessionToken?: string;
+          }>('/api/admin/login', {
+            method: 'POST',
+            body: JSON.stringify({
+              username: username.trim(),
+              password,
+              activeGoogleEmail: activeEmail,
+              securityCode: rebindSecretCode.trim(),
+            }),
+          });
+          if (data.sessionToken) setAdminSessionToken(data.sessionToken);
+          if (data.admin) onSuccess(data.admin);
+          return;
+        }
       }
-      onSuccess(data.admin);
+
+      const activeGoogleEmail = getCurrentFirebaseGoogleEmail();
+      const preCheck = await apiFetch<{
+        ok: boolean;
+        requiresFirstTimeGoogleBinding?: boolean;
+        requiresGoogleVerification?: boolean;
+        hasLinkedGoogle?: boolean;
+        username?: string;
+        fullName?: string;
+        role?: string;
+        admin?: AdminUser;
+        sessionToken?: string;
+      }>('/api/admin/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+          ...(activeGoogleEmail ? { activeGoogleEmail } : {}),
+        }),
+      });
+
+      if (preCheck.ok && preCheck.admin) {
+        if (preCheck.sessionToken) {
+          setAdminSessionToken(preCheck.sessionToken);
+        }
+        onSuccess(preCheck.admin);
+        return;
+      }
+
+      if (preCheck.requiresFirstTimeGoogleBinding || preCheck.requiresGoogleVerification) {
+        setFirstTimeGoogleStep({
+          username: preCheck.username || username.trim(),
+          fullName: preCheck.fullName || username.trim(),
+          role: preCheck.role,
+        });
+        setPendingNotice(
+          'عند التسجيل لأول مرة يجب ربط حسابك بحساب Google — يرجى اختيار حساب Google الخاص بك للمتابعة.'
+        );
+        const gRes = await googleAdminGateSignIn();
+        const chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
+        setPendingGoogle(chosen);
+        setPendingNotice(null);
+        await completePasswordAndGoogleLogin(chosen);
+      }
     } catch (err: any) {
-      setError(err?.message || 'تعذر تسجيل الدخول.');
+      setPendingNotice(null);
+      if (err instanceof ApiError && err.data?.requiresSecretCode) {
+        setRequiresRebindCode(true);
+      }
+      const msg = String(err?.message || '');
+      if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
+        setPendingNotice(
+          'اضغط على زر «عرض حسابات Google والمتابعة بالربط» أدناه لاختيار حساب Google وإتمام أول تسجيل دخول.'
+        );
+      } else {
+        setError(msg || 'تعذر تسجيل الدخول.');
+      }
     } finally {
       setLoading(false);
     }
+  };
+
+  const handlePickDifferentGoogle = async () => {
+    await runGoogleSelectAndComplete();
   };
 
   const handleGoogleSignIn = async () => {
@@ -105,7 +247,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
               تسجيل دخول الإدارة والمدرسين
             </h1>
             <p className="text-xs text-slate-500">
-              {settings.schoolName} — لوحة الإدارة والتحكم المدرسي
+              {settings.schoolName} — يرتبط الحساب بحساب Google عند التسجيل لأول مرة فقط
             </p>
           </div>
         </div>
@@ -122,7 +264,13 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
                 autoComplete="username"
                 dir="ltr"
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  setRequiresRebindCode(false);
+                  setFirstTimeGoogleStep(null);
+                  setPendingGoogle(null);
+                  setRebindSecretCode('');
+                }}
                 placeholder="أدخل اسم المستخدم"
                 className="w-full min-h-[44px] px-4 py-2.5 pr-10 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 bg-white"
                 required
@@ -144,7 +292,10 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
                 autoComplete="current-password"
                 dir="ltr"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setFirstTimeGoogleStep(null);
+                }}
                 placeholder="••••••••"
                 className="w-full min-h-[44px] px-4 py-2.5 pl-11 pr-10 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 bg-white"
                 required
@@ -162,6 +313,74 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
               </button>
             </div>
           </div>
+
+          {firstTimeGoogleStep && !requiresRebindCode && (
+            <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 space-y-2.5">
+              <div className="space-y-1">
+                <p className="text-xs font-extrabold text-[#0B1F3A]">
+                  ربط حساب Google (مطلوب عند أول تسجيل دخول فقط)
+                </p>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  مرحباً <strong className="text-[#0B1F3A]">{firstTimeGoogleStep.fullName}</strong>، لإتمام تسجيل الدخول لأول مرة يرجى اختيار حساب Google الخاص بك للمتابعة والربط الدائم.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void runGoogleSelectAndComplete()}
+                className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white font-bold text-xs sm:text-sm rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <svg className="w-4 h-4 shrink-0 bg-white rounded-full p-0.5" viewBox="0 0 48 48" aria-hidden="true">
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                </svg>
+                <span>عرض حسابات Google والمتابعة بالربط</span>
+              </button>
+            </div>
+          )}
+
+          {requiresRebindCode && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5">
+              {pendingGoogle && (
+                <div className="flex items-center justify-between gap-2 text-xs text-amber-950">
+                  <span>
+                    الحساب المختار: <strong dir="ltr" className="font-mono">{pendingGoogle.email}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handlePickDifferentGoogle()}
+                    className="font-extrabold text-[#1E4E8C] hover:underline cursor-pointer"
+                  >
+                    تغيير حساب Google
+                  </button>
+                </div>
+              )}
+              <div className="space-y-1">
+                <label
+                  htmlFor="admin-rebind-secret-code"
+                  className="block text-xs font-extrabold text-[#0B1F3A]"
+                >
+                  رمز الدخول الخاص لتغيير الحساب المرتبط
+                </label>
+                <div className="relative">
+                  <input
+                    id="admin-rebind-secret-code"
+                    type="password"
+                    dir="ltr"
+                    value={rebindSecretCode}
+                    onChange={(e) => setRebindSecretCode(e.target.value)}
+                    placeholder="أدخل رمز الدخول الخاص"
+                    className="w-full min-h-[42px] px-3 py-2 pr-9 text-sm font-mono rounded-lg border border-amber-400 bg-white focus:border-[#0B1F3A]"
+                    required
+                  />
+                  <KeyRound className="w-4 h-4 text-amber-700 absolute right-3 top-3 pointer-events-none" />
+                </div>
+              </div>
+            </div>
+          )}
 
           {pendingNotice && (
             <div
@@ -188,13 +407,19 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
             className="w-full min-h-[44px] flex items-center justify-center gap-2 py-3 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white font-bold text-sm rounded-lg transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
           >
             <Lock className="w-4 h-4 text-[#C59B27]" />
-            <span>{loading ? 'جاري التحقق...' : 'دخول إلى لوحة التحكم'}</span>
+            <span>
+              {loading
+                ? 'جاري التحقق...'
+                : requiresRebindCode
+                  ? 'تأكيد الرمز وتغيير الربط والدخول'
+                  : 'تسجيل الدخول'}
+            </span>
           </button>
         </form>
 
         <div className="relative flex items-center py-0.5">
           <div className="flex-grow border-t border-slate-200" />
-          <span className="mx-3 shrink text-xs font-semibold text-slate-400">أو عبر حساب Google المعتمد</span>
+          <span className="mx-3 shrink text-xs font-semibold text-slate-400">أو عبر حساب Google المربوط مسبقاً</span>
           <div className="flex-grow border-t border-slate-200" />
         </div>
 
@@ -222,7 +447,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
               d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
             />
           </svg>
-          <span>{googleLoading ? 'جاري التحقق من Google...' : 'المتابعة باستخدام Google'}</span>
+          <span>{googleLoading ? 'جاري التحقق من Google...' : 'الدخول المباشر بحساب Google المربوط'}</span>
         </button>
 
         <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">

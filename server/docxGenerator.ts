@@ -593,7 +593,7 @@ function buildSingleExamReportSection(card: PublicReportCard) {
 
   const dataRows = card.rows.map((r, idx) => {
     const bg = idx % 2 === 0 ? 'FFFFFF' : 'F8FAFC';
-    const isFail = r.score < 50;
+    const isFail = r.score !== null && r.score < 50;
     return new TableRow({
       cantSplit: true,
       height: { value: 380, rule: HeightRule.ATLEAST },
@@ -607,7 +607,7 @@ function buildSingleExamReportSection(card: PublicReportCard) {
           align: AlignmentType.RIGHT,
           padV: 36,
         }),
-        makeTableCell(String(r.score), {
+        makeTableCell(r.score !== null ? String(r.score) : '', {
           widthDxa: scoreW,
           bg,
           size: 18,
@@ -615,10 +615,10 @@ function buildSingleExamReportSection(card: PublicReportCard) {
           color: isFail ? 'B91C1C' : '0B1F3A',
           padV: 36,
         }),
-        makeTableCell(r.rating || '—', { widthDxa: ratingW, bg, size: 16, padV: 36 }),
+        makeTableCell(r.rating || '', { widthDxa: ratingW, bg, size: 16, padV: 36 }),
         ...(hasNotes
           ? [
-              makeTableCell(r.notes || '—', {
+              makeTableCell(r.notes || '', {
                 widthDxa: notesW,
                 bg,
                 size: 15,

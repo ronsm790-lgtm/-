@@ -30,6 +30,7 @@ import {
   verifyStudentSessionToken,
   type AdminRequest,
 } from './server/auth.ts';
+import { resolveStaffPasswordLoginRequirement } from './src/lib/staffAuthRules.ts';
 import { registerInfrastructureRoutes } from './server/adminInfrastructureRoutes.ts';
 import {
   deleteFirestoreAnnouncement,
@@ -377,7 +378,7 @@ function requireAdmin(req: AdminRequest, res: Response, next: NextFunction): voi
 
 function requireOwner(req: AdminRequest, res: Response, next: NextFunction): void {
   if (!req.admin || req.admin.role !== 'owner') {
-    res.status(403).json({ error: 'هذه العملية حصرية لحساب المالك الأساسي فقط.' });
+    res.status(403).json({ error: 'هذه العملية حصرية لحساب المدير فقط.' });
     return;
   }
   next();
@@ -1049,6 +1050,7 @@ async function startServer() {
         overallQualification,
         subjectExemptions,
         overallExemption,
+        allowEmptyCard: true,
       });
 
       if (!allReport) {
@@ -1123,6 +1125,7 @@ async function startServer() {
         activeLink && activeLink.examId === exam.id && activeLink.subjectId
           ? activeLink.subjectId
           : null,
+      allowEmptyCard: true,
     });
 
     if (!report) {
@@ -1212,6 +1215,7 @@ async function startServer() {
         overallQualification: isMinisterial ? listGrade6OverallQualifications(yearId, studentRow.id)[0] ?? null : null,
         subjectExemptions: !isMinisterial ? listSubjectExemptions(yearId, studentRow.id) : [],
         overallExemption: !isMinisterial ? listOverallExemptions(yearId, studentRow.id)[0] ?? null : null,
+        allowEmptyCard: true,
       });
       if (!card) {
         res.status(404).json({ error: 'لا توجد نتائج منشورة لتصديرها.' });
@@ -1246,6 +1250,7 @@ async function startServer() {
       settings,
       filterSubjectId:
         activeLink && activeLink.examId === targetExam.id && activeLink.subjectId ? activeLink.subjectId : null,
+      allowEmptyCard: true,
     });
     if (!single) {
       res.status(404).json({ error: 'النتائج غير منشورة لهذا الامتحان.' });
@@ -1476,7 +1481,7 @@ async function startServer() {
           )
           .run(
             'admin2026',
-            'مدير النظام والمالك الأساسي',
+            'المدير',
             hash,
             salt,
             JSON.stringify(OWNER_DEFAULT_PERMISSIONS)
@@ -1520,18 +1525,49 @@ async function startServer() {
       return;
     }
 
-    let googleEmail: string | null = null;
+    let incomingGoogleEmail = String(req.body?.googleEmail ?? '').trim().toLowerCase();
     if (googleIdToken) {
       const googleCheck = await verifyFirebaseGoogleToken(googleIdToken);
       if (googleCheck.verified && googleCheck.email) {
-        googleEmail = googleCheck.email;
+        incomingGoogleEmail = googleCheck.email.trim().toLowerCase();
       }
+    }
+    const activeSessionGoogleEmail = String(req.body?.activeGoogleEmail ?? '').trim().toLowerCase();
+    const existingGoogleEmail = row.google_email ? String(row.google_email).trim().toLowerCase() : null;
+
+    const resolution = resolveStaffPasswordLoginRequirement({
+      existingGoogleEmail,
+      incomingGoogleEmail,
+      activeSessionGoogleEmail,
+      securityCode: req.body?.securityCode ? String(req.body.securityCode) : '',
+    });
+
+    if (resolution.status === 'require_first_time_binding') {
+      res.json({
+        ok: false,
+        requiresFirstTimeGoogleBinding: true,
+        requiresGoogleVerification: true,
+        hasLinkedGoogle: false,
+        username: String(row.username),
+        fullName: String(row.full_name),
+        role: String(row.role),
+      });
+      return;
+    }
+
+    if (resolution.status === 'blocked') {
+      res.status(403).json({
+        error: resolution.message,
+        reason: resolution.reason,
+        requiresSecretCode: true,
+      });
+      return;
     }
 
     clearLoginRateLimit(req, normalizedUsername);
-    if (googleEmail) {
+    if (resolution.status === 'allow_bound' && (resolution.action === 'bind_new' || resolution.action === 'rebound')) {
       db.prepare("UPDATE admins SET last_login_at = datetime('now'), google_email = ? WHERE id = ?").run(
-        googleEmail,
+        resolution.nextGoogleEmail,
         Number(row.id)
       );
     } else {
@@ -1662,7 +1698,7 @@ async function startServer() {
       role: updatedAdmin.role,
     });
     setSessionCookie(req, res, freshToken);
-    recordAuditLog(updatedAdmin.username, 'UPDATE_OWNER_CREDENTIALS', 'admin', updatedAdmin.id, 'تحديث اسم المستخدم أو كلمة مرور المالك');
+    recordAuditLog(updatedAdmin.username, 'UPDATE_OWNER_CREDENTIALS', 'admin', updatedAdmin.id, 'تحديث اسم المستخدم أو كلمة مرور المدير');
     triggerAutoBackupSnapshot(true);
     res.json({ ok: true, admin: updatedAdmin, sessionToken: freshToken });
   });
@@ -8796,7 +8832,7 @@ async function startServer() {
       return;
     }
     if (target.role === 'owner') {
-      res.status(403).json({ error: 'لا يمكن تعديل صلاحيات أو تعطيل المالك الأساسي من هذه الواجهة.' });
+      res.status(403).json({ error: 'لا يمكن تعديل صلاحيات أو تعطيل حساب المدير من هذه الواجهة.' });
       return;
     }
 
@@ -8928,7 +8964,7 @@ async function startServer() {
       return;
     }
     if (target.role === 'owner') {
-      res.status(403).json({ error: 'يُحظر حذف حساب المالك الأساسي.' });
+      res.status(403).json({ error: 'يُحظر حذف حساب المدير.' });
       return;
     }
     db.prepare('DELETE FROM admins WHERE id = ?').run(id);

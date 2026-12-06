@@ -19,6 +19,10 @@ import {
 import { ApiError } from './apiError.ts';
 import { db } from './firebase.ts';
 import {
+  evaluateStaffGoogleBinding,
+  resolveStaffPasswordLoginRequirement,
+} from './staffAuthRules.ts';
+import {
   base64ToUtf8,
   decodeJwtPayloadUnsafe,
   deriveDeterministicStudentId,
@@ -192,7 +196,7 @@ function assertManager(admin: StoredAdminRecord): void {
 
 function assertOwner(admin: StoredAdminRecord): void {
   if (admin.role !== 'owner') {
-    throw new ApiError('هذه الصلاحية محصورة بالمالك الأساسي للنظام فقط.', 403);
+    throw new ApiError('هذه الصلاحية محصورة بالمدير فقط.', 403);
   }
 }
 
@@ -427,6 +431,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         subjectExemptions: exemptions.subjectExemptions.filter((e) => e.studentId === student!.id),
         overallExemption:
           exemptions.overallExemptions.find((e) => e.studentId === student!.id) ?? null,
+        allowEmptyCard: true,
       });
 
       if (!allReport) {
@@ -476,6 +481,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       allGrades: grades,
       settings: effectiveSettings,
       filterSubjectId,
+      allowEmptyCard: true,
     });
 
     if (!report) {
@@ -642,7 +648,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         found = {
           id: maxId + 1,
           username: 'admin2026',
-          fullName: 'مدير النظام والمالك الأساسي',
+          fullName: 'المدير',
           role: 'owner',
           isActive: true,
           passwordSalt: salt,
@@ -654,9 +660,10 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
           lastLoginAt: new Date().toISOString(),
         };
         await saveStoredAdmin(found).catch(() => {});
-      } else if (!found.isActive || found.role !== 'owner') {
+      } else if (!found.isActive || found.role !== 'owner' || found.fullName.includes('المالك')) {
         found = {
           ...found,
+          fullName: found.fullName.includes('المالك') ? 'المدير' : found.fullName,
           role: 'owner',
           isActive: true,
           permissions: { ...OWNER_DEFAULT_PERMISSIONS },
@@ -677,7 +684,71 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       }
     }
 
+    // Mandatory Google account binding on first login for teachers, supervisors, and manager
+    const googleIdToken = String(body.googleIdToken || '').trim();
+    const tokenPayload = googleIdToken ? decodeJwtPayloadUnsafe(googleIdToken) : null;
+    const incomingGoogleEmail = String(
+      tokenPayload?.email || body.googleEmail || ''
+    )
+      .trim()
+      .toLowerCase();
+    const incomingGoogleUid = String(
+      tokenPayload?.sub || tokenPayload?.user_id || body.googleUid || ''
+    ).trim();
+    const activeSessionGoogleEmail = String(body.activeGoogleEmail || '').trim().toLowerCase();
+
+    const resolution = resolveStaffPasswordLoginRequirement({
+      existingGoogleEmail: found.googleEmail,
+      incomingGoogleEmail,
+      activeSessionGoogleEmail,
+      securityCode: body.securityCode ? String(body.securityCode) : '',
+    });
+
+    if (resolution.status === 'require_first_time_binding') {
+      return {
+        ok: false,
+        requiresFirstTimeGoogleBinding: true,
+        requiresGoogleVerification: true,
+        hasLinkedGoogle: false,
+        username: found.username,
+        fullName: found.fullName,
+        role: found.role,
+      } as T;
+    }
+
+    if (resolution.status === 'blocked') {
+      throw new ApiError(resolution.message, 403, {
+        reason: resolution.reason,
+        requiresSecretCode: true,
+      });
+    }
+
+    if (resolution.status === 'allow_bound' && (resolution.action === 'bind_new' || resolution.action === 'rebound')) {
+      found = {
+        ...found,
+        googleEmail: resolution.nextGoogleEmail,
+      };
+      await saveStoredAdmin(found).catch(() => {});
+    }
+
     const sessionToken = await createFirestoreSession(found);
+    const key = found.username.trim().toLowerCase();
+    const effectiveGoogleEmail = resolution.nextGoogleEmail || found.googleEmail || null;
+    await setDoc(
+      doc(db, 'users', `staff_${key}`),
+      {
+        id: `staff_${key}`,
+        role: found.role === 'owner' ? 'admin' : found.role === 'supervisor' ? 'assistant' : 'teacher',
+        fullName: found.fullName,
+        username: key,
+        isActive: true,
+        ...(effectiveGoogleEmail ? { linkedGoogleEmail: effectiveGoogleEmail } : {}),
+        ...(incomingGoogleUid ? { linkedGoogleUid: incomingGoogleUid } : {}),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch(() => {});
+
     const structure = await loadSchoolStructure();
     const uiAdmin = hydrateAdminForUi(found, structure);
     await appendAuditLogToFirestore({
@@ -685,7 +756,10 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       action: 'login',
       entityType: 'admin_session',
       entityId: found.username,
-      summary: `تسجيل دخول ${found.fullName} مباشرة عبر Firestore`,
+      summary:
+        resolution.status === 'allow_bound' && resolution.action === 'bind_new'
+          ? `أول تسجيل دخول وربط حساب ${found.fullName} بحساب Google (${effectiveGoogleEmail})`
+          : `تسجيل دخول ${found.fullName}${effectiveGoogleEmail ? ` (${effectiveGoogleEmail})` : ''}`,
     });
 
     return {
@@ -709,7 +783,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (!matchedAdmin) {
       await recordGoogleAccessRequest({ email, displayName, uid });
       throw new ApiError(
-        `الحساب (${email}) غير مرتبط بحساب إداري معتمد بعد. تم تسجيل طلب الموافقة تلقائياً للمالك الأساسي.`,
+        `الحساب (${email}) غير مرتبط بحساب إداري معتمد بعد. يرجى تسجيل الدخول باسم المستخدم وكلمة المرور أولاً لربطه بحساب Google، أو انتظار موافقة المدير.`,
         403,
         { pendingApproval: true }
       );
@@ -791,6 +865,63 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     return { ok: true } as T;
   }
 
+  if (path === '/api/admin/my-google-link' && method === 'PUT') {
+    const admin = await requireAuthenticatedAdmin(options);
+    const idToken = String(body.idToken || '').trim();
+    const tokenPayload = idToken ? decodeJwtPayloadUnsafe(idToken) : null;
+    const incomingEmail = String(
+      tokenPayload?.email || body.googleEmail || ''
+    )
+      .trim()
+      .toLowerCase();
+    const incomingUid = String(
+      tokenPayload?.sub || tokenPayload?.user_id || body.googleUid || ''
+    ).trim();
+
+    const binding = evaluateStaffGoogleBinding({
+      existingGoogleEmail: admin.googleEmail,
+      incomingGoogleEmail: incomingEmail,
+      securityCode: body.securityCode ? String(body.securityCode) : '',
+    });
+
+    if (!binding.ok) {
+      throw new ApiError(binding.message, 403, {
+        reason: binding.reason,
+        requiresSecretCode:
+          binding.reason === 'mismatch_requires_code' ||
+          binding.reason === 'invalid_secret_code',
+      });
+    }
+
+    const updated: StoredAdminRecord = {
+      ...admin,
+      googleEmail: binding.nextGoogleEmail,
+    };
+    await saveStoredAdmin(updated);
+
+    const key = updated.username.trim().toLowerCase();
+    await setDoc(
+      doc(db, 'users', `staff_${key}`),
+      {
+        id: `staff_${key}`,
+        role: updated.role === 'owner' ? 'admin' : updated.role === 'supervisor' ? 'assistant' : 'teacher',
+        fullName: updated.fullName,
+        username: key,
+        isActive: true,
+        linkedGoogleEmail: binding.nextGoogleEmail,
+        ...(incomingUid ? { linkedGoogleUid: incomingUid } : {}),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch(() => {});
+
+    const structure = await loadSchoolStructure();
+    return {
+      ok: true,
+      admin: hydrateAdminForUi(updated, structure),
+    } as T;
+  }
+
   if (path === '/api/admin/owner-credentials' && method === 'PUT') {
     const admin = await requireAuthenticatedAdmin(options);
     assertOwner(admin);
@@ -800,7 +931,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
     const ok = await verifyPasswordHash(currentPassword, admin.passwordSalt, admin.passwordHash);
     if (!ok) {
-      throw new ApiError('كلمة المرور الحالية للمالك غير صحيحة.', 400);
+      throw new ApiError('كلمة المرور الحالية للمدير غير صحيحة.', 400);
     }
     if (newUsername.length < 3) {
       throw new ApiError('اسم المستخدم الجديد يجب أن يكون 3 أحرف على الأقل.', 400);
@@ -1419,7 +1550,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const target = await findStoredAdminById(targetId);
     if (!target) throw new ApiError('الحساب غير موجود.', 404);
     if (target.role === 'owner' && admin.role !== 'owner') {
-      throw new ApiError('لا يمكن تعديل بيانات المدير الأساسي للنظام.', 403);
+      throw new ApiError('لا يمكن تعديل بيانات المدير للنظام.', 403);
     }
 
     let salt = target.passwordSalt;
@@ -1438,8 +1569,16 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         : target.googleEmail ?? null;
 
     if (target.googleEmail && nextGoogleEmail && target.googleEmail !== nextGoogleEmail) {
-      if (body.securityCode !== '1004LOM15760005606') {
-        throw new ApiError('هذا الحساب مربوط بحساب Google آخر. إذا أردت تغييره وربطه بالحساب الحالي، يرجى إدخال رمز الدخول الخاص.', 403);
+      const binding = evaluateStaffGoogleBinding({
+        existingGoogleEmail: target.googleEmail,
+        incomingGoogleEmail: nextGoogleEmail,
+        securityCode: body.securityCode ? String(body.securityCode) : '',
+      });
+      if (!binding.ok) {
+        throw new ApiError(binding.message, 403, {
+          reason: binding.reason,
+          requiresSecretCode: true,
+        });
       }
     }
 
@@ -1514,7 +1653,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const target = await findStoredAdminById(targetId);
     if (!target) throw new ApiError('الحساب غير موجود.', 404);
     if (target.role === 'owner') {
-      throw new ApiError('لا يمكن حذف حساب المالك الأساسي للنظام.', 400);
+      throw new ApiError('لا يمكن حذف حساب المدير للنظام.', 400);
     }
     await deleteDoc(doc(db, 'school_admins', target.username.toLowerCase()));
     await deleteDoc(doc(db, 'users', `staff_${target.username.toLowerCase()}`)).catch(() => {});
@@ -5050,8 +5189,16 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (!targetAdmin) throw new ApiError('الحساب غير موجود.', 404);
     const newEmail = body.googleEmail ? String(body.googleEmail).trim().toLowerCase() : null;
     if (targetAdmin.googleEmail && newEmail && targetAdmin.googleEmail !== newEmail) {
-      if (body.securityCode !== '1004LOM15760005606') {
-        throw new ApiError('هذا الحساب مربوط بحساب Google آخر. إذا أردت تغييره وربطه بالحساب الحالي، يرجى إدخال رمز الدخول الخاص.', 403);
+      const binding = evaluateStaffGoogleBinding({
+        existingGoogleEmail: targetAdmin.googleEmail,
+        incomingGoogleEmail: newEmail,
+        securityCode: body.securityCode ? String(body.securityCode) : '',
+      });
+      if (!binding.ok) {
+        throw new ApiError(binding.message, 403, {
+          reason: binding.reason,
+          requiresSecretCode: true,
+        });
       }
     }
     await saveStoredAdmin({

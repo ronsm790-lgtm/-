@@ -761,7 +761,7 @@ function AdminDashboardInner({
   );
 
   const roleLabel = isOwner
-    ? 'المدير الأساسي (صلاحيات كاملة)'
+    ? 'المدير'
     : isTeacher
       ? 'الأستاذ (مدرس مادة)'
       : 'معاون المدير (صلاحيات مخصصة)';

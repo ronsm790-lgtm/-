@@ -455,7 +455,7 @@ function renderIraqiCardPage(doc: PDFKit.PDFDocument, card: AllPublishedReportCa
   curY += hdrH;
 
   const rowH = Math.min(24, Math.max(19, Math.floor((pageH - curY - 90) / Math.max(card.iraqiRows.length + 1, 8))));
-  const fmt = (v: number | null | undefined) => (v !== null && v !== undefined ? String(v) : '—');
+  const fmt = (v: number | null | undefined) => (v !== null && v !== undefined ? String(v) : '');
 
   card.iraqiRows.forEach((r, idx) => {
     const isExempt = Boolean(r.isIndividualExempt || r.isGeneralExempt);
@@ -645,19 +645,19 @@ function renderSingleExamCardPage(doc: PDFKit.PDFDocument, card: PublicReportCar
     const vals: Record<string, string> = {
       seq: String(r.sequence),
       subject: r.subjectName,
-      score: String(r.score),
+      score: r.score !== null && r.score !== undefined ? String(r.score) : '',
       rating: r.rating,
-      notes: r.notes || '—',
+      notes: r.notes || '',
     };
     let rx = margin + contentW;
     for (const c of cols) {
       rx -= c.w;
-      drawCell(doc, rx, curY, c.w, rowH, vals[c.key] ?? '—', {
+      drawCell(doc, rx, curY, c.w, rowH, vals[c.key] ?? '', {
         bg,
         border: '#64748B',
         fontSize: 8.8,
         bold: c.key === 'subject' || c.key === 'score',
-        color: c.key === 'score' && r.score < 50 ? '#B91C1C' : '#0B1F3A',
+        color: c.key === 'score' && r.score !== null && r.score < 50 ? '#B91C1C' : '#0B1F3A',
         align: c.key === 'subject' || c.key === 'notes' ? 'right' : 'center',
       });
     }

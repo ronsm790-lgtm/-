@@ -176,8 +176,18 @@ export function buildPublicReportCard(params: {
   subjects: Subject[];
   grades: GradeRecord[];
   settings: SchoolSettings;
+  allowEmptyCard?: boolean;
 }): PublicReportCard | null {
-  const { student, className, sectionName, exam, subjects, grades, settings } = params;
+  const {
+    student,
+    className,
+    sectionName,
+    exam,
+    subjects,
+    grades,
+    settings,
+    allowEmptyCard = false,
+  } = params;
 
   // Strictly filter ONLY published grades for this exact student and this exact exam
   const publishedGrades = grades.filter(
@@ -188,7 +198,7 @@ export function buildPublicReportCard(params: {
       g.score !== null
   );
 
-  if (publishedGrades.length === 0) {
+  if (!allowEmptyCard && publishedGrades.length === 0) {
     return null;
   }
 
@@ -205,7 +215,7 @@ export function buildPublicReportCard(params: {
     subjectId: number;
     subjectName: string;
     maxScore: number | null;
-    score: number;
+    score: number | null;
     rating: string;
     notes: string;
     publishedAt: string | null;
@@ -213,20 +223,33 @@ export function buildPublicReportCard(params: {
 
   for (const subj of orderedSubjects) {
     const g = gradeBySubject.get(subj.id);
-    if (!g || g.score === null) continue;
+    const hasScore = Boolean(g && g.score !== null);
+    if (!hasScore) {
+      if (!allowEmptyCard) continue;
+      if (!subj.isActive) continue;
+      const classOk = subj.classId === null || subj.classId === student.classId;
+      const sectionOk = subj.sectionId === null || subj.sectionId === student.sectionId;
+      if (!classOk || !sectionOk) continue;
+    }
+
+    const scoreVal = g && g.score !== null ? g.score : null;
     const maxScore = subj.maxScore > 0 ? subj.maxScore : null;
     rawRows.push({
       subjectId: subj.id,
       subjectName: subj.name,
       maxScore,
-      score: g.score,
-      rating: maxScore ? computeIraqiRating(g.score, maxScore) : '—',
-      notes: (g.notes || '').trim(),
-      publishedAt: g.publishedAt,
+      score: scoreVal,
+      rating: scoreVal !== null ? (maxScore ? computeIraqiRating(scoreVal, maxScore) : '—') : '',
+      notes: g ? (g.notes || '').trim() : '',
+      publishedAt: g ? g.publishedAt : null,
     });
   }
 
-  if (rawRows.length === 0) {
+  const scoredRows = rawRows.filter(
+    (r): r is typeof r & { score: number } => r.score !== null
+  );
+
+  if (rawRows.length === 0 || (!allowEmptyCard && scoredRows.length === 0)) {
     return null;
   }
 
@@ -240,19 +263,29 @@ export function buildPublicReportCard(params: {
     maxScore: r.maxScore,
     score: r.score,
     rating: r.rating,
-    ...(hasNotesColumn ? { notes: r.notes || '—' } : {}),
+    ...(hasNotesColumn ? { notes: r.notes || (r.score === null ? '' : '—') } : {}),
   }));
 
-  const totalScore = Math.round(rawRows.reduce((acc, r) => acc + r.score, 0) * 100) / 100;
-  const allHaveMax = rawRows.every((r) => r.maxScore !== null && r.maxScore > 0);
-  const totalMaxScore = allHaveMax
-    ? rawRows.reduce((acc, r) => acc + (r.maxScore ?? 0), 0)
-    : null;
-  const average = Math.round((totalScore / rawRows.length) * 100) / 100;
-  const overallRating =
-    totalMaxScore && totalMaxScore > 0
-      ? computeIraqiRating(totalScore, totalMaxScore)
-      : '—';
+  let summary: PublicReportCard['summary'] = null;
+  if (scoredRows.length > 0) {
+    const totalScore = Math.round(scoredRows.reduce((acc, r) => acc + r.score, 0) * 100) / 100;
+    const allHaveMax = scoredRows.every((r) => r.maxScore !== null && r.maxScore > 0);
+    const totalMaxScore = allHaveMax
+      ? scoredRows.reduce((acc, r) => acc + (r.maxScore ?? 0), 0)
+      : null;
+    const average = Math.round((totalScore / scoredRows.length) * 100) / 100;
+    const overallRating =
+      totalMaxScore && totalMaxScore > 0
+        ? computeIraqiRating(totalScore, totalMaxScore)
+        : '—';
+    summary = {
+      subjectCount: scoredRows.length,
+      totalScore,
+      totalMaxScore,
+      average,
+      overallRating,
+    };
+  }
 
   const latestPublishedAt = rawRows
     .map((r) => r.publishedAt)
@@ -282,13 +315,7 @@ export function buildPublicReportCard(params: {
     hasNotesColumn,
     hasMaxScoreColumn,
     rows,
-    summary: {
-      subjectCount: rows.length,
-      totalScore,
-      totalMaxScore,
-      average,
-      overallRating,
-    },
+    summary,
   };
 }
 
@@ -589,6 +616,7 @@ export function buildComputedSingleExamReportCard(params: {
   allGrades: GradeRecord[];
   settings: SchoolSettings;
   filterSubjectId?: number | null;
+  allowEmptyCard?: boolean;
 }): PublicReportCard | null {
   const effectiveSubjects = params.filterSubjectId
     ? params.subjects.filter((s) => s.id === params.filterSubjectId)
@@ -602,6 +630,7 @@ export function buildComputedSingleExamReportCard(params: {
     subjects: effectiveSubjects,
     grades: params.allGrades,
     settings: params.settings,
+    allowEmptyCard: params.allowEmptyCard,
   });
 }
 
@@ -748,6 +777,7 @@ export function buildAllPublishedReportCard(params: {
   overallQualification?: Grade6OverallQualification | null;
   subjectExemptions?: SubjectExemption[];
   overallExemption?: OverallExemption | null;
+  allowEmptyCard?: boolean;
 }): AllPublishedReportCard | null {
   const {
     student,
@@ -763,6 +793,7 @@ export function buildAllPublishedReportCard(params: {
     overallQualification = null,
     subjectExemptions = [],
     overallExemption = null,
+    allowEmptyCard = false,
   } = params;
 
   const publishedGrades = grades.filter(
@@ -781,7 +812,12 @@ export function buildAllPublishedReportCard(params: {
         overallExemption.status === 'published' &&
         overallExemption.decision === 'exempt'));
 
-  if (publishedGrades.length === 0 && !hasPublishedQualifications && !hasPublishedExemptions) {
+  if (
+    publishedGrades.length === 0 &&
+    !hasPublishedQualifications &&
+    !hasPublishedExemptions &&
+    !allowEmptyCard
+  ) {
     return null;
   }
 
@@ -814,7 +850,7 @@ export function buildAllPublishedReportCard(params: {
     }
   }
 
-  if (builtExams.length === 0 && !hasPublishedQualifications) {
+  if (builtExams.length === 0 && !hasPublishedQualifications && !allowEmptyCard) {
     return null;
   }
 
@@ -825,7 +861,7 @@ export function buildAllPublishedReportCard(params: {
   const matrixSubjects: AllPublishedReportCard['matrixSubjects'] = [];
   let seq = 1;
   for (const subj of orderedSubjects) {
-    const scoresByExam: Record<number, { score: number; rating: string; notes?: string } | undefined> = {};
+    const scoresByExam: Record<number, { score: number | null; rating: string; notes?: string } | undefined> = {};
     let hasAny = false;
     for (const ex of builtExams) {
       const found = ex.rows.find((r) => r.subjectId === subj.id);

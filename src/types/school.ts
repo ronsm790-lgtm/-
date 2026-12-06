@@ -178,6 +178,17 @@ export interface Student {
   updatedAt: string;
 }
 
+export interface ExamScheduleConfig {
+  id: string;
+  academicYearId: number;
+  scopeKey: string;
+  examTitle?: string | null;
+  instructions: string;
+  updatedBy: string;
+  updatedByName?: string;
+  updatedAt: string;
+}
+
 export interface GradeRecord {
   id: number;
   academicYearId?: number;
@@ -321,7 +332,7 @@ export interface ReportCardRow {
   subjectId: number;
   subjectName: string;
   maxScore: number | null;
-  score: number;
+  score: number | null;
   rating: string;
   notes?: string;
   isSecondRoundUpdated?: boolean;
@@ -464,7 +475,7 @@ export interface AllPublishedReportCard {
     subjectId: number;
     subjectName: string;
     maxScore: number | null;
-    scoresByExam: Record<number, { score: number; rating: string; notes?: string } | undefined>;
+    scoresByExam: Record<number, { score: number | null; rating: string; notes?: string } | undefined>;
   }>;
   iraqiRows: IraqiCardRow[];
   iraqiSummary: IraqiCardSummary;
@@ -988,6 +999,7 @@ export interface WeeklyScheduleConfig {
   lessonDurationMinutes: number;
   breakDurationMinutes: number;
   lessonsCount: number;
+  formNumber?: string;
   updatedBy: string;
   updatedAt: string;
 }

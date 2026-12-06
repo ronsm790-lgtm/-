@@ -6,6 +6,8 @@ import {
   Download,
   FolderUp,
   HardDriveDownload,
+  KeyRound,
+  Link2,
   LockKeyhole,
   RotateCcw,
   ShieldCheck,
@@ -13,9 +15,9 @@ import {
   Upload,
   UserCircle2,
 } from 'lucide-react';
-import { apiDownload, apiFetch, setAdminSessionToken } from '../../lib/api.ts';
+import { ApiError, apiDownload, apiFetch, setAdminSessionToken, setFirebaseIdToken } from '../../lib/api.ts';
 import { updateStaffAvatarInFirestore } from '../../lib/staffAvatarService.ts';
-import { uploadTeacherAvatarImage } from '../../lib/firebase.ts';
+import { googleAdminGateSignIn, uploadTeacherAvatarImage } from '../../lib/firebase.ts';
 import type { AdminUser, SchoolSettings } from '../../types/school.ts';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 
@@ -59,6 +61,15 @@ export function SettingsAndUsersTab({
   const [newPassword, setNewPassword] = useState('');
   const [changingPw, setChangingPw] = useState(false);
   const [uploadingMyAvatar, setUploadingMyAvatar] = useState(false);
+
+  // Linked Google account management (all staff: manager, supervisors, teachers)
+  const [googleRebindBusy, setGoogleRebindBusy] = useState(false);
+  const [pendingGoogleRebind, setPendingGoogleRebind] = useState<{
+    email: string;
+    uid: string;
+    idToken: string;
+  } | null>(null);
+  const [googleRebindSecretCode, setGoogleRebindSecretCode] = useState('');
 
   // Owner credentials update (username + optional password)
   const [ownerCurrentPw, setOwnerCurrentPw] = useState('');
@@ -241,11 +252,75 @@ export function SettingsAndUsersTab({
       }
       setOwnerCurrentPw('');
       setOwnerNewPw('');
-      setMessage('تم تحديث بيانات دخول المالك الأساسي وتحديث جلسة الأمان بنجاح.');
+      setMessage('تم تحديث بيانات دخول المدير وتحديث جلسة الأمان بنجاح.');
     } catch (err: any) {
-      setError(err?.message || 'تعذر تحديث بيانات دخول المالك.');
+      setError(err?.message || 'تعذر تحديث بيانات دخول المدير.');
     } finally {
       setSavingOwnerCreds(false);
+    }
+  };
+
+  const submitMyGoogleLink = async (
+    chosen: { email: string; uid: string; idToken: string },
+    secretCode?: string
+  ) => {
+    const res = await apiFetch<{ ok: boolean; admin: AdminUser }>(
+      '/api/admin/my-google-link',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          idToken: chosen.idToken,
+          googleEmail: chosen.email,
+          googleUid: chosen.uid,
+          ...(secretCode?.trim() ? { securityCode: secretCode.trim() } : {}),
+        }),
+      }
+    );
+    setFirebaseIdToken(chosen.idToken);
+    if (res.admin && onAdminUpdated) {
+      onAdminUpdated(res.admin);
+    }
+    setPendingGoogleRebind(null);
+    setGoogleRebindSecretCode('');
+    setMessage(`تم ربط حسابك بنجاح بحساب Google (${chosen.email}).`);
+  };
+
+  const handlePickAndRebindWithCodeCheck = async () => {
+    setError(null);
+    setMessage(null);
+    setGoogleRebindBusy(true);
+    let chosen: { email: string; uid: string; idToken: string } | null = null;
+    try {
+      const gRes = await googleAdminGateSignIn();
+      chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
+      await submitMyGoogleLink(chosen);
+    } catch (err: any) {
+      if (err instanceof ApiError && err.data?.requiresSecretCode && chosen) {
+        setPendingGoogleRebind(chosen);
+      }
+      const msg = String(err?.message || '');
+      if (msg.includes('popup-closed-by-user')) {
+        setError('تم إغلاق نافذة اختيار حساب Google قبل إتمام العملية.');
+      } else {
+        setError(msg || 'تعذر تغيير حساب Google المرتبط.');
+      }
+    } finally {
+      setGoogleRebindBusy(false);
+    }
+  };
+
+  const handleConfirmPendingGoogleRebind = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pendingGoogleRebind) return;
+    setError(null);
+    setMessage(null);
+    setGoogleRebindBusy(true);
+    try {
+      await submitMyGoogleLink(pendingGoogleRebind, googleRebindSecretCode);
+    } catch (err: any) {
+      setError(err?.message || 'رمز الدخول الخاص غير صحيح.');
+    } finally {
+      setGoogleRebindBusy(false);
     }
   };
 
@@ -732,6 +807,94 @@ export function SettingsAndUsersTab({
         </label>
       </section>
 
+      {/* Linked Google Account Management (Required & Editable for Manager, Supervisors, Teachers) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <SectionIconBadge icon={Link2} tone="navy" />
+            <div>
+              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
+                حساب Google المرتبط بالدخول
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {currentAdmin.googleEmail ? (
+                  <>
+                    الحساب المرتبط حالياً:{' '}
+                    <strong dir="ltr" className="font-mono text-[#1E4E8C]">
+                      {currentAdmin.googleEmail}
+                    </strong>
+                  </>
+                ) : (
+                  <span className="text-amber-800 font-bold">
+                    لا يوجد حساب Google مرتبط بعد — يرجى ربط حسابك الآن لإتمام متطلبات الأمان.
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={googleRebindBusy}
+            onClick={() => void handlePickAndRebindWithCodeCheck()}
+            className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            <Link2 className="w-4 h-4 text-[#C59B27]" />
+            <span>
+              {googleRebindBusy
+                ? 'جاري التحقق من Google...'
+                : currentAdmin.googleEmail
+                  ? 'تغيير حساب Google المرتبط'
+                  : 'ربط حساب Google الآن'}
+            </span>
+          </button>
+        </div>
+
+        {pendingGoogleRebind && (
+          <form
+            onSubmit={handleConfirmPendingGoogleRebind}
+            className="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-3"
+          >
+            <p className="text-xs font-bold text-amber-950">
+              لتغيير الربط من{' '}
+              <span dir="ltr" className="font-mono">{currentAdmin.googleEmail}</span> إلى{' '}
+              <span dir="ltr" className="font-mono">{pendingGoogleRebind.email}</span>، يرجى إدخال رمز الدخول الخاص:
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[220px]">
+                <KeyRound className="w-4 h-4 text-amber-700 absolute right-3 top-3 pointer-events-none" />
+                <input
+                  type="password"
+                  dir="ltr"
+                  value={googleRebindSecretCode}
+                  onChange={(e) => setGoogleRebindSecretCode(e.target.value)}
+                  placeholder="أدخل رمز الدخول الخاص"
+                  required
+                  className="min-h-[42px] w-full pr-9 pl-3 py-2 text-sm font-mono rounded-lg border border-amber-400 bg-white"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={googleRebindBusy}
+                className="min-h-[42px] px-4 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {googleRebindBusy ? 'جاري التبديل...' : 'تأكيد وتغيير الحساب'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingGoogleRebind(null);
+                  setGoogleRebindSecretCode('');
+                }}
+                className="min-h-[42px] px-3 py-2 bg-white border border-slate-300 text-xs font-bold rounded-lg cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
       {/* Change Own Password */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex items-center gap-3">
@@ -781,10 +944,10 @@ export function SettingsAndUsersTab({
             <SectionIconBadge icon={Crown} tone="gold" />
             <div>
               <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                تعديل بيانات دخول المالك الأساسي (اسم المستخدم وكلمة المرور)
+                تعديل بيانات دخول المدير (اسم المستخدم وكلمة المرور)
               </h3>
               <p className="text-xs text-slate-500">
-                لا تُعرض بيانات الدخول السرية في أي موضع عام. يمكنك تغيير اسم المستخدم وكلمة المرور للمالك مباشرة من هنا.
+                لا تُعرض بيانات الدخول السرية في أي موضع عام. يمكنك تغيير اسم المستخدم وكلمة المرور للمدير مباشرة من هنا.
               </p>
             </div>
           </div>
@@ -838,7 +1001,7 @@ export function SettingsAndUsersTab({
               disabled={savingOwnerCreds}
               className="min-h-[44px] px-4 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
             >
-              {savingOwnerCreds ? 'جاري التحديث...' : 'حفظ بيانات المالك'}
+              {savingOwnerCreds ? 'جاري التحديث...' : 'حفظ بيانات المدير'}
             </button>
           </form>
         </section>

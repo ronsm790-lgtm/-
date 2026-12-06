@@ -1467,7 +1467,7 @@ export function TeachersAndUsersTab({
                         {u.username}
                       </span>
                       <span className="text-xs font-semibold text-slate-600">
-                        {u.role === 'owner' ? 'المالك الأساسي (المدير)' : 'معاون / مشرف إداري'}
+                        {u.role === 'owner' ? 'المدير' : 'معاون / مشرف إداري'}
                       </span>
                       <span
                         className={`text-[11px] font-bold px-2 py-0.5 rounded ${

@@ -2,6 +2,7 @@ import type {
   AdminRole,
   AdminUser,
   DayOfWeekKey,
+  ExamScheduleConfig,
   ExamScheduleEntry,
   ExamScheduleStatus,
   ExamScheduleTypeKey,
@@ -12,6 +13,14 @@ import type {
   WeeklyScheduleEntry,
   WeeklyShiftType,
 } from '../types/school.ts';
+
+export const WEEKDAYS_SUNDAY_TO_THURSDAY: DayOfWeekKey[] = [
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+];
 
 export const DAY_OF_WEEK_ORDER: DayOfWeekKey[] = [
   'sunday',
@@ -101,6 +110,7 @@ export function buildDefaultWeeklyConfig(params: {
   classId: number;
   sectionId: number | null;
   shift?: WeeklyShiftType;
+  formNumber?: string;
 }): WeeklyScheduleConfig {
   const shift: WeeklyShiftType = params.shift ?? 'morning';
   return {
@@ -114,6 +124,7 @@ export function buildDefaultWeeklyConfig(params: {
     lessonDurationMinutes: DEFAULT_LESSON_DURATION_MINUTES,
     breakDurationMinutes: DEFAULT_BREAK_DURATION_MINUTES,
     lessonsCount: DEFAULT_LESSONS_COUNT,
+    formNumber: params.formNumber ?? '1',
     updatedBy: 'system',
     updatedAt: '',
   };
@@ -654,8 +665,8 @@ export function validateWeeklySlotInput(input: {
   subjectId: number;
   dayOfWeek: string;
   periodNumber: number;
-  startTime: string;
-  endTime: string;
+  startTime?: string;
+  endTime?: string;
 }): string | null {
   if (!input.classId || !input.subjectId) {
     return 'يرجى تحديد الصف الدراسي والمادة الدراسية.';
@@ -665,9 +676,6 @@ export function validateWeeklySlotInput(input: {
   }
   if (!Number.isInteger(input.periodNumber) || input.periodNumber < 1 || input.periodNumber > 10) {
     return 'رقم الحصة يجب أن يكون بين 1 و 10.';
-  }
-  if (!input.startTime.trim() || !input.endTime.trim()) {
-    return 'يرجى تحديد وقت بداية ونهاية الحصة.';
   }
   return null;
 }
@@ -986,3 +994,88 @@ export function formatScheduleNotificationText(params: {
     }.`,
   };
 }
+
+export function normalizeExamInstructionsScopeKey(examTitle?: string | null): string {
+  const clean = (examTitle || '').trim().replace(/\s+/g, ' ');
+  if (!clean || clean === 'default' || clean === 'عام') {
+    return 'default';
+  }
+  // Produce a deterministic ASCII slug safe for Firestore document IDs (^[a-zA-Z0-9_-]+$)
+  let hash1 = 2166136261;
+  let hash2 = 2166136261;
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean.charCodeAt(i);
+    hash1 ^= ch;
+    hash1 = Math.imul(hash1, 16777619);
+    hash2 ^= ch * (i + 1);
+    hash2 = Math.imul(hash2, 16777619);
+  }
+  const hex1 = (hash1 >>> 0).toString(36);
+  const hex2 = (hash2 >>> 0).toString(36);
+  return `exam_${hex1}_${hex2}`;
+}
+
+export function buildExamScheduleConfigId(
+  academicYearId: number,
+  examTitle?: string | null
+): string {
+  const scopeKey = normalizeExamInstructionsScopeKey(examTitle);
+  return `excfg_y${academicYearId}_${scopeKey}`;
+}
+
+export function resolveExamInstructions(
+  configs: ExamScheduleConfig[],
+  academicYearId: number,
+  examTitle?: string | null
+): string {
+  const yearConfigs = configs.filter((c) => c.academicYearId === academicYearId);
+  if (yearConfigs.length === 0) return '';
+
+  const normalizedTitle = (examTitle || '').trim().replace(/\s+/g, ' ');
+  if (normalizedTitle) {
+    const scopeKey = normalizeExamInstructionsScopeKey(normalizedTitle);
+    const exactMatch = yearConfigs.find(
+      (c) =>
+        (c.scopeKey === scopeKey ||
+          (c.examTitle || '').trim().replace(/\s+/g, ' ') === normalizedTitle) &&
+        (c.instructions || '').trim().length > 0
+    );
+    if (exactMatch) {
+      return exactMatch.instructions.trim();
+    }
+  }
+
+  const defaultMatch = yearConfigs.find(
+    (c) => c.scopeKey === 'default' && (c.instructions || '').trim().length > 0
+  );
+  return defaultMatch ? defaultMatch.instructions.trim() : '';
+}
+
+export function formatExamScheduleNotesCell(
+  entry: Pick<ExamScheduleEntry, 'status' | 'postponementReason' | 'room' | 'notes'>
+): string {
+  const parts: string[] = [];
+  if (entry.status === 'cancelled') {
+    parts.push(
+      entry.postponementReason
+        ? `ملغى (${entry.postponementReason})`
+        : 'ملغى'
+    );
+  } else if (entry.status === 'postponed') {
+    parts.push(
+      entry.postponementReason
+        ? `مؤجل (${entry.postponementReason})`
+        : 'مؤجل'
+    );
+  }
+  const roomText = (entry.room || '').trim();
+  if (roomText) {
+    parts.push(`قاعة ${roomText}`);
+  }
+  const notesText = (entry.notes || '').trim();
+  if (notesText) {
+    parts.push(notesText);
+  }
+  return parts.join(' — ');
+}
+

@@ -686,10 +686,13 @@ function normalizeAdminRecord(raw: Record<string, unknown>, docId: string): Stor
       : 'supervisor';
   const basePerms = role === 'teacher' ? TEACHER_DEFAULT_PERMISSIONS : OWNER_DEFAULT_PERMISSIONS;
   const rawPerms = (raw.permissions as Partial<AdminPermissions>) || {};
+  const rawName = String(raw.fullName || raw.username || 'مشرف').trim();
+  const normalizedFullName =
+    role === 'owner' && rawName.includes('المالك') ? 'المدير' : rawName;
   return {
     id: Number(raw.id) || deriveDeterministicStudentId(docId),
     username: String(raw.username || docId),
-    fullName: String(raw.fullName || raw.username || 'مشرف'),
+    fullName: normalizedFullName,
     role,
     isActive: raw.isActive !== false,
     passwordSalt: String(raw.passwordSalt || ''),
@@ -724,7 +727,7 @@ export async function ensureInitialOwnerExists(): Promise<void> {
         const ownerRecord: StoredAdminRecord = {
           id: 1,
           username: INITIAL_OWNER_USERNAME,
-          fullName: 'مدير النظام والمالك الأساسي',
+          fullName: 'المدير',
           role: 'owner',
           isActive: true,
           passwordSalt: INITIAL_OWNER_SALT,

@@ -965,17 +965,6 @@ export function auditTeacherAndScheduleIntegrity(params: {
           });
         }
       }
-    } else {
-      issues.push({
-        id: `sched_weekly_no_teacher_${slot.id}`,
-        code: 'WEEKLY_SLOT_NO_TEACHER',
-        severity: 'info',
-        entityType: 'weekly_schedule',
-        recordId: slot.id,
-        recordLabel: `${slot.className} ${slot.sectionName || ''} — ${DAY_OF_WEEK_LABELS[slot.dayOfWeek]} ح${slot.periodNumber}`,
-        message: `الحصة (${slot.subjectName}) يوم ${DAY_OF_WEEK_LABELS[slot.dayOfWeek]} الحصة ${slot.periodNumber} في ${slot.className}${slot.sectionName ? ` شعبة ${slot.sectionName}` : ''} بدون مدرس محدد.`,
-        canAdminOverride: true,
-      });
     }
   }
 

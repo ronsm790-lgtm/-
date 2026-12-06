@@ -695,6 +695,15 @@ export function getGoogleWorkspaceToken(): string | null {
   return cachedAccessToken;
 }
 
+export function getCurrentFirebaseGoogleEmail(): string | null {
+  try {
+    const email = auth.currentUser?.email;
+    return email && email.trim() ? email.trim().toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 export const googleGateProvider = new GoogleAuthProvider();
 googleGateProvider.setCustomParameters({ prompt: 'select_account' });
 

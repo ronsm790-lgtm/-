@@ -356,7 +356,7 @@ export function GoogleIntegrationsTab({
     } catch (err: any) {
       setError(
         err?.message ||
-          'تعذر مزامنة النسخة الاحتياطية مع Google Drive (تتطلب صلاحية المالك الأساسي وحساب Google).'
+          'تعذر مزامنة النسخة الاحتياطية مع Google Drive (تتطلب صلاحية المدير وحساب Google).'
       );
     } finally {
       setBackingUpDrive(false);

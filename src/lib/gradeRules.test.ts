@@ -1063,3 +1063,109 @@ test('isSubjectExcludedForClass excludes Computer (الحاسوب) exclusively f
   assert.equal(roster.subjects.some((s) => s.name === 'الحاسوب'), false);
 });
 
+test('buildAllPublishedReportCard with allowEmptyCard returns subjects with null un-uploaded grade cells', () => {
+  const cardNoGrades = buildAllPublishedReportCard({
+    student: sampleStudent,
+    className: 'الرابع العلمي',
+    sectionName: 'أ',
+    exams: allExams,
+    subjects,
+    grades: [],
+    settings: baseSettings,
+    allowEmptyCard: true,
+  });
+  assert.ok(cardNoGrades);
+  assert.equal(cardNoGrades.iraqiRows.length, 2);
+  assert.equal(cardNoGrades.iraqiRows[0].sem1Month1, null);
+  assert.equal(cardNoGrades.iraqiRows[0].midyear, null);
+  assert.equal(cardNoGrades.iraqiRows[0].finalGrade, null);
+
+  const partialGrades: GradeRecord[] = [
+    {
+      id: 1,
+      studentId: 1,
+      subjectId: 2,
+      examId: 1,
+      score: 93,
+      status: 'published',
+      notes: '',
+      updatedBy: 'admin',
+      updatedAt: '',
+      publishedAt: '',
+    },
+  ];
+  const cardPartial = buildAllPublishedReportCard({
+    student: sampleStudent,
+    className: 'الرابع العلمي',
+    sectionName: 'أ',
+    exams: allExams,
+    subjects,
+    grades: partialGrades,
+    settings: baseSettings,
+    allowEmptyCard: true,
+  });
+  assert.ok(cardPartial);
+  const arabic = cardPartial.iraqiRows.find((r) => r.subjectId === 2);
+  const math = cardPartial.iraqiRows.find((r) => r.subjectId === 1);
+  assert.equal(arabic?.sem1Month1, 93);
+  assert.equal(arabic?.sem1Month2, null);
+  assert.equal(math?.sem1Month1, null);
+});
+
+test('buildComputedSingleExamReportCard with allowEmptyCard preserves all class subjects and keeps un-uploaded scores null', () => {
+  const mixedSubjects: Subject[] = [
+    ...subjects,
+    { id: 99, academicYearId: 1, name: 'مادة صف آخر', maxScore: 100, displayOrder: 9, classId: 99, sectionId: null, isActive: true },
+  ];
+
+  const singleNoGrades = buildComputedSingleExamReportCard({
+    student: sampleStudent,
+    className: 'الرابع العلمي',
+    sectionName: 'أ',
+    targetExam: exam1,
+    allExams,
+    subjects: mixedSubjects,
+    allGrades: [],
+    settings: baseSettings,
+    allowEmptyCard: true,
+  });
+  assert.ok(singleNoGrades);
+  assert.equal(singleNoGrades.rows.length, 2);
+  assert.equal(singleNoGrades.rows[0].score, null);
+  assert.equal(singleNoGrades.rows[1].score, null);
+  assert.equal(singleNoGrades.summary, null);
+
+  const partialSingle = buildComputedSingleExamReportCard({
+    student: sampleStudent,
+    className: 'الرابع العلمي',
+    sectionName: 'أ',
+    targetExam: exam1,
+    allExams,
+    subjects: mixedSubjects,
+    allGrades: [
+      {
+        id: 50,
+        studentId: 1,
+        subjectId: 2,
+        examId: 1,
+        score: 88,
+        status: 'published',
+        notes: '',
+        updatedBy: 'admin',
+        updatedAt: '',
+        publishedAt: '',
+      },
+    ],
+    settings: baseSettings,
+    allowEmptyCard: true,
+  });
+  assert.ok(partialSingle);
+  assert.equal(partialSingle.rows.length, 2);
+  assert.equal(partialSingle.rows.find((r) => r.subjectId === 2)?.score, 88);
+  assert.equal(partialSingle.rows.find((r) => r.subjectId === 1)?.score, null);
+  assert.equal(partialSingle.summary?.subjectCount, 1);
+  assert.equal(partialSingle.summary?.average, 88);
+});
+
+
+

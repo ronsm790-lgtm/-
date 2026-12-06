@@ -303,6 +303,7 @@ export function loadOfflineAdminNotes(): AdminNote[] | null {
 const WEEKLY_SCHEDULES_KEY = `${KEY_PREFIX}weekly_schedules_v1`;
 const WEEKLY_SCHEDULE_CONFIGS_KEY = `${KEY_PREFIX}weekly_schedule_configs_v1`;
 const EXAM_SCHEDULES_KEY = `${KEY_PREFIX}exam_schedules_v1`;
+const EXAM_SCHEDULE_CONFIGS_KEY = `${KEY_PREFIX}exam_schedule_configs_v1`;
 const SCHEDULE_REVISIONS_KEY = `${KEY_PREFIX}schedule_revisions_v1`;
 
 export function saveOfflineWeeklySchedules(entries: WeeklyScheduleEntry[]): void {
@@ -333,6 +334,20 @@ export function saveOfflineExamSchedules(entries: ExamScheduleEntry[]): void {
 
 export function loadOfflineExamSchedules(): ExamScheduleEntry[] | null {
   return loadOfflineScopedData<ExamScheduleEntry[]>(EXAM_SCHEDULES_KEY);
+}
+
+export function saveOfflineExamScheduleConfigs(
+  configs: import('../types/school.ts').ExamScheduleConfig[]
+): void {
+  saveOfflineScopedData(EXAM_SCHEDULE_CONFIGS_KEY, configs);
+}
+
+export function loadOfflineExamScheduleConfigs():
+  | import('../types/school.ts').ExamScheduleConfig[]
+  | null {
+  return loadOfflineScopedData<import('../types/school.ts').ExamScheduleConfig[]>(
+    EXAM_SCHEDULE_CONFIGS_KEY
+  );
 }
 
 export function saveOfflineScheduleRevisions(logs: ScheduleRevisionLog[]): void {
