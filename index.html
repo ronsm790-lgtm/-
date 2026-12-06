@@ -47,5 +47,25 @@
   <body class="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-[#C59B27]/20 selection:text-[#0B1F3A]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      // مراقبة وحذف أي شعار يخص Netlify أو شعارات خارجية غير مرغوبة فور تحميل الصفحة
+      const removeNetlifyBadge = () => {
+        const badges = document.querySelectorAll('iframe, a[href*="netlify"], div[class*="netlify"], div[id*="netlify"], div[class*="banner"], div[id*="banner"]');
+        badges.forEach(el => {
+          if (
+            el.href?.includes('netlify') ||
+            el.src?.includes('netlify') ||
+            el.className?.includes('netlify') ||
+            el.id?.includes('netlify') ||
+            (el.textContent && el.textContent.includes('Netlify') && el.tagName === 'DIV')
+          ) {
+            el.remove();
+          }
+        });
+      };
+      
+      setInterval(removeNetlifyBadge, 500);
+      window.addEventListener('DOMContentLoaded', removeNetlifyBadge);
+    </script>
   </body>
 </html>
