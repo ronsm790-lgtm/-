@@ -949,8 +949,12 @@ export function normalizeStudentDoc(
   data: Record<string, unknown>,
   structure?: StoredStructure
 ): Student {
-  const code = String(data.inquiryCode || docId).trim();
-  const name = String(data.fullName || data.name || 'طالب').trim();
+  const code = String(data.inquiryCode || data.nationalId || docId.replace(/^student_/, '')).trim();
+  const name = String(data.fullName || data.name || '').trim();
+  if (!name || !code) {
+    console.warn(`[StudentQuery] Warning: Student document ${docId} is missing fullName or inquiryCode/nationalId:`, data);
+  }
+  const resolvedName = name || 'طالب';
   const classId = Number(data.classId) || structure?.classes[0]?.id || 3;
   const sectionId = Number(data.sectionId) || structure?.sections[0]?.id || 1;
   const clsName =
@@ -971,7 +975,7 @@ export function normalizeStudentDoc(
   return {
     id: numericId,
     academicYearId: Number(data.academicYearId) || structure?.years.find((y) => y.isCurrent)?.id || 1,
-    fullName: name,
+    fullName: resolvedName,
     inquiryCode: code,
     classId,
     className: clsName,
@@ -989,12 +993,48 @@ export async function listAllStudentsFromFirestore(
   structure?: StoredStructure
 ): Promise<Student[]> {
   const stStruct = structure || (await loadSchoolStructure());
-  const snap = await resilientGetDocs(collection(db, 'students')).catch(() => null);
-  const list: Student[] = [];
-  if (!snap) return list;
-  snap.forEach((d) => {
-    list.push(normalizeStudentDoc(d.id, d.data() as Record<string, unknown>, stStruct));
-  });
+  const studentMap = new Map<string, Student>();
+
+  try {
+    const [studentsSnap, usersSnap] = await Promise.all([
+      resilientGetDocs(collection(db, 'students')).catch((err) => {
+        console.error('[StudentsQuery] Failed to fetch students collection:', err);
+        return null;
+      }),
+      resilientGetDocs(collection(db, 'users')).catch((err) => {
+        console.error('[StudentsQuery] Failed to fetch users collection:', err);
+        return null;
+      }),
+    ]);
+
+    if (studentsSnap) {
+      studentsSnap.forEach((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const student = normalizeStudentDoc(d.id, data, stStruct);
+        if (student.inquiryCode) {
+          studentMap.set(student.inquiryCode, student);
+        }
+      });
+    }
+
+    if (usersSnap) {
+      usersSnap.forEach((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const role = String(data.role || '').toLowerCase();
+        const isStudentDoc = role === 'student' || d.id.startsWith('student_');
+        if (isStudentDoc) {
+          const student = normalizeStudentDoc(d.id, data, stStruct);
+          if (student.inquiryCode && !studentMap.has(student.inquiryCode)) {
+            studentMap.set(student.inquiryCode, student);
+          }
+        }
+      });
+    }
+  } catch (err) {
+    console.error('[StudentsQuery] General error listing all students from Firestore:', err);
+  }
+
+  const list = Array.from(studentMap.values());
   return sortStudentsAlphabetically(list);
 }
 
@@ -1194,8 +1234,15 @@ export async function listYearGradesFromFirestore(
   yearId: number,
   studentsByCode?: Map<string, Student>
 ): Promise<GradeRecord[]> {
-  const snap = await resilientGetDocs(collection(db, 'grades')).catch(() => null);
+  let snap = null;
+  try {
+    snap = await resilientGetDocs(collection(db, 'grades'));
+  } catch (err) {
+    console.error('[GradesIntegration] Failed to fetch grades from Firestore:', err);
+    return [];
+  }
   if (!snap) return [];
+
   const stuList = studentsByCode ? null : await listYearStudentsFromFirestore(yearId);
   const codeMap =
     studentsByCode || new Map((stuList || []).map((s) => [s.inquiryCode, s]));
@@ -1207,13 +1254,21 @@ export async function listYearGradesFromFirestore(
     if (docYearId !== yearId) return;
 
     const code = String(data.inquiryCode || '').trim();
+    if (!code) {
+      console.warn(`[GradesIntegration] Warning: Grade document ${d.id} is missing inquiryCode:`, data);
+      return;
+    }
+
     const stu = codeMap.get(code);
     const studentId = stu?.id || (Number(data.studentId) || deriveDeterministicStudentId(code));
     if (!studentId) return;
 
     const subjectId = Number(data.subjectId);
     const examId = Number(data.examId);
-    if (!Number.isInteger(subjectId) || !Number.isInteger(examId)) return;
+    if (!Number.isInteger(subjectId) || !Number.isInteger(examId)) {
+      console.warn(`[GradesIntegration] Warning: Grade document ${d.id} has invalid subjectId or examId:`, data);
+      return;
+    }
 
     grades.push({
       id: deriveDeterministicStudentId(d.id),

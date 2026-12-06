@@ -90,6 +90,9 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     } catch (err: any) {
       if (err instanceof ApiError && err.data?.requiresSecretCode) {
         setRequiresRebindCode(true);
+        setError(err.message || 'هذا الحساب مرتبط، لتغيير التسجيل ادخل الرمز الخاص 1004LOM15760005606');
+        setLoading(false);
+        return;
       }
       const msg = String(err?.message || '');
       if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
@@ -183,6 +186,9 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
       setPendingNotice(null);
       if (err instanceof ApiError && err.data?.requiresSecretCode) {
         setRequiresRebindCode(true);
+        setError(err.message || 'هذا الحساب مرتبط، لتغيير التسجيل ادخل الرمز الخاص 1004LOM15760005606');
+        setLoading(false);
+        return;
       }
       const msg = String(err?.message || '');
       if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {

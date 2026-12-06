@@ -1,7 +1,7 @@
 export const STAFF_GOOGLE_REBIND_SECRET = '1004LOM15760005606';
 
 export const STAFF_GOOGLE_MISMATCH_MESSAGE =
-  'هذا الحساب مربوط بحساب Google آخر. إذا أردت تغييره وربطه بالحساب الحالي، يرجى إدخال رمز الدخول الخاص.';
+  'هذا الحساب مرتبط، لتغيير التسجيل ادخل الرمز الخاص 1004LOM15760005606';
 
 export const STAFF_GOOGLE_REQUIRED_MESSAGE =
   'يجب ربط حسابك بحساب Google لإتمام تسجيل الدخول بنجاح.';
