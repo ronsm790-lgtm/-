@@ -114,74 +114,20 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     setLoading(true);
     try {
       if (requiresRebindCode) {
-        if (pendingGoogle) {
-          await completePasswordAndGoogleLogin(pendingGoogle, rebindSecretCode);
-          return;
+        let gAuth = pendingGoogle;
+        if (!gAuth) {
+          const gRes = await googleAdminGateSignIn();
+          gAuth = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
+          setPendingGoogle(gAuth);
         }
-        const activeEmail = getCurrentFirebaseGoogleEmail();
-        if (activeEmail) {
-          const data = await apiFetch<{
-            ok: boolean;
-            admin?: AdminUser;
-            sessionToken?: string;
-          }>('/api/admin/login', {
-            method: 'POST',
-            body: JSON.stringify({
-              username: username.trim(),
-              password,
-              activeGoogleEmail: activeEmail,
-              securityCode: rebindSecretCode.trim(),
-            }),
-          });
-          if (data.sessionToken) setAdminSessionToken(data.sessionToken);
-          if (data.admin) onSuccess(data.admin);
-          return;
-        }
-      }
-
-      const activeGoogleEmail = getCurrentFirebaseGoogleEmail();
-      const preCheck = await apiFetch<{
-        ok: boolean;
-        requiresFirstTimeGoogleBinding?: boolean;
-        requiresGoogleVerification?: boolean;
-        hasLinkedGoogle?: boolean;
-        username?: string;
-        fullName?: string;
-        role?: string;
-        admin?: AdminUser;
-        sessionToken?: string;
-      }>('/api/admin/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          username: username.trim(),
-          password,
-          ...(activeGoogleEmail ? { activeGoogleEmail } : {}),
-        }),
-      });
-
-      if (preCheck.ok && preCheck.admin) {
-        if (preCheck.sessionToken) {
-          setAdminSessionToken(preCheck.sessionToken);
-        }
-        onSuccess(preCheck.admin);
+        await completePasswordAndGoogleLogin(gAuth, rebindSecretCode);
         return;
       }
 
-      if (preCheck.requiresFirstTimeGoogleBinding || preCheck.requiresGoogleVerification) {
-        setFirstTimeGoogleStep({
-          username: preCheck.username || username.trim(),
-          fullName: preCheck.fullName || username.trim(),
-          role: preCheck.role,
-        });
-        setPendingNotice(
-          'عند التسجيل لأول مرة يجب ربط حسابك بحساب Google — يرجى اختيار حساب Google الخاص بك للمتابعة.'
-        );
-        const gRes = await googleAdminGateSignIn();
-        const chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
-        setPendingGoogle(chosen);
-        setPendingNotice(null);
-        await completePasswordAndGoogleLogin(chosen);
-      }
+      const gRes = await googleAdminGateSignIn();
+      const chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
+      setPendingGoogle(chosen);
+      await completePasswordAndGoogleLogin(chosen);
     } catch (err: any) {
       setPendingNotice(null);
       if (err instanceof ApiError && err.data?.requiresSecretCode) {
@@ -193,7 +139,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
       const msg = String(err?.message || '');
       if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
         setPendingNotice(
-          'اضغط على زر «عرض حسابات Google والمتابعة بالربط» أدناه لاختيار حساب Google وإتمام أول تسجيل دخول.'
+          'يرجى السماح بالنافذة المنبثقة واختيار حساب Google لإتمام تسجيل الدخول والربط.'
         );
       } else {
         setError(msg || 'تعذر تسجيل الدخول.');
