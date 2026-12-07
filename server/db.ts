@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword } from './auth.ts';
 import crypto from 'node:crypto';
+import {
+  DEFAULT_STAFF_GOOGLE_REBIND_SECRET,
+  validateNewRebindSecretCode,
+} from '../src/lib/staffAuthRules.ts';
 import type {
   AcademicYear,
   AdminNote,
@@ -1047,6 +1051,35 @@ function initializeSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_private_inquiry_messages_thread ON private_inquiry_messages(inquiry_id, created_at ASC);
 
+    CREATE TABLE IF NOT EXISTS staff_google_requests (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      full_name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'teacher',
+      previous_google_email TEXT NULL,
+      new_google_email TEXT NOT NULL,
+      new_google_uid TEXT NOT NULL DEFAULT '',
+      new_google_display_name TEXT NOT NULL DEFAULT '',
+      reason_note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+      rejection_reason TEXT NULL,
+      reviewed_by TEXT NULL,
+      reviewed_at TEXT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_staff_google_requests_status ON staff_google_requests(status, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS fcm_tokens (
+      id TEXT PRIMARY KEY,
+      recipient_key TEXT NOT NULL,
+      role TEXT NOT NULL,
+      target_keys_json TEXT NOT NULL DEFAULT '[]',
+      token TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_fcm_tokens_recipient ON fcm_tokens(recipient_key, role);
+
     DROP TABLE IF EXISTS teacher_channels;
     DROP TABLE IF EXISTS channel_requests;
     DROP TABLE IF EXISTS channel_posts;
@@ -1876,6 +1909,28 @@ export function getSettings(db: Database.Database = getDb()): SchoolSettings {
         : 'all_updates'
     ) as PublicSyncMode,
   };
+}
+
+export function getStaffRebindSecretSqlite(db: Database.Database = getDb()): string {
+  const row = db
+    .prepare("SELECT value FROM settings WHERE key = 'staff_google_rebind_secret'")
+    .get() as { value?: string } | undefined;
+  const val = String(row?.value || '').trim();
+  return val || DEFAULT_STAFF_GOOGLE_REBIND_SECRET;
+}
+
+export function setStaffRebindSecretSqlite(
+  rawSecret: string,
+  db: Database.Database = getDb()
+): string {
+  const validation = validateNewRebindSecretCode(rawSecret);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'الرمز السري غير صالح.');
+  }
+  db.prepare(
+    "INSERT INTO settings (key, value, updated_at) VALUES ('staff_google_rebind_secret', ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')"
+  ).run(validation.clean);
+  return validation.clean;
 }
 
 const TRACKED_MUTATION_ENTITIES = new Set([

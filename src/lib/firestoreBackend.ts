@@ -9,6 +9,10 @@ import {
 } from 'firebase/firestore';
 import { resolveFilenameFromContentDisposition } from './controlGrouping.ts';
 import {
+  normalizeControlScoreInput,
+  resolveSubjectForStudentClass,
+} from './controlRules.ts';
+import {
   buildAudienceTargetKeys,
   formatAudienceSummaryArabic,
   resolveAuthorSignature,
@@ -20,8 +24,10 @@ import { ApiError } from './apiError.ts';
 import { db } from './firebase.ts';
 import {
   evaluateStaffGoogleBinding,
+  maskEmailForDisplay,
   resolveStaffPasswordLoginRequirement,
 } from './staffAuthRules.ts';
+import { emitAppNotification } from './notificationsService.ts';
 import {
   base64ToUtf8,
   decodeJwtPayloadUnsafe,
@@ -55,6 +61,7 @@ import {
   listImportedFileHistoryFromFirestore,
   listObjectionsFromFirestore,
   listPublishLinksFromFirestore,
+  listStaffGoogleChangeRequests,
   listStoredAdmins,
   listSyncEventsFromFirestore,
   listValidationOverridesFromFirestore,
@@ -63,6 +70,7 @@ import {
   listYearGradesFromFirestore,
   loadSchoolSettings,
   loadSchoolStructure,
+  loadStaffGoogleRebindSecret,
   notifyLocalSyncBus,
   OWNER_DEFAULT_PERMISSIONS,
   recordGoogleAccessRequest,
@@ -77,6 +85,8 @@ import {
   saveGradesBatchToFirestore,
   saveSchoolSettings,
   saveSchoolStructure,
+  saveStaffGoogleChangeRequest,
+  saveStaffGoogleRebindSecret,
   saveStoredAdmin,
   TEACHER_DEFAULT_PERMISSIONS,
   updateAdminPasswordInFirestore,
@@ -146,6 +156,7 @@ import type {
   SchoolClass,
   SchoolSettings,
   Section,
+  StaffGoogleChangeRequest,
   Student,
   Subject,
   SubjectExemption,
@@ -697,11 +708,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     ).trim();
     const activeSessionGoogleEmail = String(body.activeGoogleEmail || '').trim().toLowerCase();
 
+    const expectedSecretCode = await loadStaffGoogleRebindSecret();
     const resolution = resolveStaffPasswordLoginRequirement({
+      role: found.role,
       existingGoogleEmail: found.googleEmail,
       incomingGoogleEmail,
       activeSessionGoogleEmail,
       securityCode: body.securityCode ? String(body.securityCode) : '',
+      expectedSecretCode,
     });
 
     if (resolution.status === 'require_first_time_binding') {
@@ -717,9 +731,24 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     }
 
     if (resolution.status === 'blocked') {
+      if (resolution.reason === 'teacher_requires_approval') {
+        throw new ApiError(resolution.message, 403, {
+          reason: resolution.reason,
+          requiresTeacherApproval: true,
+          role: found.role,
+          teacherUsername: found.username,
+          teacherFullName: found.fullName,
+          existingGoogleEmailMasked: maskEmailForDisplay(found.googleEmail),
+          incomingGoogleEmail,
+          incomingGoogleUid,
+        });
+      }
       throw new ApiError(resolution.message, 403, {
         reason: resolution.reason,
         requiresSecretCode: true,
+        requiresSecretCodeModal: true,
+        role: found.role,
+        existingGoogleEmailMasked: maskEmailForDisplay(found.googleEmail),
       });
     }
 
@@ -878,10 +907,13 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       tokenPayload?.sub || tokenPayload?.user_id || body.googleUid || ''
     ).trim();
 
+    const expectedSecretCode = await loadStaffGoogleRebindSecret();
     const binding = evaluateStaffGoogleBinding({
+      role: admin.role,
       existingGoogleEmail: admin.googleEmail,
       incomingGoogleEmail: incomingEmail,
       securityCode: body.securityCode ? String(body.securityCode) : '',
+      expectedSecretCode,
     });
 
     if (!binding.ok) {
@@ -890,6 +922,12 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         requiresSecretCode:
           binding.reason === 'mismatch_requires_code' ||
           binding.reason === 'invalid_secret_code',
+        requiresSecretCodeModal:
+          binding.reason === 'mismatch_requires_code' ||
+          binding.reason === 'invalid_secret_code',
+        requiresTeacherApproval: binding.reason === 'teacher_requires_approval',
+        incomingGoogleEmail: incomingEmail,
+        incomingGoogleUid: incomingUid,
       });
     }
 
@@ -915,11 +953,292 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       { merge: true }
     ).catch(() => {});
 
+    await appendAuditLogToFirestore({
+      actorUsername: updated.username,
+      action: 'google_rebind',
+      entityType: 'admin',
+      entityId: updated.username,
+      summary: `ربط حساب ${updated.fullName} بحساب Google (${binding.nextGoogleEmail})`,
+    });
+
     const structure = await loadSchoolStructure();
     return {
       ok: true,
       admin: hydrateAdminForUi(updated, structure),
     } as T;
+  }
+
+  if (path === '/api/admin/my-google-unlink' && method === 'POST') {
+    const admin = await requireAuthenticatedAdmin(options);
+    assertOwner(admin);
+    const previousEmail = admin.googleEmail || null;
+    const updated: StoredAdminRecord = {
+      ...admin,
+      googleEmail: null,
+    };
+    await saveStoredAdmin(updated);
+    await appendAuditLogToFirestore({
+      actorUsername: admin.username,
+      action: 'owner_google_unlink',
+      entityType: 'admin',
+      entityId: admin.username,
+      summary: `إلغاء ربط حساب المدير بحساب Google (${previousEmail || 'لا يوجد'}) حتى إعادة الربط عند الدخول القادم`,
+    });
+    const structure = await loadSchoolStructure();
+    return {
+      ok: true,
+      admin: hydrateAdminForUi(updated, structure),
+    } as T;
+  }
+
+  if (path === '/api/admin/security-secret' && method === 'GET') {
+    const admin = await requireAuthenticatedAdmin(options);
+    assertOwner(admin);
+    const secretCode = await loadStaffGoogleRebindSecret();
+    return { secretCode } as T;
+  }
+
+  if (path === '/api/admin/security-secret' && method === 'PUT') {
+    const admin = await requireAuthenticatedAdmin(options);
+    assertOwner(admin);
+    const nextSecretRaw = String(body.secretCode || '');
+    let savedSecret: string;
+    try {
+      savedSecret = await saveStaffGoogleRebindSecret(nextSecretRaw, admin.username);
+    } catch (err: any) {
+      throw new ApiError(err?.message || 'تعذر حفظ الرمز السري الجديد.', 400);
+    }
+    await appendAuditLogToFirestore({
+      actorUsername: admin.username,
+      action: 'update_security_secret',
+      entityType: 'security',
+      entityId: 'staff_rebind_secret',
+      summary: 'تحديث الرمز السري الخاص بإثبات هوية المدير',
+    });
+    return { ok: true, secretCode: savedSecret } as T;
+  }
+
+  if (path === '/api/admin/teacher-google-requests' && method === 'POST') {
+    const sessionAdmin = await resolveFirestoreSession(readSessionTokenFromStorageOrHeader(options));
+    let targetStaff: StoredAdminRecord | null = sessionAdmin;
+
+    if (!targetStaff) {
+      const reqUsername = String(body.username || '').trim().replace(/^@+/, '');
+      const reqPassword = String(body.password || '');
+      if (!reqUsername || !reqPassword) {
+        throw new ApiError('يرجى إدخال اسم المستخدم وكلمة المرور لتقديم طلب تغيير الحساب.', 400);
+      }
+      const found = await findStoredAdminByUsername(reqUsername);
+      if (!found || !found.isActive) {
+        throw new ApiError('بيانات الحساب الإداري/التدريسي غير صحيحة أو الحساب معطّل.', 401);
+      }
+      const validPw = await verifyPasswordHash(reqPassword, found.passwordSalt, found.passwordHash);
+      if (!validPw) {
+        throw new ApiError('كلمة المرور غير صحيحة للتحقق من هوية مقدم الطلب.', 401);
+      }
+      targetStaff = found;
+    }
+
+    if (targetStaff.role === 'owner') {
+      throw new ApiError('حساب المدير يستخدم الرمز السري الخاص مباشرة ولا يحتاج طلب موافقة.', 400);
+    }
+
+    const idToken = String(body.googleIdToken || body.idToken || '').trim();
+    const tokenPayload = idToken ? decodeJwtPayloadUnsafe(idToken) : null;
+    const newGoogleEmail = String(
+      tokenPayload?.email || body.incomingGoogleEmail || body.newGoogleEmail || ''
+    )
+      .trim()
+      .toLowerCase();
+    const newGoogleUid = String(
+      tokenPayload?.sub || tokenPayload?.user_id || body.incomingGoogleUid || body.newGoogleUid || ''
+    ).trim();
+    const newGoogleDisplayName = String(
+      tokenPayload?.name || body.incomingDisplayName || body.newGoogleDisplayName || ''
+    ).trim();
+    const reasonNote = String(body.reasonNote || '').trim().slice(0, 400);
+
+    if (!newGoogleEmail || !newGoogleEmail.includes('@')) {
+      throw new ApiError('يرجى اختيار حساب Google صالح لتقديم طلب التغيير.', 400);
+    }
+    if (
+      targetStaff.googleEmail &&
+      targetStaff.googleEmail.trim().toLowerCase() === newGoogleEmail
+    ) {
+      throw new ApiError('هذا البريد مرتبط بحسابك بالفعل.', 400);
+    }
+
+    const existingOwnerOfEmail = await findStoredAdminByGoogleEmail(newGoogleEmail);
+    if (existingOwnerOfEmail && existingOwnerOfEmail.username.toLowerCase() !== targetStaff.username.toLowerCase()) {
+      throw new ApiError(
+        `حساب Google (${newGoogleEmail}) مرتبط مسبقاً بمستخدم آخر في النظام.`,
+        409
+      );
+    }
+
+    const allRequests = await listStaffGoogleChangeRequests();
+    const existingPending = allRequests.find(
+      (r) =>
+        r.username.toLowerCase() === targetStaff!.username.toLowerCase() &&
+        r.status === 'pending' &&
+        r.newGoogleEmail.toLowerCase() === newGoogleEmail
+    );
+
+    const now = new Date().toISOString();
+    const requestItem: StaffGoogleChangeRequest = existingPending
+      ? {
+          ...existingPending,
+          newGoogleUid: newGoogleUid || existingPending.newGoogleUid,
+          newGoogleDisplayName: newGoogleDisplayName || existingPending.newGoogleDisplayName,
+          reasonNote: reasonNote || existingPending.reasonNote,
+          updatedAt: now,
+        }
+      : {
+          id: `streq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          username: targetStaff.username.toLowerCase(),
+          fullName: targetStaff.fullName,
+          role: targetStaff.role === 'supervisor' ? 'supervisor' : 'teacher',
+          previousGoogleEmail: targetStaff.googleEmail ? targetStaff.googleEmail.toLowerCase() : null,
+          newGoogleEmail,
+          newGoogleUid,
+          newGoogleDisplayName,
+          reasonNote,
+          status: 'pending',
+          rejectionReason: null,
+          reviewedBy: null,
+          reviewedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+    await saveStaffGoogleChangeRequest(requestItem);
+    await emitAppNotification({
+      category: 'account_request',
+      title: `طلب تغيير حساب Google — ${targetStaff.fullName}`,
+      body: `قدّم ${targetStaff.role === 'teacher' ? 'المدرس' : 'المعاون'} ${targetStaff.fullName} طلباً لتغيير حساب Google إلى (${newGoogleEmail}).`,
+      recipientKey: 'admin',
+      recipientRole: 'admin',
+      navigationTarget: 'account_requests',
+      navigationMeta: { requestType: 'staff', requestId: requestItem.id },
+      isRead: false,
+      createdBy: targetStaff.fullName,
+    }).catch(() => {});
+
+    await appendAuditLogToFirestore({
+      actorUsername: targetStaff.username,
+      action: 'teacher_google_change_requested',
+      entityType: 'staff_account_request',
+      entityId: requestItem.id,
+      summary: `تقديم طلب تغيير حساب Google إلى (${newGoogleEmail}) بانتظار موافقة الإدارة`,
+    });
+
+    return { ok: true, request: requestItem } as T;
+  }
+
+  if (path === '/api/admin/teacher-google-requests' && method === 'GET') {
+    const admin = await requireAuthenticatedAdmin(options);
+    const all = await listStaffGoogleChangeRequests();
+    const filtered =
+      admin.role === 'teacher'
+        ? all.filter((r) => r.username.toLowerCase() === admin.username.toLowerCase())
+        : all;
+    return { requests: filtered } as T;
+  }
+
+  const resolveTeacherReqMatch = path.match(/^\/api\/admin\/teacher-google-requests\/([^/]+)\/resolve$/);
+  if (resolveTeacherReqMatch && method === 'POST') {
+    const admin = await requireAuthenticatedAdmin(options);
+    assertManager(admin);
+    const reqId = decodeURIComponent(resolveTeacherReqMatch[1]);
+    const action = body.action === 'reject' ? 'reject' : 'approve';
+    const rejectionReason = String(body.rejectionReason || '').trim().slice(0, 400);
+
+    const all = await listStaffGoogleChangeRequests();
+    const reqItem = all.find((r) => r.id === reqId);
+    if (!reqItem) {
+      throw new ApiError('طلب تغيير الحساب غير موجود.', 404);
+    }
+
+    const now = new Date().toISOString();
+    const targetAdmin = await findStoredAdminByUsername(reqItem.username);
+    if (!targetAdmin) {
+      throw new ApiError('حساب المدرس/المعاون المرتبط بالطلب غير موجود.', 404);
+    }
+
+    if (action === 'approve') {
+      const collision = await findStoredAdminByGoogleEmail(reqItem.newGoogleEmail);
+      if (collision && collision.username.toLowerCase() !== targetAdmin.username.toLowerCase()) {
+        throw new ApiError(
+          `لا يمكن اعتماد الطلب لأن البريد (${reqItem.newGoogleEmail}) مرتبط مسبقاً بحساب آخر.`,
+          409
+        );
+      }
+
+      const updatedStaff: StoredAdminRecord = {
+        ...targetAdmin,
+        googleEmail: reqItem.newGoogleEmail.toLowerCase(),
+      };
+      await saveStoredAdmin(updatedStaff);
+      const key = updatedStaff.username.trim().toLowerCase();
+      await setDoc(
+        doc(db, 'users', `staff_${key}`),
+        {
+          id: `staff_${key}`,
+          role: updatedStaff.role === 'owner' ? 'admin' : updatedStaff.role === 'supervisor' ? 'assistant' : 'teacher',
+          fullName: updatedStaff.fullName,
+          username: key,
+          isActive: updatedStaff.isActive !== false,
+          linkedGoogleEmail: reqItem.newGoogleEmail.toLowerCase(),
+          ...(reqItem.newGoogleUid ? { linkedGoogleUid: reqItem.newGoogleUid } : {}),
+          updatedAt: now,
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
+
+    const updatedReq: StaffGoogleChangeRequest = {
+      ...reqItem,
+      status: action === 'approve' ? 'approved' : 'rejected',
+      rejectionReason:
+        action === 'reject'
+          ? rejectionReason || 'تم رفض الطلب من قبل الإدارة.'
+          : null,
+      reviewedBy: admin.fullName || admin.username,
+      reviewedAt: now,
+      updatedAt: now,
+    };
+    await saveStaffGoogleChangeRequest(updatedReq);
+
+    await emitAppNotification({
+      category: 'account_request',
+      title:
+        action === 'approve'
+          ? 'تمت الموافقة على تغيير حساب Google'
+          : 'تم رفض طلب تغيير حساب Google',
+      body:
+        action === 'approve'
+          ? `وافقت الإدارة على ربط حسابك بالبريد الجديد (${reqItem.newGoogleEmail}). يمكنك تسجيل الدخول به الآن.`
+          : `رفضت الإدارة طلب تغيير حساب Google إلى (${reqItem.newGoogleEmail}).${updatedReq.rejectionReason ? ` السبب: ${updatedReq.rejectionReason}` : ''}`,
+      recipientKey: targetAdmin.username.toLowerCase(),
+      recipientRole: targetAdmin.role === 'teacher' ? 'teacher' : 'admin',
+      navigationTarget: 'settings',
+      navigationMeta: { requestType: 'staff', requestId: reqItem.id },
+      isRead: false,
+      createdBy: admin.fullName || admin.username,
+    }).catch(() => {});
+
+    await appendAuditLogToFirestore({
+      actorUsername: admin.username,
+      action: action === 'approve' ? 'teacher_google_request_approved' : 'teacher_google_request_rejected',
+      entityType: 'staff_account_request',
+      entityId: reqItem.id,
+      summary:
+        action === 'approve'
+          ? `الموافقة على طلب تغيير حساب Google لـ ${reqItem.fullName} إلى (${reqItem.newGoogleEmail})`
+          : `رفض طلب تغيير حساب Google لـ ${reqItem.fullName}`,
+    });
+
+    return { ok: true, request: updatedReq } as T;
   }
 
   if (path === '/api/admin/owner-credentials' && method === 'PUT') {
@@ -1569,15 +1888,20 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         : target.googleEmail ?? null;
 
     if (target.googleEmail && nextGoogleEmail && target.googleEmail !== nextGoogleEmail) {
+      const expectedSecretCode = await loadStaffGoogleRebindSecret();
       const binding = evaluateStaffGoogleBinding({
+        role: admin.role === 'owner' ? 'owner' : target.role,
         existingGoogleEmail: target.googleEmail,
         incomingGoogleEmail: nextGoogleEmail,
         securityCode: body.securityCode ? String(body.securityCode) : '',
+        expectedSecretCode,
       });
       if (!binding.ok) {
         throw new ApiError(binding.message, 403, {
           reason: binding.reason,
-          requiresSecretCode: true,
+          requiresSecretCode:
+            binding.reason === 'mismatch_requires_code' ||
+            binding.reason === 'invalid_secret_code',
         });
       }
     }
@@ -3511,6 +3835,72 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     return { students: cards } as T;
   }
 
+  if (path === '/api/admin/control/grades' && method === 'GET') {
+    assertManager(admin);
+    const examId = qs.get('examId') ? Number(qs.get('examId')) : null;
+    const subjectId = qs.get('subjectId') ? Number(qs.get('subjectId')) : null;
+    const classId = qs.get('classId') ? Number(qs.get('classId')) : null;
+    const rawSec = qs.get('sectionId') || 'all';
+    const sectionId = rawSec !== 'all' ? Number(rawSec) : null;
+
+    if (!examId || !Number.isInteger(examId)) {
+      return { grades: [] } as T;
+    }
+
+    const structure = await loadSchoolStructure();
+    const yearObj = resolveYearFromStructure(structure, qs.get('yearId'));
+    const exam = structure.exams.find((e) => e.id === examId);
+    const subjMap = new Map(structure.subjects.map((s) => [s.id, s]));
+
+    const scopedStudents = sortStudentsAlphabetically(
+      (await listAllStudentsFromFirestore(structure)).filter(
+        (s) =>
+          s.academicYearId === yearObj.id &&
+          s.isActive &&
+          (!classId || s.classId === classId) &&
+          (!sectionId || s.sectionId === sectionId)
+      )
+    );
+    const studentById = new Map(scopedStudents.map((s) => [s.id, s]));
+    const studentByCode = new Map(scopedStudents.map((s) => [s.inquiryCode, s]));
+    const allGrades = await listYearGradesFromFirestore(yearObj.id, studentByCode);
+
+    const rows = allGrades
+      .filter(
+        (g) =>
+          g.examId === examId &&
+          g.score !== null &&
+          (!subjectId || g.subjectId === subjectId) &&
+          studentById.has(g.studentId)
+      )
+      .map((g) => {
+        const st = studentById.get(g.studentId)!;
+        const sub = subjMap.get(g.subjectId);
+        return {
+          id: `${st.id}_${g.subjectId}_${g.examId}`,
+          studentId: st.id,
+          fullName: st.fullName,
+          inquiryCode: st.inquiryCode,
+          classId: st.classId,
+          className: st.className || '',
+          sectionId: st.sectionId,
+          sectionName: st.sectionName || '',
+          subjectId: g.subjectId,
+          subjectName: sub?.name || 'المادة',
+          examId: g.examId,
+          examName: exam?.name || 'الامتحان',
+          score: g.score as number,
+          status: g.status,
+          notes: g.notes || '',
+          updatedBy: g.updatedBy || 'admin',
+          updatedAt: g.updatedAt || '',
+        };
+      })
+      .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
+
+    return { grades: rows } as T;
+  }
+
   if (path === '/api/admin/control/resolve-student' && method === 'POST') {
     assertManager(admin);
     const rawPayload = String(body.payload || '').trim();
@@ -3559,49 +3949,95 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       throw new ApiError('الباركود أو رقم الهوية غير مطابق لأي طالب نشط في هذا العام الدراسي.', 404);
     }
 
+    const resolvedSubj = resolveSubjectForStudentClass({
+      subjects: structure.subjects,
+      classes: structure.classes,
+      selectedSubjectId: body.subjectId,
+      studentClassId: student.classId,
+    });
+    const effectiveSubjectId =
+      resolvedSubj.subject?.id ?? (body.subjectId ? Number(body.subjectId) : null);
+
     let existingGrade: { score: number | null; status: string; notes: string } | null = null;
-    const subjectId = body.subjectId ? Number(body.subjectId) : null;
     const examId = body.examId ? Number(body.examId) : null;
-    if (subjectId && examId) {
+    if (effectiveSubjectId && examId) {
       const grades = await listYearGradesFromFirestore(
         yearObj.id,
         new Map([[student.inquiryCode, student]])
       );
       const g = grades.find(
-        (x) => x.studentId === student!.id && x.subjectId === subjectId && x.examId === examId
+        (x) =>
+          x.studentId === student!.id &&
+          x.subjectId === effectiveSubjectId &&
+          x.examId === examId
       );
       if (g) {
         existingGrade = { score: g.score, status: g.status, notes: g.notes };
       }
     }
 
-    return { student, existingGrade } as T;
+    return {
+      student,
+      existingGrade,
+      resolvedSubjectId: effectiveSubjectId,
+      switchedByClassMismatch: resolvedSubj.switchedByClassMismatch,
+    } as T;
   }
 
   if (path === '/api/admin/control/scan-grade' && method === 'POST') {
     assertManager(admin);
     assertPerm(admin, 'manageGrades');
     const studentId = Number(body.studentId);
-    const subjectId = Number(body.subjectId);
+    const requestedSubjectId = Number(body.subjectId);
     const examId = Number(body.examId);
+    const notes = String(body.notes || '').trim();
 
     const structure = await loadSchoolStructure();
     const yearObj = resolveYearFromStructure(structure, body.yearId);
-    const student = await findStudentByInquiryCodeOrId(studentId, yearObj.id, structure);
-    const subject = structure.subjects.find((s) => s.id === subjectId);
+    const student =
+      (body.inquiryCode
+        ? await findStudentByInquiryCodeOrId(String(body.inquiryCode), yearObj.id, structure)
+        : null) ?? (await findStudentByInquiryCodeOrId(studentId, yearObj.id, structure));
+    const requestedSubject = structure.subjects.find((s) => s.id === requestedSubjectId);
     const exam = structure.exams.find((e) => e.id === examId);
-    if (!student || !subject || !exam) throw new ApiError('بيانات الطالب أو المادة أو الامتحان ناقصة.', 400);
+    if (!student || !student.isActive || !requestedSubject || !exam) {
+      throw new ApiError('بيانات الطالب أو المادة أو الامتحان ناقصة.', 400);
+    }
 
-    const check = validateScoreInput(body.score, subject.maxScore);
+    const clsObj = structure.classes.find((c) => c.id === student.classId) ?? null;
+    if (
+      requestedSubject.classId !== null &&
+      requestedSubject.classId !== student.classId
+    ) {
+      throw new ApiError(
+        `المادة المختارة (${requestedSubject.name}) لا تتبع لصف الطالب (${student.className}).`,
+        400
+      );
+    }
+    if (
+      isSubjectExcludedForClass(
+        requestedSubject.name,
+        clsObj?.name ?? student.className,
+        clsObj?.isMinisterial
+      )
+    ) {
+      throw new ApiError(
+        `مادة (${requestedSubject.name}) مستثناة لصف الطالب (${student.className}).`,
+        400
+      );
+    }
+
+    const normalizedScore = normalizeControlScoreInput(String(body.score ?? ''));
+    const check = validateScoreInput(normalizedScore, requestedSubject.maxScore);
     if (!check.valid || check.score === null) {
       throw new ApiError(check.error || 'الدرجة غير صالحة.', 400);
     }
 
     await saveGradesBatchToFirestore({
       academicYearId: yearObj.id,
-      subjectId,
-      subjectName: subject.name,
-      examId,
+      subjectId: requestedSubject.id,
+      subjectName: requestedSubject.name,
+      examId: exam.id,
       examName: exam.name,
       updatedBy: admin.username,
       entries: [
@@ -3609,18 +4045,50 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
           student,
           score: check.score,
           status: 'ready',
-          notes: String(body.notes || ''),
+          notes,
         },
       ],
+    });
+
+    await appendAuditLogToFirestore({
+      actorUsername: admin.username,
+      action: 'CONTROL_SCAN_GRADE',
+      entityType: 'grade',
+      entityId: `${student.id}:${requestedSubject.id}:${exam.id}`,
+      summary: `رصد كونترول (جاهزة للنشر): ${student.fullName} — ${requestedSubject.name} (${exam.name}): ${check.score}`,
+    });
+    await emitFirestoreSyncEvent({
+      academicYearId: yearObj.id,
+      category: 'grades',
+      action: 'CONTROL_SCAN_GRADE',
+      actorUsername: admin.username,
+      actorName: admin.fullName,
+      actorRole: admin.role,
+      isPublished: false,
+      classId: student.classId,
+      examId: exam.id,
+      subjectId: requestedSubject.id,
+      summary: `حفظ درجة كونترول (جاهزة للنشر): ${student.fullName} — ${requestedSubject.name}`,
     });
 
     return {
       ok: true,
       saved: {
+        studentId: student.id,
         fullName: student.fullName,
-        subjectName: subject.name,
+        inquiryCode: student.inquiryCode,
+        classId: student.classId,
+        className: student.className || '',
+        sectionId: student.sectionId,
+        sectionName: student.sectionName || '',
+        subjectId: requestedSubject.id,
+        subjectName: requestedSubject.name,
+        examId: exam.id,
         examName: exam.name,
         score: check.score,
+        status: 'ready',
+        notes,
+        updatedAt: new Date().toISOString(),
       },
     } as T;
   }
@@ -3630,6 +4098,9 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     assertPerm(admin, 'publishGrades');
     const examId = Number(body.examId);
     const subjectId = body.subjectId ? Number(body.subjectId) : null;
+    const classId = body.classId ? Number(body.classId) : null;
+    const rawSec = String(body.sectionId ?? 'all').trim();
+    const sectionId = rawSec && rawSec !== 'all' ? Number(rawSec) : null;
     const filterStudentIds = Array.isArray(body.studentIds)
       ? new Set(body.studentIds.map(Number))
       : null;
@@ -3640,7 +4111,11 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (!exam) throw new ApiError('الامتحان غير موجود.', 404);
 
     const students = (await listAllStudentsFromFirestore(structure)).filter(
-      (s) => s.academicYearId === yearObj.id && s.isActive
+      (s) =>
+        s.academicYearId === yearObj.id &&
+        s.isActive &&
+        (!classId || s.classId === classId) &&
+        (!sectionId || s.sectionId === sectionId)
     );
     const studentById = new Map(students.map((s) => [s.id, s]));
     const stuByCode = new Map(students.map((s) => [s.inquiryCode, s]));
@@ -3674,11 +4149,35 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       });
     }
 
+    const subjectLabel = subjectId ? subjById.get(subjectId)?.name || 'المادة' : 'جميع المواد';
+    if (publishedCount > 0) {
+      await appendAuditLogToFirestore({
+        actorUsername: admin.username,
+        action: 'CONTROL_PUBLISH_GRADES',
+        entityType: 'exam',
+        entityId: `${examId}:${subjectId ?? 'all'}`,
+        summary: `اعتماد نشر درجات الكونترول (${subjectLabel} — ${exam.name}): ${publishedCount} درجة`,
+      });
+      await emitFirestoreSyncEvent({
+        academicYearId: yearObj.id,
+        category: 'grades',
+        action: 'CONTROL_PUBLISH_GRADES',
+        actorUsername: admin.username,
+        actorName: admin.fullName,
+        actorRole: admin.role,
+        isPublished: true,
+        ...(classId ? { classId } : {}),
+        examId,
+        ...(subjectId ? { subjectId } : {}),
+        summary: `تم اعتماد ونشر ${publishedCount} درجة من قسم الكونترول (${subjectLabel} — ${exam.name})`,
+      });
+    }
+
     return {
       ok: true,
       publishedCount,
       examName: exam.name,
-      subjectName: subjectId ? subjById.get(subjectId)?.name || 'المادة' : 'جميع المواد',
+      subjectName: subjectLabel,
     } as T;
   }
 
@@ -5189,10 +5688,13 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (!targetAdmin) throw new ApiError('الحساب غير موجود.', 404);
     const newEmail = body.googleEmail ? String(body.googleEmail).trim().toLowerCase() : null;
     if (targetAdmin.googleEmail && newEmail && targetAdmin.googleEmail !== newEmail) {
+      const expectedSecretCode = await loadStaffGoogleRebindSecret();
       const binding = evaluateStaffGoogleBinding({
+        role: 'owner',
         existingGoogleEmail: targetAdmin.googleEmail,
         incomingGoogleEmail: newEmail,
         securityCode: body.securityCode ? String(body.securityCode) : '',
+        expectedSecretCode,
       });
       if (!binding.ok) {
         throw new ApiError(binding.message, 403, {

@@ -58,7 +58,11 @@ import {
   type BrowserRecoveryMirror,
 } from '../lib/localRecoveryVault.ts';
 import { countUnreadNotifications } from '../lib/notificationRules.ts';
-import { subscribeToNotifications } from '../lib/notificationsService.ts';
+import {
+  setupForegroundPushListener,
+  subscribeToNotifications,
+  syncPushNotificationsIfPermitted,
+} from '../lib/notificationsService.ts';
 import {
   loadOfflineAdminSnapshot,
   saveOfflineAdminSnapshot,
@@ -72,7 +76,7 @@ import { useRealtimeSync } from '../lib/realtimeSync.ts';
 import { subscribeToWeeklySchedules } from '../lib/schedulesService.ts';
 import { listAccountChangeRequests } from '../lib/superAppService.ts';
 import { formatSyncActorRoleArabic, formatSyncCategoryArabic } from '../lib/syncLogic.ts';
-import { FloatingUndoButton, UndoProvider } from '../lib/undoManager.tsx';
+import { UndoProvider } from '../lib/undoManager.tsx';
 import type {
   AcademicYear,
   AdminUser,
@@ -84,6 +88,7 @@ import type {
   SchoolClass,
   SchoolSettings,
   Section,
+  StaffGoogleChangeRequest,
   Student,
   Subject,
   SyncEvent,
@@ -304,9 +309,16 @@ function AdminDashboardInner({
         );
 
         if (isManager) {
-          listAccountChangeRequests()
-            .then((reqs) => {
-              setPendingAccountRequestsCount(reqs.filter((r) => r.status === 'pending').length);
+          Promise.all([
+            listAccountChangeRequests().catch(() => []),
+            apiFetch<{ requests: StaffGoogleChangeRequest[] }>('/api/admin/teacher-google-requests')
+              .then((r) => r.requests || [])
+              .catch(() => [] as StaffGoogleChangeRequest[]),
+          ])
+            .then(([studentReqs, staffReqs]) => {
+              const studentPending = studentReqs.filter((r) => r.status === 'pending').length;
+              const staffPending = staffReqs.filter((r) => r.status === 'pending').length;
+              setPendingAccountRequestsCount(studentPending + staffPending);
             })
             .catch(() => {});
           apiFetch<{ objections: Array<{ status: string }> }>(
@@ -749,6 +761,28 @@ function AdminDashboardInner({
     },
     [admin]
   );
+
+  useEffect(() => {
+    const recipientKey = isTeacher ? admin.username : 'admin';
+    const role: 'teacher' | 'admin' = isTeacher ? 'teacher' : 'admin';
+    const targetKeys = [isTeacher ? `teacher:${admin.username}` : 'admin'];
+
+    void syncPushNotificationsIfPermitted({
+      recipientKey,
+      role,
+      targetKeys,
+    });
+
+    return setupForegroundPushListener({
+      recipientKey,
+      role,
+      onNotificationClick: ({ navigationTarget }) => {
+        if (navigationTarget) {
+          navigateWithTarget(navigationTarget);
+        }
+      },
+    });
+  }, [admin.username, isTeacher, navigateWithTarget]);
 
   const sectionBadges: Partial<Record<MainAdminSectionKey, number>> = useMemo(
     () => ({
@@ -1521,7 +1555,13 @@ function AdminDashboardInner({
               viewerRole={admin.role}
               viewerName={admin.fullName}
               viewerUsername={admin.username}
+              viewerAssignments={admin.assignments}
               settings={settings}
+              students={students}
+              classes={classes}
+              sections={sections}
+              subjects={subjects}
+              weeklySchedules={weeklySchedules}
               onOpenCountChanged={setOpenInquiriesCount}
             />
           )}
@@ -1632,8 +1672,6 @@ function AdminDashboardInner({
           }
         }}
       />
-
-      <FloatingUndoButton />
     </div>
   );
 }

@@ -13,12 +13,65 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  const notificationTitle = payload.notification?.title || 'إشعار جديد من إعدادية المنتظر';
-  const notificationOptions = {
-    body: payload.notification?.body || 'لديك تحديث جديد في النظام.',
-    icon: '/assets/aistudio/school_logo_original_f35f0f97.jpg',
-    data: payload.data
-  };
+  const data = (payload && payload.data) || {};
+  const notif = (payload && payload.notification) || {};
 
-  self.registration.showNotification(notificationTitle, notificationOptions);
+  const notificationTitle =
+    notif.title ||
+    data.title ||
+    'إشعار جديد من إعدادية المنتظر';
+
+  const notificationBody =
+    notif.body ||
+    data.body ||
+    'لديك تحديث جديد في النظام.';
+
+  const targetUrl = data.url || '/';
+  const navigationTarget = data.navigationTarget || 'home';
+  const notificationId = data.notificationId || data.tag || `fcm_${Date.now()}`;
+
+  return self.registration.showNotification(notificationTitle, {
+    body: notificationBody,
+    icon: '/icon-192.png',
+    badge: '/favicon.png',
+    dir: 'rtl',
+    lang: 'ar',
+    tag: String(data.tag || notificationId),
+    renotify: true,
+    requireInteraction: false,
+    data: {
+      url: targetUrl,
+      navigationTarget,
+      notificationId,
+    },
+  });
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = (event.notification && event.notification.data) || {};
+  const targetUrl = String(data.url || '/');
+  const navigationTarget = String(data.navigationTarget || 'home');
+  const notificationId = String(data.notificationId || '');
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          client.focus();
+          client.postMessage({
+            type: 'FCM_NOTIFICATION_CLICK',
+            url: targetUrl,
+            navigationTarget,
+            notificationId,
+          });
+          return client;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
 });

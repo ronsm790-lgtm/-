@@ -174,6 +174,33 @@ service cloud.firestore {
         data.status in ['pending', 'approved', 'rejected'];
     }
 
+    function isValidStaffAccountRequest(data) {
+      return data.keys().hasAll([
+          'id', 'username', 'fullName', 'role', 'newGoogleEmail',
+          'newGoogleUid', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'username', 'fullName', 'role', 'previousGoogleEmail',
+          'newGoogleEmail', 'newGoogleUid', 'newGoogleDisplayName', 'reasonNote',
+          'status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 80 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 200 &&
+        data.role in ['teacher', 'supervisor'] &&
+        (!('previousGoogleEmail' in data) || data.previousGoogleEmail == null || (data.previousGoogleEmail is string && data.previousGoogleEmail.size() <= 200)) &&
+        data.newGoogleEmail is string && data.newGoogleEmail.size() >= 3 && data.newGoogleEmail.size() <= 200 &&
+        data.newGoogleUid is string && data.newGoogleUid.size() >= 4 && data.newGoogleUid.size() <= 128 &&
+        (!('newGoogleDisplayName' in data) || data.newGoogleDisplayName == null || (data.newGoogleDisplayName is string && data.newGoogleDisplayName.size() <= 200)) &&
+        (!('reasonNote' in data) || (data.reasonNote is string && data.reasonNote.size() <= 500)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('rejectionReason' in data) || data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        (!('reviewedBy' in data) || data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        (!('reviewedAt' in data) || data.reviewedAt == null || (data.reviewedAt is string && data.reviewedAt.size() <= 64)) &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
     function isValidPrivateInquiry(data) {
       return data.keys().hasAll([
           'id', 'recipientType', 'studentNationalId', 'studentFullName',
@@ -569,6 +596,24 @@ service cloud.firestore {
       allow delete: if isValidId(requestId) && isAdmin();
     }
 
+    // Teacher & supervisor Google account change requests (administration approval only)
+    match /staff_account_requests/{requestId} {
+      allow get: if isValidId(requestId) && isVerifiedUser() && (
+        isAdmin() || existing().newGoogleUid == request.auth.uid
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.newGoogleUid == request.auth.uid);
+      allow create: if isValidId(requestId) && isVerifiedUser() &&
+        isValidStaffAccountRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().newGoogleUid == request.auth.uid &&
+        incoming().status == 'pending';
+      allow update: if isValidId(requestId) && isAdmin() &&
+        isValidStaffAccountRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().username == existing().username;
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
     // Standalone Private Inquiries ("الاستفسارات"): student <-> school administration or eligible section teacher
     match /private_inquiries/{inquiryId} {
       allow get: if isValidId(inquiryId) && isVerifiedUser() && (
@@ -587,9 +632,11 @@ service cloud.firestore {
       allow create: if isValidId(inquiryId) && isVerifiedUser() &&
         isValidPrivateInquiry(incoming()) &&
         incoming().id == inquiryId &&
-        incoming().status == 'new' &&
-        incoming().messagesCount == 1 &&
-        isInquiryStudentOwner(incoming());
+        incoming().messagesCount == 1 && (
+          (incoming().status == 'new' && isInquiryStudentOwner(incoming())) ||
+          (incoming().status in ['new', 'in_progress'] && incoming().recipientType == 'administration' && isAdmin()) ||
+          (incoming().status in ['new', 'in_progress'] && isInquiryTeacherOwner(incoming()))
+        );
       allow update: if isValidId(inquiryId) && isVerifiedUser() &&
         isValidPrivateInquiry(incoming()) &&
         incoming().id == existing().id &&

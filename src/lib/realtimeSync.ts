@@ -150,6 +150,14 @@ export function useRealtimeSync({
             if (data.settings) {
               onSettingsRef.current?.(data.settings as SchoolSettings);
             }
+          } else if (data.type === 'notifications:new' && Array.isArray(data.items)) {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('almuntadhar_ws_notifications', {
+                  detail: data.items,
+                })
+              );
+            }
           }
         } catch {
           // ignore malformed WS messages

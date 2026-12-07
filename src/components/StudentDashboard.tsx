@@ -24,7 +24,11 @@ import {
 import { buildAllPublishedReportCard } from '../lib/gradeRules.ts';
 import { fetchPrivateInquiries } from '../lib/inquiriesService.ts';
 import { countUnreadNotifications } from '../lib/notificationRules.ts';
-import { subscribeToNotifications } from '../lib/notificationsService.ts';
+import {
+  setupForegroundPushListener,
+  subscribeToNotifications,
+  syncPushNotificationsIfPermitted,
+} from '../lib/notificationsService.ts';
 import {
   loadOfflineStudentAttendance,
   loadOfflineStudentResults,
@@ -193,10 +197,32 @@ export function StudentDashboard({
     const inqTimer = window.setInterval(refreshUnreadInquiries, 10000);
     window.addEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
 
+    void syncPushNotificationsIfPermitted({
+      recipientKey: session.nationalId,
+      role: 'student',
+      targetKeys: studentTargetKeys,
+    });
+    const unsubForegroundPush = setupForegroundPushListener({
+      recipientKey: session.nationalId,
+      role: 'student',
+      onNotificationClick: ({ navigationTarget }) => {
+        if (
+          navigationTarget === 'grades' ||
+          navigationTarget === 'schedules' ||
+          navigationTarget === 'attendance' ||
+          navigationTarget === 'inquiries' ||
+          navigationTarget === 'home'
+        ) {
+          setActiveTab(navigationTarget);
+        }
+      },
+    });
+
     const unsubWeekly = subscribeToWeeklySchedules(setWeeklySchedules);
     const unsubExams = subscribeToExamSchedules(setExamSchedules);
     return () => {
       unsubNotifs();
+      unsubForegroundPush();
       window.clearInterval(inqTimer);
       window.removeEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
       unsubWeekly();

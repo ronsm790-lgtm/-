@@ -28,6 +28,7 @@ import {
   normalizeInquiryStatus,
   validateInquiryAttachment,
   validateNewPrivateInquiryInput,
+  validateStaffDirectMessageInput,
   type InquiryActor,
 } from './inquiryRules.ts';
 import { emitAppNotification } from './notificationsService.ts';
@@ -490,6 +491,122 @@ export async function createPrivateInquiry(params: {
         createdBy: actor.fullName,
       });
     }
+  } catch {
+    // non-blocking notification
+  }
+
+  return { inquiry: thread, message: firstMessage };
+}
+
+export async function createStaffPrivateInquiryToStudent(params: {
+  actor: InquiryActor;
+  studentId?: number | null;
+  studentNationalId: string;
+  studentFullName: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  subjectId?: number | null;
+  subjectName?: string | null;
+  title: string;
+  text: string;
+  attachment?: PrivateInquiryAttachment | null;
+}): Promise<{ inquiry: PrivateInquiryThread; message: PrivateInquiryMessage }> {
+  const actor = params.actor;
+  if (!actor || actor.kind === 'student') {
+    throw new Error('إرسال رسالة خاصة مباشرة إلى الطالب متاح لإدارة المدرسة والمدرسين فقط.');
+  }
+
+  const check = validateStaffDirectMessageInput({
+    studentNationalId: params.studentNationalId,
+    title: params.title,
+    messageText: params.text,
+    attachment: params.attachment,
+  });
+  if (!check.valid) {
+    throw new Error(check.error || 'تعذر التحقق من بيانات الرسالة الخاصة.');
+  }
+
+  const recipientType: 'administration' | 'teacher' =
+    actor.kind === 'teacher' ? 'teacher' : 'administration';
+  const senderKey = String(actor.username || actor.role || 'admin').trim();
+  const now = new Date().toISOString();
+  const inquiryId = `inq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const msgId = `imsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const preview = check.cleanText
+    ? check.cleanText.slice(0, 120)
+    : `مرفق: ${params.attachment?.fileName || 'ملف'}`;
+  const cleanNationalId = String(params.studentNationalId || '').trim();
+
+  const thread: PrivateInquiryThread = {
+    id: inquiryId,
+    recipientType,
+    studentNationalId: cleanNationalId,
+    studentId: params.studentId ?? null,
+    studentFullName: String(params.studentFullName || 'طالب').trim(),
+    studentName: String(params.studentFullName || 'طالب').trim(),
+    classId: Number(params.classId || 0),
+    className: String(params.className || ''),
+    sectionId: Number(params.sectionId || 0),
+    sectionName: String(params.sectionName || ''),
+    teacherUsername: recipientType === 'teacher' ? actor.username || null : null,
+    teacherFullName: recipientType === 'teacher' ? actor.fullName : null,
+    teacherName: recipientType === 'teacher' ? actor.fullName : null,
+    subjectId: recipientType === 'teacher' ? (params.subjectId ?? null) : null,
+    subjectName: recipientType === 'teacher' ? (params.subjectName ?? null) : null,
+    title: check.cleanTitle,
+    status: 'in_progress',
+    lastMessagePreview: preview,
+    lastMessageSenderRole: recipientType,
+    lastSenderRole: recipientType,
+    unreadByStudent: true,
+    unreadForStudent: true,
+    unreadByRecipient: false,
+    unreadForRecipient: false,
+    messagesCount: 1,
+    createdAt: now,
+    updatedAt: now,
+    answeredAt: null,
+  };
+
+  const firstMessage: PrivateInquiryMessage = {
+    id: msgId,
+    inquiryId,
+    senderRole: recipientType,
+    senderKey,
+    senderName: actor.fullName,
+    text: check.cleanText,
+    attachment: params.attachment ?? null,
+    createdAt: now,
+  };
+
+  const prevThreads = loadOfflinePrivateInquiries();
+  saveOfflinePrivateInquiries([thread, ...prevThreads]);
+  saveOfflinePrivateInquiryMessages(inquiryId, [firstMessage]);
+  dispatchInquiriesChanged();
+
+  await Promise.all([
+    firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread)),
+    firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage)),
+  ]);
+
+  try {
+    await emitAppNotification({
+      recipientKey: cleanNationalId,
+      recipientRole: 'student',
+      targetKeys: [`student:${cleanNationalId}`],
+      category: 'inquiry_reply',
+      title:
+        recipientType === 'teacher'
+          ? `رسالة خاصة من أ. ${actor.fullName}: ${check.cleanTitle}`
+          : `رسالة خاصة من إدارة المدرسة: ${check.cleanTitle}`,
+      body: preview,
+      isRead: false,
+      navigationTarget: 'inquiries',
+      navigationMeta: { inquiryId },
+      createdBy: actor.fullName,
+    });
   } catch {
     // non-blocking notification
   }

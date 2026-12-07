@@ -62,6 +62,15 @@ export function registerServiceWorker(): void {
       .catch(() => {
         // SW registration failure should never block portal startup
       });
+
+    navigator.serviceWorker
+      .register('/firebase-messaging-sw.js')
+      .then((registration) => {
+        void registration.update().catch(() => {});
+      })
+      .catch(() => {
+        // Firebase Messaging SW fallback handled at token registration time
+      });
   });
 }
 

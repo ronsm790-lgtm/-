@@ -24,6 +24,10 @@ import {
   verifyPasswordHash,
 } from './firestoreCrypto.ts';
 import { sortStudentsAlphabetically } from './gradeRules.ts';
+import {
+  DEFAULT_STAFF_GOOGLE_REBIND_SECRET,
+  validateNewRebindSecretCode,
+} from './staffAuthRules.ts';
 import type {
   AcademicYear,
   AdminNote,
@@ -49,6 +53,7 @@ import type {
   SchoolClass,
   SchoolSettings,
   Section,
+  StaffGoogleChangeRequest,
   Student,
   Subject,
   SubjectExemption,
@@ -828,7 +833,12 @@ export async function findStoredAdminByGoogleEmail(email: string): Promise<Store
 
 export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> {
   const key = record.username.trim().toLowerCase();
-  await setDoc(doc(db, 'school_admins', key), record, { merge: true });
+  const normalizedGoogleEmail = record.googleEmail ? record.googleEmail.trim().toLowerCase() : null;
+  await setDoc(
+    doc(db, 'school_admins', key),
+    { ...record, googleEmail: normalizedGoogleEmail },
+    { merge: true }
+  );
   const mappedRole = record.role === 'owner' ? 'admin' : record.role === 'supervisor' ? 'assistant' : 'teacher';
   await setDoc(
     doc(db, 'users', `staff_${key}`),
@@ -838,7 +848,8 @@ export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> 
       fullName: record.fullName,
       username: key,
       isActive: record.isActive !== false,
-      ...(record.googleEmail ? { linkedGoogleEmail: record.googleEmail.toLowerCase() } : {}),
+      linkedGoogleEmail: normalizedGoogleEmail,
+      ...(normalizedGoogleEmail === null ? { linkedGoogleUid: null } : {}),
       updatedAt: new Date().toISOString(),
     },
     { merge: true }
@@ -1975,4 +1986,132 @@ export async function listImportedFileHistoryFromFirestore(
     })
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 }
+
+// ============================================================================
+// OWNER CONFIGURABLE REBIND SECRET & STAFF GOOGLE CHANGE REQUESTS
+// ============================================================================
+
+const LOCAL_STAFF_REBIND_SECRET_KEY = 'al_muntadhar_staff_rebind_secret_v1';
+const LOCAL_STAFF_GOOGLE_REQUESTS_KEY = 'al_muntadhar_staff_google_requests_v1';
+
+export async function loadStaffGoogleRebindSecret(): Promise<string> {
+  let localFallback = '';
+  try {
+    if (typeof window !== 'undefined') {
+      localFallback = String(window.localStorage.getItem(LOCAL_STAFF_REBIND_SECRET_KEY) || '').trim();
+    }
+  } catch {
+    localFallback = '';
+  }
+
+  const snap = await resilientGetDoc(doc(db, 'school_state', 'staff_security')).catch(() => null);
+  if (snap?.exists()) {
+    const rawSecret = String((snap.data() as Record<string, unknown>)?.rebindSecretCode || '').trim();
+    if (rawSecret) {
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(LOCAL_STAFF_REBIND_SECRET_KEY, rawSecret);
+        }
+      } catch {
+        // ignore storage error
+      }
+      return rawSecret;
+    }
+  }
+
+  return localFallback || DEFAULT_STAFF_GOOGLE_REBIND_SECRET;
+}
+
+export async function saveStaffGoogleRebindSecret(
+  rawSecret: string,
+  updatedBy = 'admin2026'
+): Promise<string> {
+  const validation = validateNewRebindSecretCode(rawSecret);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'الرمز السري غير صالح.');
+  }
+  const secret = validation.clean;
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(LOCAL_STAFF_REBIND_SECRET_KEY, secret);
+    }
+  } catch {
+    // ignore storage error
+  }
+  await setDoc(
+    doc(db, 'school_state', 'staff_security'),
+    {
+      rebindSecretCode: secret,
+      updatedBy: String(updatedBy || 'owner').slice(0, 80),
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  ).catch(() => {});
+  return secret;
+}
+
+export async function listStaffGoogleChangeRequests(): Promise<StaffGoogleChangeRequest[]> {
+  const byId = new Map<string, StaffGoogleChangeRequest>();
+  for (const cached of readLocalCache<StaffGoogleChangeRequest>(LOCAL_STAFF_GOOGLE_REQUESTS_KEY)) {
+    if (cached?.id) byId.set(cached.id, cached);
+  }
+
+  const snap = await resilientGetDocs(collection(db, 'staff_account_requests')).catch(() => null);
+  if (snap) {
+    snap.forEach((d) => {
+      const data = d.data() as Partial<StaffGoogleChangeRequest>;
+      if (!data || !data.username || !data.newGoogleEmail) return;
+      const req: StaffGoogleChangeRequest = {
+        id: String(data.id || d.id),
+        username: String(data.username).trim().toLowerCase(),
+        fullName: String(data.fullName || data.username),
+        role: data.role === 'supervisor' ? 'supervisor' : 'teacher',
+        previousGoogleEmail: data.previousGoogleEmail ? String(data.previousGoogleEmail).toLowerCase() : null,
+        newGoogleEmail: String(data.newGoogleEmail).trim().toLowerCase(),
+        newGoogleUid: String(data.newGoogleUid || ''),
+        newGoogleDisplayName: data.newGoogleDisplayName ? String(data.newGoogleDisplayName) : '',
+        reasonNote: data.reasonNote ? String(data.reasonNote) : '',
+        status:
+          data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending',
+        rejectionReason: data.rejectionReason ? String(data.rejectionReason) : null,
+        reviewedBy: data.reviewedBy ? String(data.reviewedBy) : null,
+        reviewedAt: data.reviewedAt ? String(data.reviewedAt) : null,
+        createdAt: String(data.createdAt || ''),
+        updatedAt: String(data.updatedAt || data.createdAt || ''),
+      };
+      byId.set(req.id, req);
+    });
+  }
+
+  const all = Array.from(byId.values()).sort((a, b) => {
+    if (a.status === 'pending' && b.status !== 'pending') return -1;
+    if (a.status !== 'pending' && b.status === 'pending') return 1;
+    return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+  });
+  writeLocalCache(LOCAL_STAFF_GOOGLE_REQUESTS_KEY, all);
+  return all;
+}
+
+export async function saveStaffGoogleChangeRequest(
+  requestItem: StaffGoogleChangeRequest
+): Promise<StaffGoogleChangeRequest> {
+  const existing = readLocalCache<StaffGoogleChangeRequest>(LOCAL_STAFF_GOOGLE_REQUESTS_KEY);
+  const byId = new Map<string, StaffGoogleChangeRequest>();
+  for (const item of existing) {
+    if (item?.id) byId.set(item.id, item);
+  }
+  byId.set(requestItem.id, requestItem);
+  writeLocalCache(
+    LOCAL_STAFF_GOOGLE_REQUESTS_KEY,
+    Array.from(byId.values()).sort((a, b) =>
+      (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+    )
+  );
+
+  await setDoc(doc(db, 'staff_account_requests', requestItem.id), requestItem, {
+    merge: true,
+  }).catch(() => {});
+  return requestItem;
+}
+
 

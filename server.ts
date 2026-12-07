@@ -30,7 +30,13 @@ import {
   verifyStudentSessionToken,
   type AdminRequest,
 } from './server/auth.ts';
-import { resolveStaffPasswordLoginRequirement } from './src/lib/staffAuthRules.ts';
+import {
+  evaluateStaffGoogleBinding,
+  maskEmailForDisplay,
+  resolveStaffPasswordLoginRequirement,
+} from './src/lib/staffAuthRules.ts';
+import { sendFcmHttpV1Push } from './server/firestoreVault.ts';
+import { getEncryptedSecret } from './server/secretVault.ts';
 import { registerInfrastructureRoutes } from './server/adminInfrastructureRoutes.ts';
 import {
   deleteFirestoreAnnouncement,
@@ -74,6 +80,7 @@ import {
   getLatestSyncRevision,
   getPublishLinkBySlug,
   getSettings,
+  getStaffRebindSecretSqlite,
   insertSyncEvent,
   isLiteraryClassName,
   listAcademicYears,
@@ -107,6 +114,7 @@ import {
   resolveAcademicYearId,
   restoreFromBackupFile,
   setAttendancePublishStatus,
+  setStaffRebindSecretSqlite,
   setTeacherAssignments,
   TEACHER_DEFAULT_PERMISSIONS,
   triggerAutoBackupSnapshot,
@@ -151,6 +159,10 @@ import {
   validateScoreInput,
   validateStudentImportRows,
 } from './src/lib/gradeRules.ts';
+import {
+  normalizeControlScoreInput,
+  resolveSubjectForStudentClass,
+} from './src/lib/controlRules.ts';
 import {
   computeStudentAttendanceSummary,
   formatAbsenceDurationArabic,
@@ -1526,20 +1538,26 @@ async function startServer() {
     }
 
     let incomingGoogleEmail = String(req.body?.googleEmail ?? '').trim().toLowerCase();
+    let incomingGoogleUid = String(req.body?.googleUid ?? '').trim();
     if (googleIdToken) {
       const googleCheck = await verifyFirebaseGoogleToken(googleIdToken);
       if (googleCheck.verified && googleCheck.email) {
         incomingGoogleEmail = googleCheck.email.trim().toLowerCase();
+        if (googleCheck.localId) incomingGoogleUid = googleCheck.localId;
       }
     }
     const activeSessionGoogleEmail = String(req.body?.activeGoogleEmail ?? '').trim().toLowerCase();
     const existingGoogleEmail = row.google_email ? String(row.google_email).trim().toLowerCase() : null;
+    const staffRole = (String(row.role || 'supervisor') as AdminRole);
+    const expectedSecretCode = getStaffRebindSecretSqlite(db);
 
     const resolution = resolveStaffPasswordLoginRequirement({
+      role: staffRole,
       existingGoogleEmail,
       incomingGoogleEmail,
       activeSessionGoogleEmail,
       securityCode: req.body?.securityCode ? String(req.body.securityCode) : '',
+      expectedSecretCode,
     });
 
     if (resolution.status === 'require_first_time_binding') {
@@ -1556,10 +1574,27 @@ async function startServer() {
     }
 
     if (resolution.status === 'blocked') {
+      if (resolution.reason === 'teacher_requires_approval') {
+        res.status(403).json({
+          error: resolution.message,
+          reason: resolution.reason,
+          requiresTeacherApproval: true,
+          role: staffRole,
+          teacherUsername: String(row.username),
+          teacherFullName: String(row.full_name),
+          existingGoogleEmailMasked: maskEmailForDisplay(existingGoogleEmail),
+          incomingGoogleEmail,
+          incomingGoogleUid,
+        });
+        return;
+      }
       res.status(403).json({
         error: resolution.message,
         reason: resolution.reason,
         requiresSecretCode: true,
+        requiresSecretCodeModal: true,
+        role: staffRole,
+        existingGoogleEmailMasked: maskEmailForDisplay(existingGoogleEmail),
       });
       return;
     }
@@ -1701,6 +1736,257 @@ async function startServer() {
     recordAuditLog(updatedAdmin.username, 'UPDATE_OWNER_CREDENTIALS', 'admin', updatedAdmin.id, 'تحديث اسم المستخدم أو كلمة مرور المدير');
     triggerAutoBackupSnapshot(true);
     res.json({ ok: true, admin: updatedAdmin, sessionToken: freshToken });
+  });
+
+  app.put('/api/admin/my-google-link', requireAdmin, async (req: AdminRequest, res) => {
+    const db = getDb();
+    const currentRow = db.prepare('SELECT * FROM admins WHERE id = ?').get(req.admin!.id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!currentRow) {
+      res.status(404).json({ error: 'الحساب غير موجود.' });
+      return;
+    }
+
+    const idToken = String(req.body?.idToken || '').trim();
+    let incomingEmail = String(req.body?.googleEmail || '').trim().toLowerCase();
+    let incomingUid = String(req.body?.googleUid || '').trim();
+    if (idToken) {
+      const check = await verifyFirebaseGoogleToken(idToken);
+      if (check.verified && check.email) {
+        incomingEmail = check.email.trim().toLowerCase();
+        if (check.localId) incomingUid = check.localId;
+      }
+    }
+
+    const existingEmail = currentRow.google_email ? String(currentRow.google_email).trim().toLowerCase() : null;
+    const expectedSecretCode = getStaffRebindSecretSqlite(db);
+    const binding = evaluateStaffGoogleBinding({
+      role: req.admin!.role,
+      existingGoogleEmail: existingEmail,
+      incomingGoogleEmail: incomingEmail,
+      securityCode: req.body?.securityCode ? String(req.body.securityCode) : '',
+      expectedSecretCode,
+    });
+
+    if (!binding.ok) {
+      res.status(403).json({
+        error: binding.message,
+        reason: binding.reason,
+        requiresSecretCode:
+          binding.reason === 'mismatch_requires_code' ||
+          binding.reason === 'invalid_secret_code',
+        requiresSecretCodeModal:
+          binding.reason === 'mismatch_requires_code' ||
+          binding.reason === 'invalid_secret_code',
+        requiresTeacherApproval: binding.reason === 'teacher_requires_approval',
+        incomingGoogleEmail: incomingEmail,
+        incomingGoogleUid: incomingUid,
+      });
+      return;
+    }
+
+    db.prepare('UPDATE admins SET google_email = ? WHERE id = ?').run(binding.nextGoogleEmail, req.admin!.id);
+    const updatedRow = db.prepare('SELECT * FROM admins WHERE id = ?').get(req.admin!.id) as Record<string, unknown>;
+    recordAuditLog(req.admin!.username, 'GOOGLE_REBIND', 'admin', req.admin!.id, `ربط الحساب بـ ${binding.nextGoogleEmail}`);
+    res.json({ ok: true, admin: mapAdminRow(updatedRow) });
+  });
+
+  app.post('/api/admin/my-google-unlink', requireAdmin, requireOwner, (req: AdminRequest, res) => {
+    const db = getDb();
+    db.prepare('UPDATE admins SET google_email = NULL WHERE id = ?').run(req.admin!.id);
+    const updatedRow = db.prepare('SELECT * FROM admins WHERE id = ?').get(req.admin!.id) as Record<string, unknown>;
+    recordAuditLog(req.admin!.username, 'OWNER_GOOGLE_UNLINK', 'admin', req.admin!.id, 'إلغاء ربط حساب Google للمدير');
+    res.json({ ok: true, admin: mapAdminRow(updatedRow) });
+  });
+
+  app.get('/api/admin/security-secret', requireAdmin, requireOwner, (_req: AdminRequest, res) => {
+    res.json({ secretCode: getStaffRebindSecretSqlite(getDb()) });
+  });
+
+  app.put('/api/admin/security-secret', requireAdmin, requireOwner, (req: AdminRequest, res) => {
+    try {
+      const secretCode = setStaffRebindSecretSqlite(String(req.body?.secretCode || ''), getDb());
+      recordAuditLog(req.admin!.username, 'UPDATE_SECURITY_SECRET', 'security', 'rebind_secret', 'تحديث الرمز السري لإثبات هوية المدير');
+      res.json({ ok: true, secretCode });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'تعذر حفظ الرمز السري الجديد.' });
+    }
+  });
+
+  app.post('/api/admin/teacher-google-requests', async (req: AdminRequest, res) => {
+    const db = getDb();
+    let targetRow: Record<string, unknown> | undefined;
+    if (req.admin) {
+      targetRow = db.prepare('SELECT * FROM admins WHERE id = ?').get(req.admin.id) as Record<string, unknown> | undefined;
+    } else {
+      const reqUsername = String(req.body?.username || '').trim().replace(/^@+/, '');
+      const reqPassword = String(req.body?.password || '');
+      if (!reqUsername || !reqPassword) {
+        res.status(400).json({ error: 'يرجى إدخال اسم المستخدم وكلمة المرور لتقديم الطلب.' });
+        return;
+      }
+      targetRow = db.prepare('SELECT * FROM admins WHERE LOWER(username) = LOWER(?)').get(reqUsername) as
+        | Record<string, unknown>
+        | undefined;
+      if (
+        !targetRow ||
+        !Boolean(targetRow.is_active) ||
+        !verifyPassword(reqPassword, String(targetRow.password_hash), String(targetRow.password_salt))
+      ) {
+        res.status(401).json({ error: 'بيانات الحساب غير صحيحة للتحقق من هوية مقدم الطلب.' });
+        return;
+      }
+    }
+
+    if (!targetRow || String(targetRow.role) === 'owner') {
+      res.status(400).json({ error: 'حساب المدير لا يحتاج طلب موافقة ويستخدم الرمز السري مباشرة.' });
+      return;
+    }
+
+    const idToken = String(req.body?.googleIdToken || req.body?.idToken || '').trim();
+    let newEmail = String(req.body?.incomingGoogleEmail || req.body?.newGoogleEmail || '').trim().toLowerCase();
+    let newUid = String(req.body?.incomingGoogleUid || req.body?.newGoogleUid || '').trim();
+    let newDisplayName = String(req.body?.incomingDisplayName || req.body?.newGoogleDisplayName || '').trim();
+    if (idToken) {
+      const check = await verifyFirebaseGoogleToken(idToken);
+      if (check.verified && check.email) {
+        newEmail = check.email.trim().toLowerCase();
+        if (check.localId) newUid = check.localId;
+        if (check.displayName) newDisplayName = check.displayName;
+      }
+    }
+    if (!newEmail || !newEmail.includes('@')) {
+      res.status(400).json({ error: 'يرجى اختيار حساب Google صالح لتقديم الطلب.' });
+      return;
+    }
+
+    const reasonNote = String(req.body?.reasonNote || '').trim().slice(0, 400);
+    const now = new Date().toISOString();
+    const id = `streq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const prevEmail = targetRow.google_email ? String(targetRow.google_email).toLowerCase() : null;
+
+    db.prepare(
+      `INSERT INTO staff_google_requests (
+         id, username, full_name, role, previous_google_email, new_google_email,
+         new_google_uid, new_google_display_name, reason_note, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+    ).run(
+      id,
+      String(targetRow.username).toLowerCase(),
+      String(targetRow.full_name),
+      String(targetRow.role),
+      prevEmail,
+      newEmail,
+      newUid,
+      newDisplayName,
+      reasonNote,
+      now,
+      now
+    );
+
+    const request = {
+      id,
+      username: String(targetRow.username).toLowerCase(),
+      fullName: String(targetRow.full_name),
+      role: String(targetRow.role) === 'supervisor' ? 'supervisor' : 'teacher',
+      previousGoogleEmail: prevEmail,
+      newGoogleEmail: newEmail,
+      newGoogleUid: newUid,
+      newGoogleDisplayName: newDisplayName,
+      reasonNote,
+      status: 'pending' as const,
+      rejectionReason: null,
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    res.status(201).json({ ok: true, request });
+  });
+
+  app.get('/api/admin/teacher-google-requests', requireAdmin, (req: AdminRequest, res) => {
+    const rows = getDb()
+      .prepare('SELECT * FROM staff_google_requests ORDER BY (status = "pending") DESC, updated_at DESC')
+      .all() as Array<Record<string, unknown>>;
+    const mapped = rows
+      .filter((r) => req.admin!.role !== 'teacher' || String(r.username).toLowerCase() === req.admin!.username.toLowerCase())
+      .map((r) => ({
+        id: String(r.id),
+        username: String(r.username),
+        fullName: String(r.full_name),
+        role: String(r.role) === 'supervisor' ? 'supervisor' : 'teacher',
+        previousGoogleEmail: r.previous_google_email ? String(r.previous_google_email) : null,
+        newGoogleEmail: String(r.new_google_email),
+        newGoogleUid: String(r.new_google_uid || ''),
+        newGoogleDisplayName: String(r.new_google_display_name || ''),
+        reasonNote: String(r.reason_note || ''),
+        status: String(r.status || 'pending'),
+        rejectionReason: r.rejection_reason ? String(r.rejection_reason) : null,
+        reviewedBy: r.reviewed_by ? String(r.reviewed_by) : null,
+        reviewedAt: r.reviewed_at ? String(r.reviewed_at) : null,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }));
+    res.json({ requests: mapped });
+  });
+
+  app.post('/api/admin/teacher-google-requests/:id/resolve', requireAdmin, requireManager, (req: AdminRequest, res) => {
+    const db = getDb();
+    const id = String(req.params.id || '');
+    const action = req.body?.action === 'reject' ? 'reject' : 'approve';
+    const rejectionReason = String(req.body?.rejectionReason || '').trim().slice(0, 400);
+    const reqRow = db.prepare('SELECT * FROM staff_google_requests WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!reqRow) {
+      res.status(404).json({ error: 'الطلب غير موجود.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    if (action === 'approve') {
+      db.prepare('UPDATE admins SET google_email = ? WHERE LOWER(username) = LOWER(?)').run(
+        String(reqRow.new_google_email).toLowerCase(),
+        String(reqRow.username)
+      );
+    }
+    db.prepare(
+      `UPDATE staff_google_requests SET
+         status = ?,
+         rejection_reason = ?,
+         reviewed_by = ?,
+         reviewed_at = ?,
+         updated_at = ?
+       WHERE id = ?`
+    ).run(
+      action === 'approve' ? 'approved' : 'rejected',
+      action === 'reject' ? rejectionReason || 'تم رفض الطلب من قبل الإدارة.' : null,
+      req.admin!.fullName || req.admin!.username,
+      now,
+      now,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM staff_google_requests WHERE id = ?').get(id) as Record<string, unknown>;
+    res.json({
+      ok: true,
+      request: {
+        id: String(updated.id),
+        username: String(updated.username),
+        fullName: String(updated.full_name),
+        role: String(updated.role) === 'supervisor' ? 'supervisor' : 'teacher',
+        previousGoogleEmail: updated.previous_google_email ? String(updated.previous_google_email) : null,
+        newGoogleEmail: String(updated.new_google_email),
+        newGoogleUid: String(updated.new_google_uid || ''),
+        newGoogleDisplayName: String(updated.new_google_display_name || ''),
+        reasonNote: String(updated.reason_note || ''),
+        status: String(updated.status),
+        rejectionReason: updated.rejection_reason ? String(updated.rejection_reason) : null,
+        reviewedBy: updated.reviewed_by ? String(updated.reviewed_by) : null,
+        reviewedAt: updated.reviewed_at ? String(updated.reviewed_at) : null,
+        createdAt: String(updated.created_at),
+        updatedAt: String(updated.updated_at),
+      },
+    });
   });
 
   // =========================================================================
@@ -4956,6 +5242,96 @@ async function startServer() {
     sendAttachmentBuffer(res, pdfBuf, 'application/pdf', fname, 'control-qr-cards.pdf');
   });
 
+  app.get('/api/admin/control/grades', requireAdmin, requireManager, (req, res) => {
+    const yearId = resolveAcademicYearId(req.query.yearId);
+    const examId = req.query.examId ? Number(req.query.examId) : null;
+    const subjectId = req.query.subjectId ? Number(req.query.subjectId) : null;
+    const classId = req.query.classId ? Number(req.query.classId) : null;
+    const rawSec = String(req.query.sectionId ?? 'all').trim();
+    const sectionId = rawSec && rawSec !== 'all' ? Number(rawSec) : null;
+
+    if (!examId || !Number.isInteger(examId)) {
+      res.json({ grades: [] });
+      return;
+    }
+
+    const db = getDb();
+    const conditions = [
+      'g.academic_year_id = ?',
+      'g.exam_id = ?',
+      'g.score IS NOT NULL',
+      'st.is_active = 1',
+    ];
+    const params: Array<number> = [yearId, examId];
+
+    if (subjectId && Number.isInteger(subjectId)) {
+      conditions.push('g.subject_id = ?');
+      params.push(subjectId);
+    }
+    if (classId && Number.isInteger(classId)) {
+      conditions.push('st.class_id = ?');
+      params.push(classId);
+    }
+    if (sectionId && Number.isInteger(sectionId)) {
+      conditions.push('st.section_id = ?');
+      params.push(sectionId);
+    }
+
+    const rows = db
+      .prepare(
+        `
+        SELECT
+          st.id AS studentId,
+          st.full_name AS fullName,
+          st.inquiry_code AS inquiryCode,
+          st.class_id AS classId,
+          c.name AS className,
+          st.section_id AS sectionId,
+          sec.name AS sectionName,
+          g.subject_id AS subjectId,
+          sub.name AS subjectName,
+          g.exam_id AS examId,
+          ex.name AS examName,
+          g.score AS score,
+          g.status AS status,
+          COALESCE(g.notes, '') AS notes,
+          COALESCE(g.updated_by, 'admin') AS updatedBy,
+          COALESCE(g.updated_at, '') AS updatedAt
+        FROM grades g
+        JOIN students st ON st.id = g.student_id
+        JOIN classes c ON c.id = st.class_id
+        JOIN sections sec ON sec.id = st.section_id
+        JOIN subjects sub ON sub.id = g.subject_id
+        JOIN exams ex ON ex.id = g.exam_id
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY datetime(g.updated_at) DESC, st.id ASC
+      `
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    const grades = rows.map((r) => ({
+      id: `${r.studentId}_${r.subjectId}_${r.examId}`,
+      studentId: Number(r.studentId),
+      fullName: String(r.fullName || ''),
+      inquiryCode: String(r.inquiryCode || ''),
+      classId: Number(r.classId),
+      className: String(r.className || ''),
+      sectionId: Number(r.sectionId),
+      sectionName: String(r.sectionName || ''),
+      subjectId: Number(r.subjectId),
+      subjectName: String(r.subjectName || ''),
+      examId: Number(r.examId),
+      examName: String(r.examName || ''),
+      score: Number(r.score),
+      status: String(r.status || 'ready'),
+      notes: String(r.notes || ''),
+      updatedBy: String(r.updatedBy || 'admin'),
+      updatedAt: String(r.updatedAt || ''),
+    }));
+
+    res.json({ grades });
+  });
+
   app.post('/api/admin/control/resolve-student', requireAdmin, requireManager, (req, res) => {
     const yearId = resolveAcademicYearId(req.body?.yearId ?? req.query.yearId);
     const rawPayload = String(req.body?.payload ?? '').trim();
@@ -5041,12 +5417,20 @@ async function startServer() {
       return;
     }
 
+    const resolvedSubj = resolveSubjectForStudentClass({
+      subjects: listSubjects(yearId),
+      classes: listClasses(),
+      selectedSubjectId: subjectId,
+      studentClassId: student.classId,
+    });
+    const effectiveSubjectId = resolvedSubj.subject?.id ?? subjectId;
+
     let existingGrade: { score: number | null; status: string; notes: string } | null = null;
-    if (subjectId && examId) {
+    if (effectiveSubjectId && examId) {
       const db = getDb();
       const gradeRow = db
         .prepare('SELECT score, status, notes FROM grades WHERE academic_year_id = ? AND student_id = ? AND subject_id = ? AND exam_id = ?')
-        .get(yearId, student.id, subjectId, examId) as { score: number | null; status: string; notes: string | null } | undefined;
+        .get(yearId, student.id, effectiveSubjectId, examId) as { score: number | null; status: string; notes: string | null } | undefined;
       if (gradeRow) {
         existingGrade = {
           score: gradeRow.score,
@@ -5056,7 +5440,12 @@ async function startServer() {
       }
     }
 
-    res.json({ student, existingGrade });
+    res.json({
+      student,
+      existingGrade,
+      resolvedSubjectId: effectiveSubjectId,
+      switchedByClassMismatch: resolvedSubj.switchedByClassMismatch,
+    });
   });
 
   app.post('/api/admin/control/scan-grade', requireAdmin, requireManager, requirePerm('manageGrades'), async (req: AdminRequest, res) => {
@@ -5081,8 +5470,16 @@ async function startServer() {
       });
       return;
     }
+    const clsObj = listClasses().find((c) => c.id === student.classId) ?? null;
+    if (isSubjectExcludedForClass(subject.name, clsObj?.name ?? student.className, clsObj?.isMinisterial)) {
+      res.status(400).json({
+        error: `مادة (${subject.name}) مستثناة لصف الطالب (${student.className}).`,
+      });
+      return;
+    }
 
-    const check = validateScoreInput(req.body?.score, subject.maxScore);
+    const normalizedScore = normalizeControlScoreInput(String(req.body?.score ?? ''));
+    const check = validateScoreInput(normalizedScore, subject.maxScore);
     if (!check.valid || check.score === null) {
       res.status(400).json({ error: check.error || 'يرجى إدخال درجة صالحة.' });
       return;
@@ -5146,12 +5543,18 @@ async function startServer() {
         studentId: student.id,
         fullName: student.fullName,
         inquiryCode: student.inquiryCode,
+        classId: student.classId,
         className: student.className || '',
+        sectionId: student.sectionId,
         sectionName: student.sectionName || '',
+        subjectId: subject.id,
         subjectName: subject.name,
+        examId: exam.id,
         examName: exam.name,
         score: check.score,
         status: 'ready',
+        notes,
+        updatedAt: new Date().toISOString(),
       },
     });
   });
@@ -8845,6 +9248,26 @@ async function startServer() {
           ? String(req.body.googleEmail).trim().toLowerCase()
           : null
         : target.google_email ?? null;
+
+    if (target.google_email && googleEmail && target.google_email.toLowerCase() !== googleEmail) {
+      const binding = evaluateStaffGoogleBinding({
+        role: req.admin!.role === 'owner' ? 'owner' : (target.role as AdminRole),
+        existingGoogleEmail: target.google_email,
+        incomingGoogleEmail: googleEmail,
+        securityCode: req.body?.securityCode ? String(req.body.securityCode) : '',
+        expectedSecretCode: getStaffRebindSecretSqlite(db),
+      });
+      if (!binding.ok) {
+        res.status(403).json({
+          error: binding.message,
+          reason: binding.reason,
+          requiresSecretCode:
+            binding.reason === 'mismatch_requires_code' ||
+            binding.reason === 'invalid_secret_code',
+        });
+        return;
+      }
+    }
     const overrideReason = String(req.body?.overrideReason ?? '').trim();
     const permissionsObj = (req.body?.permissions ?? {}) as Partial<AdminPermissions>;
     const permissions =
@@ -9680,7 +10103,32 @@ async function startServer() {
     res.json({ notifications });
   });
 
-  app.post('/api/notifications/emit', (req: AdminRequest, res) => {
+  app.post('/api/notifications/fcm-token', (req, res) => {
+    const token = String(req.body?.token || '').trim();
+    const recipientKey = String(req.body?.recipientKey || '').trim();
+    const role = String(req.body?.role || 'student').trim();
+    const targetKeys = Array.isArray(req.body?.targetKeys) ? req.body.targetKeys.map(String) : [];
+    if (!token || !recipientKey) {
+      res.status(400).json({ error: 'بيانات رمز الإشعار غير مكتملة.' });
+      return;
+    }
+    const id = `${role}_${recipientKey}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+    getDb()
+      .prepare(
+        `INSERT INTO fcm_tokens (id, recipient_key, role, target_keys_json, token, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           recipient_key = excluded.recipient_key,
+           role = excluded.role,
+           target_keys_json = excluded.target_keys_json,
+           token = excluded.token,
+           updated_at = excluded.updated_at`
+      )
+      .run(id, recipientKey, role, JSON.stringify(targetKeys), token, new Date().toISOString());
+    res.json({ ok: true });
+  });
+
+  app.post('/api/notifications/emit', async (req: AdminRequest, res) => {
     const rawItems = Array.isArray(req.body?.items)
       ? req.body.items
       : req.body?.item
@@ -9690,7 +10138,10 @@ async function startServer() {
       res.status(400).json({ error: 'لا توجد إشعارات لإرسالها.' });
       return;
     }
-    const isAdminOrStaff = Boolean(req.admin);
+    const authHeader = String(req.headers.authorization || '');
+    const bearerTok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const firebaseCheck = bearerTok ? await verifyFirebaseGoogleToken(bearerTok).catch(() => ({ verified: false })) : { verified: false };
+    const isAdminOrStaff = Boolean(req.admin) || Boolean(firebaseCheck.verified);
     const db = getDb();
     const stmt = db.prepare(
       `INSERT OR REPLACE INTO app_notifications (
@@ -9699,13 +10150,15 @@ async function startServer() {
          created_by, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)`
     );
+    const persistedItems: Array<Record<string, any>> = [];
     const tx = db.transaction(() => {
       for (const n of rawItems) {
         if (!n?.id || !n?.title) continue;
-        // Public callers may only emit escalated inquiry notifications to admin inbox
+        // Public unauthenticated callers may only emit escalated inquiry notifications
         if (!isAdminOrStaff && String(n.navigationTarget || '') !== 'inquiries') {
           continue;
         }
+        persistedItems.push(n);
         stmt.run(
           String(n.id),
           n.recipientKey ?? null,
@@ -9724,6 +10177,74 @@ async function startServer() {
     });
     tx();
     broadcastSettingsSync();
+
+    // Broadcast live notification event over WebSocket & dispatch external FCM HTTP v1 pushes
+    if (persistedItems.length > 0) {
+      wss.clients.forEach((client) => {
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(JSON.stringify({ type: 'notifications:new', items: persistedItems }));
+        }
+      });
+
+      const saJson =
+        getEncryptedSecret('firestore', 'serviceAccountJson') ||
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ||
+        '';
+      if (saJson) {
+        const tokenRows = db.prepare('SELECT id, recipient_key, role, target_keys_json, token FROM fcm_tokens').all() as Array<{
+          id: string;
+          recipient_key: string;
+          role: string;
+          target_keys_json: string;
+          token: string;
+        }>;
+        void (async () => {
+          for (const item of persistedItems) {
+            const rRole = String(item.recipientRole || 'student');
+            const rKey = String(item.recipientKey || '');
+            const tKeys: string[] = Array.isArray(item.targetKeys) ? item.targetKeys.map(String) : [];
+            const matchedTokens = tokenRows
+              .filter((row) => {
+                if (rRole === 'admin') {
+                  return row.role === 'admin' && (rKey === 'admin' || row.recipient_key === rKey);
+                }
+                if (rRole === 'teacher') {
+                  return row.role === 'teacher' && (row.recipient_key === rKey || rKey === 'all_teachers');
+                }
+                if (row.role !== 'student') return false;
+                if (rKey === 'all' || tKeys.includes('all') || row.recipient_key === rKey) return true;
+                try {
+                  const rowTargets = JSON.parse(row.target_keys_json || '[]') as string[];
+                  return Array.isArray(rowTargets) && tKeys.some((k) => rowTargets.includes(k));
+                } catch {
+                  return false;
+                }
+              })
+              .map((row) => row.token);
+            if (matchedTokens.length > 0) {
+              const pushRes = await sendFcmHttpV1Push({
+                serviceAccountJson: saJson,
+                tokens: matchedTokens,
+                title: String(item.title),
+                body: String(item.body || ''),
+                url: '/',
+                tag: String(item.id),
+                notificationId: String(item.id),
+                navigationTarget: String(item.navigationTarget || 'home'),
+              }).catch(() => ({ sent: 0, failed: 0, unregisteredTokens: [] as string[] }));
+              for (const badTok of pushRes.unregisteredTokens) {
+                try {
+                  db.prepare('DELETE FROM fcm_tokens WHERE token = ?').run(badTok);
+                } catch {
+                  // ignore cleanup failure
+                }
+              }
+            }
+          }
+        })();
+      }
+    }
+
     res.status(201).json({ ok: true });
   });
 
@@ -9764,11 +10285,16 @@ async function startServer() {
   // VITE / STATIC SERVING
   // =========================================================================
 
-  // Serve Service Worker with no-cache so clients always receive updates immediately
+  // Serve Service Workers with no-cache so clients always receive updates immediately
   app.get('/sw.js', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
     res.sendFile(path.resolve(process.cwd(), 'public/sw.js'));
+  });
+  app.get('/firebase-messaging-sw.js', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.sendFile(path.resolve(process.cwd(), 'public/firebase-messaging-sw.js'));
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -6,9 +6,12 @@ import {
   canViewPrivateInquiry,
   classifyInquiryAttachmentKind,
   filterInquiryInboxForActor,
+  getEligibleStudentsForStaffComposer,
   getEligibleTeachersForStudent,
+  groupStudentsByClassAndSection,
   validateInquiryAttachment,
   validateNewPrivateInquiryInput,
+  validateStaffDirectMessageInput,
   type InquiryActor,
 } from './inquiryRules.ts';
 import type { PrivateInquiryThread } from '../types/school.ts';
@@ -224,3 +227,69 @@ test('inquiry attachment validation allows image & document only and enforces te
   });
   assert.equal(validTeacherReq.valid, true);
 });
+
+test('staff private messaging groups eligible students by class & section and scopes teacher access', () => {
+  const classes = [
+    { id: 1, name: 'الرابع العلمي', displayOrder: 1 },
+    { id: 3, name: 'السادس العلمي', displayOrder: 3 },
+  ];
+  const sections = [
+    { id: 1, name: 'أ' },
+    { id: 2, name: 'ب' },
+  ];
+  const students = [
+    { id: 10, inquiryCode: '1001', fullName: 'علي حسين', classId: 3, sectionId: 1, isActive: true, linkedGoogleEmail: 'ali@gmail.com' },
+    { id: 11, inquiryCode: '1002', fullName: 'محمد كريم', classId: 3, sectionId: 2, isActive: true },
+    { id: 12, inquiryCode: '1003', fullName: 'سجاد طالب', classId: 1, sectionId: 1, isActive: true },
+    { id: 13, inquiryCode: '1004', fullName: 'طالب معطل', classId: 3, sectionId: 1, isActive: false },
+  ];
+
+  // Manager sees all active students grouped cleanly by class & section
+  const managerEligible = getEligibleStudentsForStaffComposer({
+    actor: adminActor,
+    students,
+    classes,
+    sections,
+    subjects,
+  });
+  assert.equal(managerEligible.length, 3);
+  const managerGroups = groupStudentsByClassAndSection({ students: managerEligible, classes });
+  assert.equal(managerGroups.length, 3);
+  assert.equal(managerGroups[0].classId, 1); // Ordered by displayOrder
+  assert.equal(managerGroups[1].className, 'السادس العلمي');
+  assert.equal(managerGroups[1].sectionName, 'أ');
+
+  // Teacher huda_chem only has Sixth Scientific section 2
+  const hudaEligible = getEligibleStudentsForStaffComposer({
+    actor: {
+      ...otherTeacherActor,
+      assignments: [{ classId: 3, sectionId: 2, subjectId: 2, subjectName: 'الكيمياء' }],
+    },
+    students,
+    classes,
+    sections,
+    subjects,
+  });
+  assert.deepEqual(hudaEligible.map((s) => s.studentNationalId), ['1002']);
+  assert.equal(hudaEligible[0].subjectName, 'الكيمياء');
+
+  // Search filter
+  const filteredGroups = groupStudentsByClassAndSection({
+    students: managerEligible,
+    classes,
+    searchQuery: 'ali@gmail',
+  });
+  assert.equal(filteredGroups.length, 1);
+  assert.equal(filteredGroups[0].students[0].studentNationalId, '1001');
+
+  // Direct message validation
+  assert.equal(
+    validateStaffDirectMessageInput({ studentNationalId: '', title: 'تنبيه', messageText: 'مرحبا' }).valid,
+    false
+  );
+  assert.equal(
+    validateStaffDirectMessageInput({ studentNationalId: '1001', title: 'تنبيه مهم', messageText: 'يرجى الحضور غداً' }).valid,
+    true
+  );
+});
+

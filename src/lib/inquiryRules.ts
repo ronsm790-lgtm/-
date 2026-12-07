@@ -316,3 +316,220 @@ export function validateNewPrivateInquiryInput(params: {
 
   return { valid: true, cleanTitle, cleanText };
 }
+
+export interface StaffEligibleStudentItem {
+  studentId: number;
+  studentNationalId: string;
+  studentFullName: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  subjectId: number | null;
+  subjectName: string | null;
+  linkedGoogleEmail?: string | null;
+}
+
+export interface StaffClassSectionStudentGroup {
+  groupKey: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  students: StaffEligibleStudentItem[];
+}
+
+export function getEligibleStudentsForStaffComposer(params: {
+  actor: Pick<InquiryActor, 'kind' | 'username'> & {
+    assignments?: Array<{
+      classId: number;
+      sectionId: number | null;
+      subjectId: number;
+      subjectName?: string;
+    }>;
+  };
+  students: Array<{
+    id: number;
+    inquiryCode: string;
+    fullName: string;
+    classId: number;
+    className?: string;
+    sectionId: number;
+    sectionName?: string;
+    isActive: boolean;
+    linkedGoogleEmail?: string | null;
+  }>;
+  classes: Array<Pick<SchoolClass, 'id' | 'name' | 'displayOrder'>>;
+  sections: Array<Pick<Section, 'id' | 'name'>>;
+  subjects: Array<Pick<Subject, 'id' | 'name'>>;
+  weeklySchedules?: Array<
+    Pick<
+      WeeklyScheduleEntry,
+      'classId' | 'sectionId' | 'subjectId' | 'subjectName' | 'teacherUsername'
+    >
+  >;
+}): StaffEligibleStudentItem[] {
+  const classMap = new Map(params.classes.map((c) => [Number(c.id), c.name]));
+  const sectionMap = new Map(params.sections.map((s) => [Number(s.id), s.name]));
+  const subjectMap = new Map(params.subjects.map((s) => [Number(s.id), s.name]));
+
+  const activeStudents = params.students.filter((st) => st.isActive !== false && st.inquiryCode);
+
+  if (params.actor.kind === 'management') {
+    return activeStudents.map((st) => ({
+      studentId: Number(st.id),
+      studentNationalId: String(st.inquiryCode).trim(),
+      studentFullName: String(st.fullName).trim(),
+      classId: Number(st.classId),
+      className: st.className || classMap.get(Number(st.classId)) || `صف ${st.classId}`,
+      sectionId: Number(st.sectionId),
+      sectionName: st.sectionName || sectionMap.get(Number(st.sectionId)) || `شعبة ${st.sectionId}`,
+      subjectId: null,
+      subjectName: null,
+      linkedGoogleEmail: st.linkedGoogleEmail ?? null,
+    }));
+  }
+
+  if (params.actor.kind !== 'teacher') return [];
+
+  const cleanTeacher = sanitizeTargetIdSegment(params.actor.username || '');
+  const teacherScopes: Array<{ classId: number; sectionId: number | null; subjectId: number; subjectName: string }> = [];
+  for (const a of params.actor.assignments || []) {
+    teacherScopes.push({
+      classId: Number(a.classId),
+      sectionId: a.sectionId === null || a.sectionId === undefined ? null : Number(a.sectionId),
+      subjectId: Number(a.subjectId),
+      subjectName: a.subjectName || subjectMap.get(Number(a.subjectId)) || 'المادة',
+    });
+  }
+  for (const w of params.weeklySchedules || []) {
+    if (cleanTeacher && sanitizeTargetIdSegment(w.teacherUsername || '') !== cleanTeacher) continue;
+    teacherScopes.push({
+      classId: Number(w.classId),
+      sectionId: w.sectionId === null || w.sectionId === undefined ? null : Number(w.sectionId),
+      subjectId: Number(w.subjectId),
+      subjectName: w.subjectName || subjectMap.get(Number(w.subjectId)) || 'المادة',
+    });
+  }
+
+  const out: StaffEligibleStudentItem[] = [];
+  for (const st of activeStudents) {
+    const matchedScope = teacherScopes.find(
+      (sc) =>
+        sc.classId === Number(st.classId) &&
+        (sc.sectionId === null || sc.sectionId === Number(st.sectionId))
+    );
+    if (!matchedScope) continue;
+    out.push({
+      studentId: Number(st.id),
+      studentNationalId: String(st.inquiryCode).trim(),
+      studentFullName: String(st.fullName).trim(),
+      classId: Number(st.classId),
+      className: st.className || classMap.get(Number(st.classId)) || `صف ${st.classId}`,
+      sectionId: Number(st.sectionId),
+      sectionName: st.sectionName || sectionMap.get(Number(st.sectionId)) || `شعبة ${st.sectionId}`,
+      subjectId: matchedScope.subjectId,
+      subjectName: matchedScope.subjectName,
+      linkedGoogleEmail: st.linkedGoogleEmail ?? null,
+    });
+  }
+  return out;
+}
+
+export function groupStudentsByClassAndSection(params: {
+  students: StaffEligibleStudentItem[];
+  classes?: Array<Pick<SchoolClass, 'id' | 'displayOrder'>>;
+  searchQuery?: string;
+}): StaffClassSectionStudentGroup[] {
+  const q = String(params.searchQuery || '').trim().toLowerCase();
+  const orderMap = new Map(
+    (params.classes || []).map((c) => [Number(c.id), Number(c.displayOrder || c.id)])
+  );
+
+  const byGroup = new Map<string, StaffClassSectionStudentGroup>();
+  for (const st of params.students) {
+    if (q) {
+      const hay = `${st.studentFullName} ${st.studentNationalId} ${st.className} ${st.sectionName} ${st.linkedGoogleEmail || ''}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    const groupKey = `${st.classId}::${st.sectionId}`;
+    let grp = byGroup.get(groupKey);
+    if (!grp) {
+      grp = {
+        groupKey,
+        classId: st.classId,
+        className: st.className,
+        sectionId: st.sectionId,
+        sectionName: st.sectionName,
+        students: [],
+      };
+      byGroup.set(groupKey, grp);
+    }
+    grp.students.push(st);
+  }
+
+  const groups = Array.from(byGroup.values());
+  for (const grp of groups) {
+    grp.students.sort((a, b) => a.studentFullName.localeCompare(b.studentFullName, 'ar'));
+  }
+
+  groups.sort((a, b) => {
+    const oa = orderMap.get(a.classId) ?? a.classId;
+    const ob = orderMap.get(b.classId) ?? b.classId;
+    if (oa !== ob) return oa - ob;
+    return a.sectionName.localeCompare(b.sectionName, 'ar') || a.sectionId - b.sectionId;
+  });
+
+  return groups;
+}
+
+export function validateStaffDirectMessageInput(params: {
+  studentNationalId?: string | null;
+  title: string;
+  messageText: string;
+  attachment?: PrivateInquiryAttachment | null;
+}): { valid: boolean; error?: string; cleanTitle: string; cleanText: string } {
+  const cleanTitle = String(params.title || '').trim();
+  const cleanText = String(params.messageText || '').trim();
+
+  if (!String(params.studentNationalId || '').trim()) {
+    return {
+      valid: false,
+      error: 'يرجى اختيار الطالب المستهدف من القائمة.',
+      cleanTitle,
+      cleanText,
+    };
+  }
+  if (cleanTitle.length < 3) {
+    return {
+      valid: false,
+      error: 'يرجى كتابة عنوان واضح للرسالة الخاصة (3 أحرف على الأقل).',
+      cleanTitle,
+      cleanText,
+    };
+  }
+  if (!cleanText && !params.attachment) {
+    return {
+      valid: false,
+      error: 'يرجى كتابة نص الرسالة أو إرفاق صورة/مستند.',
+      cleanTitle,
+      cleanText,
+    };
+  }
+  if (cleanText.length > MAX_INQUIRY_TEXT_LENGTH) {
+    return {
+      valid: false,
+      error: `نص الرسالة يتجاوز الحد الأقصى (${MAX_INQUIRY_TEXT_LENGTH} حرف).`,
+      cleanTitle,
+      cleanText,
+    };
+  }
+
+  const attCheck = validateInquiryAttachment(params.attachment);
+  if (!attCheck.valid) {
+    return { valid: false, error: attCheck.error, cleanTitle, cleanText };
+  }
+
+  return { valid: true, cleanTitle, cleanText };
+}
+

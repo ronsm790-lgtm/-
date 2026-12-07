@@ -7,7 +7,8 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, firestoreCommitOfflineSafe } from './firebase.ts';
+import { getAdminSessionToken, getFirebaseIdToken } from './api.ts';
+import { app, auth, db, firestoreCommitOfflineSafe } from './firebase.ts';
 import {
   buildBroadcastNotificationDraft,
   buildGradeNotificationDraft,
@@ -15,6 +16,7 @@ import {
 } from './notificationRules.ts';
 import type {
   AppNotification,
+  AppNotificationNavigationTarget,
   BroadcastCategory,
   GradeStatus,
   ObjectionStatus,
@@ -23,7 +25,79 @@ import type {
 const LOCAL_NOTIFS_KEY = 'almuntadhar_notifications_local_v1';
 const LOCAL_READ_IDS_KEY = 'almuntadhar_notifications_read_ids_v1';
 const LOCAL_NOTIFS_EVENT = 'almuntadhar_notifications_changed';
+const WS_NOTIFS_EVENT = 'almuntadhar_ws_notifications';
 const MAX_LOCAL_NOTIFS = 250;
+const FCM_VAPID_KEY =
+  'BKelWOuJ6rE1eTLK4PKxa4nBdXn-FfmaNOQCcS8bVqE8vmc9RE_OPBD46F4wiSeeNf8uWEIrppTOTVxcYlzQtQw';
+
+const shownBrowserNotificationIds = new Set<string>();
+
+function buildNotificationApiHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const adminTok = getAdminSessionToken();
+  if (adminTok) {
+    headers['X-Admin-Token'] = adminTok;
+  }
+  const fbTok = getFirebaseIdToken();
+  if (fbTok) {
+    headers['Authorization'] = `Bearer ${fbTok}`;
+  }
+  return headers;
+}
+
+function markBrowserNotificationShown(id: string): boolean {
+  if (!id) return true;
+  if (shownBrowserNotificationIds.has(id)) return false;
+  shownBrowserNotificationIds.add(id);
+  if (shownBrowserNotificationIds.size > 300) {
+    const oldest = shownBrowserNotificationIds.values().next().value;
+    if (oldest) shownBrowserNotificationIds.delete(oldest);
+  }
+  return true;
+}
+
+export async function showLocalBrowserNotificationIfGranted(params: {
+  id?: string;
+  title: string;
+  body: string;
+  navigationTarget?: AppNotificationNavigationTarget | string;
+}): Promise<void> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  const tag = String(params.id || `ntf_${Date.now()}`);
+  if (!markBrowserNotificationShown(tag)) return;
+
+  const options: NotificationOptions = {
+    body: params.body || 'لديك تحديث جديد في النظام.',
+    icon: '/icon-192.png',
+    badge: '/favicon.png',
+    dir: 'rtl',
+    lang: 'ar',
+    tag,
+    data: {
+      url: '/',
+      navigationTarget: params.navigationTarget || 'home',
+      notificationId: tag,
+    },
+  };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg =
+        (await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js').catch(() => undefined)) ||
+        (await navigator.serviceWorker.getRegistration('/sw.js').catch(() => undefined));
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(params.title || 'إشعار جديد', options);
+        return;
+      }
+    }
+    new Notification(params.title || 'إشعار جديد', options);
+  } catch {
+    // non-blocking notification fallback
+  }
+}
 
 function readLocalNotifications(): AppNotification[] {
   if (typeof window === 'undefined') return [];
@@ -51,6 +125,7 @@ function writeLocalNotifications(list: AppNotification[]): void {
 }
 
 function upsertLocalNotifications(items: AppNotification[]): void {
+  if (!items || items.length === 0) return;
   const existing = readLocalNotifications();
   const byId = new Map<string, AppNotification>();
   for (const it of existing) byId.set(it.id, it);
@@ -147,8 +222,27 @@ export function subscribeToNotifications(params: {
   emitMerged();
 
   const onLocalEvent = () => emitMerged();
+  const onWsNotifications = (ev: Event) => {
+    const items = (ev as CustomEvent<AppNotification[]>).detail;
+    if (!Array.isArray(items) || items.length === 0) return;
+    upsertLocalNotifications(items);
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      for (const item of items) {
+        if (matchesNotificationForViewer(item, params)) {
+          void showLocalBrowserNotificationIfGranted({
+            id: item.id,
+            title: item.title,
+            body: item.body,
+            navigationTarget: item.navigationTarget,
+          });
+        }
+      }
+    }
+  };
+
   if (typeof window !== 'undefined') {
     window.addEventListener(LOCAL_NOTIFS_EVENT, onLocalEvent);
+    window.addEventListener(WS_NOTIFS_EVENT, onWsNotifications as EventListener);
   }
 
   const fetchRemote = async () => {
@@ -169,7 +263,7 @@ export function subscribeToNotifications(params: {
   };
 
   void fetchRemote();
-  const timerId = typeof window !== 'undefined' ? window.setInterval(fetchRemote, 2500) : null;
+  const timerId = typeof window !== 'undefined' ? window.setInterval(fetchRemote, 4000) : null;
 
   let unsubSnapshot: (() => void) | null = null;
   if (auth.currentUser) {
@@ -192,6 +286,7 @@ export function subscribeToNotifications(params: {
   return () => {
     if (typeof window !== 'undefined') {
       window.removeEventListener(LOCAL_NOTIFS_EVENT, onLocalEvent);
+      window.removeEventListener(WS_NOTIFS_EVENT, onWsNotifications as EventListener);
       if (timerId !== null) window.clearInterval(timerId);
     }
     unsubSnapshot?.();
@@ -216,7 +311,7 @@ export async function markNotificationRead(
     try {
       await fetch('/api/notifications/read', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildNotificationApiHeaders(),
         credentials: 'include',
         body: JSON.stringify({
           ids: [notificationId],
@@ -261,7 +356,7 @@ export async function markAllNotificationsRead(
     try {
       await fetch('/api/notifications/read', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildNotificationApiHeaders(),
         credentials: 'include',
         body: JSON.stringify({
           ids: Array.from(unreadIds),
@@ -310,7 +405,7 @@ export async function emitAppNotification(
     try {
       await fetch('/api/notifications/emit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildNotificationApiHeaders(),
         credentials: 'include',
         body: JSON.stringify({ item }),
       });
@@ -366,6 +461,22 @@ export async function emitStudentGradeNotifications(params: {
   if (created.length === 0) return;
   upsertLocalNotifications(created);
 
+  if (typeof window !== 'undefined') {
+    try {
+      for (let i = 0; i < created.length; i += 100) {
+        const chunk = created.slice(i, i + 100);
+        await fetch('/api/notifications/emit', {
+          method: 'POST',
+          headers: buildNotificationApiHeaders(),
+          credentials: 'include',
+          body: JSON.stringify({ items: chunk }),
+        });
+      }
+    } catch {
+      // ignore offline
+    }
+  }
+
   if (auth.currentUser) {
     try {
       // Chunk batches cleanly under Firestore 500-op limit
@@ -415,6 +526,105 @@ export async function emitTargetedBroadcastNotifications(params: {
   await emitAppNotification(draft);
 }
 
+async function ensureFirebaseMessagingRegistration(): Promise<ServiceWorkerRegistration | undefined> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return undefined;
+  }
+  const existing = await navigator.serviceWorker
+    .getRegistration('/firebase-messaging-sw.js')
+    .catch(() => undefined);
+  if (existing) {
+    void existing.update().catch(() => {});
+    return existing;
+  }
+  const registered = await navigator.serviceWorker
+    .register('/firebase-messaging-sw.js')
+    .catch(() => undefined);
+  return registered;
+}
+
+async function syncFcmTokenToServer(params: {
+  token: string;
+  recipientKey: string;
+  role: 'student' | 'teacher' | 'admin';
+  targetKeys: string[];
+}): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await fetch('/api/notifications/fcm-token', {
+      method: 'POST',
+      headers: buildNotificationApiHeaders(),
+      credentials: 'include',
+      body: JSON.stringify({
+        token: params.token,
+        recipientKey: params.recipientKey,
+        role: params.role,
+        targetKeys: params.targetKeys,
+      }),
+    });
+  } catch {
+    // ignore offline sync error
+  }
+}
+
+async function acquireAndPersistPushToken(params: {
+  recipientKey: string;
+  role: 'student' | 'teacher' | 'admin';
+  targetKeys: string[];
+}): Promise<{ hasRealFcmToken: boolean; token: string }> {
+  let token = `web_notif_${params.role}_${params.recipientKey}`;
+  let hasRealFcmToken = false;
+
+  try {
+    const messagingMod = await import('firebase/messaging');
+    const supported = await messagingMod.isSupported().catch(() => false);
+    if (supported) {
+      const messaging = messagingMod.getMessaging(app);
+      const reg = await ensureFirebaseMessagingRegistration();
+      const fcmTok = await messagingMod
+        .getToken(messaging, {
+          ...(reg ? { serviceWorkerRegistration: reg } : {}),
+          vapidKey: FCM_VAPID_KEY,
+        })
+        .catch(() => null);
+      if (fcmTok) {
+        token = fcmTok;
+        hasRealFcmToken = true;
+      }
+    }
+  } catch {
+    // Standard browser Web Notification fallback remains enabled
+  }
+
+  await syncFcmTokenToServer({
+    token,
+    recipientKey: params.recipientKey,
+    role: params.role,
+    targetKeys: params.targetKeys,
+  });
+
+  if (auth.currentUser) {
+    const docId = `tok_${auth.currentUser.uid.slice(0, 40)}_${params.role}`;
+    await firestoreCommitOfflineSafe(
+      setDoc(
+        doc(db, 'fcm_tokens', docId),
+        {
+          id: docId,
+          uid: auth.currentUser.uid,
+          token,
+          recipientKey: params.recipientKey,
+          role: params.role,
+          targetKeys: params.targetKeys,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      )
+    ).catch(() => {});
+  }
+
+  return { hasRealFcmToken, token };
+}
+
 export async function registerPushNotificationsForUser(params: {
   recipientKey: string;
   role: 'student' | 'teacher' | 'admin';
@@ -429,53 +639,111 @@ export async function registerPushNotificationsForUser(params: {
       return { ok: false, statusText: 'لم يتم منح إذن عرض الإشعارات في المتصفح.' };
     }
 
-    const vapidKey = 'BKelWOuJ6rE1eTLK4PKxa4nBdXn-FfmaNOQCcS8bVqE8vmc9RE_OPBD46F4wiSeeNf8uWEIrppTOTVxcYlzQtQw';
-    let token = `web_notif_${params.role}_${params.recipientKey}`;
-    try {
-      const messagingMod = await import('firebase/messaging');
-      const supported = await messagingMod.isSupported().catch(() => false);
-      if (supported) {
-        const { app } = await import('./firebase.ts');
-        const messaging = messagingMod.getMessaging(app);
-        let reg = await navigator.serviceWorker?.getRegistration('/firebase-messaging-sw.js').catch(() => undefined);
-        if (!reg) {
-          reg = await navigator.serviceWorker?.register('/firebase-messaging-sw.js').catch(() => undefined);
-        }
-        const fcmTok = await messagingMod
-          .getToken(messaging, {
-            ...(reg ? { serviceWorkerRegistration: reg } : {}),
-            vapidKey,
-          })
-          .catch(() => null);
-        if (fcmTok) {
-          token = fcmTok;
-        }
-      }
-    } catch {
-      // Standard browser Web Notification fallback remains enabled
-    }
-
-    if (auth.currentUser) {
-      const docId = `tok_${auth.currentUser.uid.slice(0, 40)}_${params.role}`;
-      await firestoreCommitOfflineSafe(
-        setDoc(
-          doc(db, 'fcm_tokens', docId),
-          {
-            id: docId,
-            uid: auth.currentUser.uid,
-            token,
-            recipientKey: params.recipientKey,
-            role: params.role,
-            targetKeys: params.targetKeys,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        )
-      ).catch(() => {});
-    }
-
-    return { ok: true, statusText: 'تم تفعيل تنبيهات المتصفح وتسجيل Service Worker وحفظ رمز الجهاز (FCM Token) في سحابة Firestore بنجاح.' };
+    const { hasRealFcmToken } = await acquireAndPersistPushToken(params);
+    return {
+      ok: true,
+      statusText: hasRealFcmToken
+        ? 'تم تفعيل الإشعارات الخارجية وتسجيل جهازك (FCM Token) لاستلام التنبيهات حتى عند إغلاق التطبيق.'
+        : 'تم منح إذن إشعارات المتصفح وتفعيل التنبيهات المحلية على هذا الجهاز.',
+    };
   } catch {
     return { ok: false, statusText: 'تعذر تفعيل خدمة التنبيهات حالياً.' };
   }
+}
+
+export async function syncPushNotificationsIfPermitted(params: {
+  recipientKey: string;
+  role: 'student' | 'teacher' | 'admin';
+  targetKeys: string[];
+}): Promise<void> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  if (!params.recipientKey) return;
+  await acquireAndPersistPushToken(params).catch(() => {});
+}
+
+export function setupForegroundPushListener(params: {
+  recipientKey: string;
+  role: 'student' | 'teacher' | 'admin';
+  onIncoming?: (item: { title: string; body: string; navigationTarget?: AppNotificationNavigationTarget }) => void;
+  onNotificationClick?: (payload: {
+    navigationTarget?: AppNotificationNavigationTarget;
+    notificationId?: string;
+    url?: string;
+  }) => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let disposed = false;
+  let unsubOnMessage: (() => void) | null = null;
+
+  void (async () => {
+    try {
+      const messagingMod = await import('firebase/messaging');
+      const supported = await messagingMod.isSupported().catch(() => false);
+      if (!supported || disposed) return;
+      const messaging = messagingMod.getMessaging(app);
+      unsubOnMessage = messagingMod.onMessage(messaging, (payload) => {
+        const data = (payload.data || {}) as Record<string, string>;
+        const notif = payload.notification || {};
+        const title = String(notif.title || data.title || 'إشعار جديد');
+        const body = String(notif.body || data.body || '');
+        const notificationId = String(data.notificationId || data.tag || `fcm_${Date.now()}`);
+        const navigationTarget = (data.navigationTarget || 'home') as AppNotificationNavigationTarget;
+
+        upsertLocalNotifications([
+          {
+            id: notificationId,
+            recipientKey: params.recipientKey,
+            recipientRole: params.role,
+            category: 'announcement',
+            title,
+            body,
+            isRead: false,
+            navigationTarget,
+            createdBy: 'النظام المدرسي',
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+
+        void showLocalBrowserNotificationIfGranted({
+          id: notificationId,
+          title,
+          body,
+          navigationTarget,
+        });
+
+        params.onIncoming?.({ title, body, navigationTarget });
+      });
+    } catch {
+      // ignore if FCM messaging unsupported
+    }
+  })();
+
+  const onSwMessage = (event: MessageEvent) => {
+    const payload = event.data as {
+      type?: string;
+      navigationTarget?: AppNotificationNavigationTarget;
+      notificationId?: string;
+      url?: string;
+    } | null;
+    if (payload?.type === 'FCM_NOTIFICATION_CLICK') {
+      params.onNotificationClick?.({
+        navigationTarget: payload.navigationTarget,
+        notificationId: payload.notificationId,
+        url: payload.url,
+      });
+    }
+  };
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+  }
+
+  return () => {
+    disposed = true;
+    unsubOnMessage?.();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    }
+  };
 }

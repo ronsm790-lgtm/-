@@ -39,6 +39,9 @@ export function NotificationsCenterDrawer({
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [pushStatus, setPushStatus] = useState<string | null>(null);
   const [activatingPush, setActivatingPush] = useState(false);
+  const [permissionState, setPermissionState] = useState<string>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
 
   const unreadCount = useMemo(() => countUnreadNotifications(notifications), [notifications]);
 
@@ -57,6 +60,9 @@ export function NotificationsCenterDrawer({
       role: viewerRole,
       targetKeys,
     });
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      setPermissionState(Notification.permission);
+    }
     setPushStatus(res.statusText);
     setActivatingPush(false);
   };
@@ -152,14 +158,45 @@ export function NotificationsCenterDrawer({
           <div className="flex items-center justify-between gap-2 pt-1">
             <button
               type="button"
-              disabled={activatingPush}
+              disabled={activatingPush || permissionState === 'unsupported'}
               onClick={() => void handleEnableBrowserAlerts()}
-              className="w-full min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-bold text-[#0B1F3A] cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[38px] inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-bold text-[#0B1F3A] cursor-pointer disabled:opacity-50"
             >
-              <BellRing className="w-3.5 h-3.5 text-[#C59B27]" />
-              <span>{activatingPush ? 'جاري التفعيل...' : 'تفعيل تنبيهات الجهاز الفورية'}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <BellRing className="w-3.5 h-3.5 text-[#C59B27]" />
+                <span>
+                  {activatingPush
+                    ? 'جاري مزامنة رمز الإشعارات...'
+                    : permissionState === 'granted'
+                      ? 'إعادة مزامنة الإشعارات الخارجية للجهاز'
+                      : 'تفعيل الإشعارات الخارجية (عند إغلاق التطبيق)'}
+                </span>
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                  permissionState === 'granted'
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : permissionState === 'denied'
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {permissionState === 'granted'
+                  ? 'مفعّل'
+                  : permissionState === 'denied'
+                    ? 'محظور'
+                    : permissionState === 'unsupported'
+                      ? 'غير مدعوم'
+                      : 'غير مفعّل'}
+              </span>
             </button>
           </div>
+
+          {permissionState === 'denied' && (
+            <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 font-semibold">
+              تم حظر الإشعارات من إعدادات المتصفح؛ يرجى السماح بالإشعارات للموقع من شريط العنوان لتصلك التبليغات الخارجية.
+            </p>
+          )}
 
           {pushStatus && (
             <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 font-semibold">

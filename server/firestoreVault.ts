@@ -43,7 +43,10 @@ interface ServiceAccountJson {
   token_uri?: string;
 }
 
-export async function getServiceAccountAccessToken(saJsonText: string): Promise<string> {
+export async function getServiceAccountAccessTokenForScopes(
+  saJsonText: string,
+  scopes: string[]
+): Promise<string> {
   const sa = JSON.parse(saJsonText) as ServiceAccountJson;
   if (!sa.client_email || !sa.private_key) {
     throw new Error('ملف Service Account JSON غير مكتمل (يفتقر إلى client_email أو private_key).');
@@ -53,7 +56,7 @@ export async function getServiceAccountAccessToken(saJsonText: string): Promise<
   const claim = Buffer.from(
     JSON.stringify({
       iss: sa.client_email,
-      scope: 'https://www.googleapis.com/auth/datastore',
+      scope: scopes.join(' '),
       aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
       iat: now,
       exp: now + 3600,
@@ -81,6 +84,12 @@ export async function getServiceAccountAccessToken(saJsonText: string): Promise<
     throw new Error(data.error_description || 'تعذر مصادقة Service Account مع Google OAuth2.');
   }
   return data.access_token;
+}
+
+export async function getServiceAccountAccessToken(saJsonText: string): Promise<string> {
+  return getServiceAccountAccessTokenForScopes(saJsonText, [
+    'https://www.googleapis.com/auth/datastore',
+  ]);
 }
 
 export async function testFirestoreRestConnection(opts?: {
@@ -499,3 +508,111 @@ export async function uploadCloudSnapshotToFirestore(params: {
     documentPath: `projects/${cfg.projectId}/databases/${databaseId}/documents/cloudBackups/${safeDocId}`,
   };
 }
+
+export async function sendFcmHttpV1Push(params: {
+  serviceAccountJson: string;
+  tokens: string[];
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+  notificationId?: string;
+  navigationTarget?: string;
+}): Promise<{ sent: number; failed: number; unregisteredTokens: string[] }> {
+  const realTokens = Array.from(
+    new Set(
+      params.tokens
+        .map((t) => String(t || '').trim())
+        .filter((t) => t.length > 20 && !t.startsWith('web_notif_'))
+    )
+  );
+  if (realTokens.length === 0) {
+    return { sent: 0, failed: 0, unregisteredTokens: [] };
+  }
+
+  let projectId = readFirebaseConfig().projectId;
+  try {
+    const parsedSa = JSON.parse(params.serviceAccountJson) as ServiceAccountJson;
+    if (parsedSa.project_id) {
+      projectId = parsedSa.project_id;
+    }
+  } catch {
+    return { sent: 0, failed: realTokens.length, unregisteredTokens: [] };
+  }
+  if (!projectId) {
+    return { sent: 0, failed: realTokens.length, unregisteredTokens: [] };
+  }
+
+  const accessToken = await getServiceAccountAccessTokenForScopes(params.serviceAccountJson, [
+    'https://www.googleapis.com/auth/firebase.messaging',
+  ]);
+
+  let sent = 0;
+  let failed = 0;
+  const unregisteredTokens: string[] = [];
+  const fcmUrl = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`;
+
+  for (const token of realTokens) {
+    try {
+      const resp = await fetch(fcmUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: {
+            token,
+            notification: {
+              title: params.title,
+              body: params.body,
+            },
+            data: {
+              title: params.title,
+              body: params.body,
+              url: params.url || '/',
+              tag: params.tag || params.notificationId || 'almuntadhar_push',
+              navigationTarget: params.navigationTarget || 'home',
+              notificationId: params.notificationId || '',
+            },
+            webpush: {
+              headers: {
+                Urgency: 'high',
+              },
+              notification: {
+                title: params.title,
+                body: params.body,
+                icon: '/icon-192.png',
+                badge: '/favicon.png',
+                dir: 'rtl',
+                lang: 'ar',
+              },
+              fcm_options: {
+                link: params.url || '/',
+              },
+            },
+          },
+        }),
+      });
+      if (resp.ok) {
+        sent += 1;
+      } else {
+        failed += 1;
+        const errJson = (await resp.json().catch(() => ({}))) as {
+          error?: { status?: string; details?: Array<{ errorCode?: string }> };
+        };
+        const isUnregistered =
+          errJson?.error?.status === 'NOT_FOUND' ||
+          errJson?.error?.details?.some((d) => d.errorCode === 'UNREGISTERED');
+        if (isUnregistered) {
+          unregisteredTokens.push(token);
+        }
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return { sent, failed, unregisteredTokens };
+}
+

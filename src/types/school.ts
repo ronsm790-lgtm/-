@@ -802,6 +802,24 @@ export interface AccountChangeRequest {
   updatedAt: string;
 }
 
+export interface StaffGoogleChangeRequest {
+  id: string;
+  username: string;
+  fullName: string;
+  role: AdminRole;
+  previousGoogleEmail: string | null;
+  newGoogleEmail: string;
+  newGoogleUid: string;
+  newGoogleDisplayName: string;
+  reasonNote?: string;
+  status: AccountChangeRequestStatus;
+  rejectionReason?: string | null;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StudentPersistentSession {
   nationalId: string;
   studentId?: number;

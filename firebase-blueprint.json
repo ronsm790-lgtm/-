@@ -161,6 +161,29 @@
       },
       "required": ["id", "nationalId", "studentName", "newGoogleUid", "newGoogleEmail", "idCardPhotoUrl", "selfiePhotoUrl", "status"]
     },
+    "StaffAccountRequest": {
+      "title": "StaffAccountRequest",
+      "description": "Teacher or supervisor request to bind or change their linked Google account, subject to Manager approval or rejection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["teacher", "supervisor"] },
+        "previousGoogleEmail": { "type": ["string", "null"], "maxLength": 200 },
+        "newGoogleEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "newGoogleUid": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "newGoogleDisplayName": { "type": ["string", "null"], "maxLength": 200 },
+        "reasonNote": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": ["string", "null"], "maxLength": 500 },
+        "reviewedBy": { "type": ["string", "null"], "maxLength": 128 },
+        "reviewedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "username", "fullName", "role", "newGoogleEmail", "newGoogleUid", "status", "createdAt", "updatedAt"]
+    },
     "PrivateInquiry": {
       "title": "PrivateInquiry",
       "description": "Standalone private student inquiry thread directed exclusively to school administration or an eligible section teacher.",
@@ -468,6 +491,10 @@
     "/account_requests/{requestId}": {
       "schema": { "$ref": "#/entities/AccountChangeRequest" },
       "description": "Student Google account change verification requests with ID card and selfie photos."
+    },
+    "/staff_account_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/StaffAccountRequest" },
+      "description": "Teacher and supervisor Google account change requests pending administration approval or rejection."
     },
     "/private_inquiries/{inquiryId}": {
       "schema": { "$ref": "#/entities/PrivateInquiry" },

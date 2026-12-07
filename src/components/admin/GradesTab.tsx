@@ -2724,7 +2724,7 @@ export function GradesTab({
             قائمة طلبة {selectedClassObj?.name || 'الصف المختار'} ({rows.length} طالب) مخفية افتراضياً لسهولة التصفح.
           </p>
           <p className="text-xs text-slate-600">
-            يتم حفظ التعديلات تلقائياً مع دعم العمل دون إنترنت وزر التراجع. اضغط الزر أدناه لإظهار جميع الطلبة.
+            يتم حفظ التعديلات تلقائياً مع دعم العمل دون إنترنت. اضغط الزر أدناه لإظهار جميع الطلبة.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <button
