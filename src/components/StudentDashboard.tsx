@@ -596,7 +596,7 @@ export function StudentDashboard({
   return (
     <main
       style={homeBgStyle.backgroundColor || homeBgStyle.backgroundImage ? homeBgStyle : undefined}
-      className={`flex-1 pb-28 sm:pb-32 overflow-x-clip ${
+      className={`flex-1 pb-44 sm:pb-48 overflow-x-clip ${
         homeBgStyle.backgroundColor || homeBgStyle.backgroundImage
           ? ''
           : 'bg-[#F8FAFC] dark:bg-[#071224]'
@@ -1170,7 +1170,7 @@ export function StudentDashboard({
       {/* Sole Fixed Bottom Navigation Bar — Exact 6 Student Items */}
       <nav
         aria-label="التنقل السفلي الثابت للطالب"
-        className="no-print fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200/90 shadow-[0_-4px_25px_rgba(11,31,58,0.08)] pb-safe"
+        className="no-print fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] inset-x-0 z-40 bg-white dark:bg-[#071224] border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.06)]"
       >
         <div className="max-w-2xl mx-auto px-1 py-1.5 grid grid-cols-6 gap-0.5">
           {navTabs.map((t) => {

@@ -183,7 +183,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
   };
 
   return (
-    <main className="min-h-[calc(100vh-4rem)] bg-[#0B1F3A] flex items-center justify-center p-4 sm:p-6">
+    <main className="flex-1 min-h-[calc(100vh-8rem)] bg-[#0B1F3A] flex items-center justify-center p-4 sm:p-6 pb-8">
       <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-6 sm:p-8 space-y-6">
         <div className="flex flex-col items-center text-center space-y-3 pb-4 border-b border-slate-100">
           <div className="w-16 h-16 rounded-full overflow-hidden shrink-0 border-2 border-[#C59B27]/40 shadow-xs">

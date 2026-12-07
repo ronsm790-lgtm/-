@@ -196,7 +196,7 @@ export const NazirAssistant: React.FC<NazirAssistantProps> = ({
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const nextX = Math.max(10, Math.min(vw - 80, dragStartRef.current.startX + dx));
-    const nextY = Math.max(50, Math.min(vh - 110, dragStartRef.current.startY + dy));
+    const nextY = Math.max(50, Math.min(vh - 170, dragStartRef.current.startY + dy));
     setCustomPos({ x: nextX, y: nextY });
   };
 
@@ -261,14 +261,14 @@ export const NazirAssistant: React.FC<NazirAssistantProps> = ({
   };
 
   const bottomOffsetClass = alwaysAboveBottomBar
-    ? 'bottom-[90px]'
+    ? 'bottom-[152px]'
     : mobileAboveNav
-      ? 'bottom-[88px] lg:bottom-5'
-      : 'bottom-4';
+      ? 'bottom-[152px] lg:bottom-20'
+      : 'bottom-20';
 
   if (mode === 'hidden') {
     return (
-      <div className={`no-print fixed left-3 sm:left-5 ${bottomOffsetClass} z-30`}>
+      <div className={`no-print fixed left-3 sm:left-5 ${bottomOffsetClass} z-[41]`}>
         <button
           type="button"
           onClick={() => {
@@ -288,7 +288,7 @@ export const NazirAssistant: React.FC<NazirAssistantProps> = ({
 
   if (mode === 'minimized') {
     return (
-      <div className={`no-print fixed left-3 sm:left-5 ${bottomOffsetClass} z-30 flex items-center gap-1.5`}>
+      <div className={`no-print fixed left-3 sm:left-5 ${bottomOffsetClass} z-[41] flex items-center gap-1.5`}>
         <button
           type="button"
           onClick={() => setMode('open')}
@@ -321,11 +321,11 @@ export const NazirAssistant: React.FC<NazirAssistantProps> = ({
       {/* Free-Roaming Draggable Robot Character */}
       {mode === 'roaming' && (
         <div
-          className="no-print fixed z-30 touch-none select-none cursor-grab active:cursor-grabbing"
+          className={`no-print fixed z-[41] touch-none select-none cursor-grab active:cursor-grabbing ${!customPos ? `left-4 sm:left-6 ${bottomOffsetClass}` : ''}`}
           style={
             customPos
               ? { left: customPos.x, top: customPos.y, position: 'fixed' }
-              : { left: '24px', bottom: mobileAboveNav ? '92px' : '24px', position: 'fixed' }
+              : undefined
           }
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -413,7 +413,7 @@ export const NazirAssistant: React.FC<NazirAssistantProps> = ({
         <div
           dir="rtl"
           data-testid="nazir-panel"
-          className="no-print fixed left-3 right-3 sm:right-auto sm:left-5 sm:w-[440px] bottom-5 z-40 rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[min(650px,calc(100vh-80px))]"
+          className="no-print fixed left-3 right-3 sm:right-auto sm:left-5 sm:w-[440px] bottom-20 z-[45] rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[min(620px,calc(100vh-144px))]"
         >
           {/* Header */}
           <div className="px-4 py-3 bg-gradient-to-l from-[#0B1F3A] via-[#13335F] to-[#0B1F3A] text-white flex items-center justify-between gap-2 border-b border-white/10">

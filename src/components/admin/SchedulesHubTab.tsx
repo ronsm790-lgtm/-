@@ -1792,7 +1792,7 @@ export function SchedulesHubTab({
               role="dialog"
               aria-modal="true"
               aria-label="تحديد مادة الحصة"
-              className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+              className="no-print fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
             >
               <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95">
                 <div className="bg-[#0B1F3A] text-white px-5 py-4 flex items-center justify-between border-b-2 border-[#C59B27]">
@@ -2764,7 +2764,7 @@ export function SchedulesHubTab({
       {/* ================================================================= */}
       {editingExamEntry && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-900/50 flex items-center justify-center p-4"
           onClick={() => setEditingExamEntry(null)}
         >
           <form
@@ -2861,7 +2861,7 @@ export function SchedulesHubTab({
       {/* ================================================================= */}
       {actionModalExam && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-900/50 flex items-center justify-center p-4"
           onClick={() => setActionModalExam(null)}
         >
           <form
@@ -2978,7 +2978,7 @@ export function SchedulesHubTab({
       {/* ================================================================= */}
       {previewState && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
           onClick={() => setPreviewState(null)}
         >
           <style media="print">{`@page { size: A4 ${previewState.kind === 'weekly' ? 'landscape' : 'portrait'}; margin: 7mm; }`}</style>

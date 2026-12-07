@@ -10,6 +10,7 @@
     --school-navy: #0B1F3A;
     --school-blue: #1E4E8C;
     --school-gold: #C59B27;
+    --app-bottom-clearance: calc(64px + env(safe-area-inset-bottom, 0px));
   }
 
   html {
@@ -80,6 +81,10 @@
 }
 
 @media print {
+  :root {
+    --app-bottom-clearance: 0px !important;
+  }
+
   html, body {
     background: #FFFFFF !important;
     color: #000000 !important;

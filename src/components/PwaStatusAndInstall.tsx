@@ -28,7 +28,7 @@ export function OfflineStatusPill() {
       role="status"
       aria-live="polite"
       data-testid="offline-status-pill"
-      className={`no-print fixed bottom-20 md:bottom-5 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-full shadow-lg border text-xs font-bold transition-all ${
+      className={`no-print fixed bottom-[152px] lg:bottom-20 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-full shadow-lg border text-xs font-bold transition-all ${
         !isOnline
           ? 'bg-[#0B1F3A] text-amber-200 border-[#C59B27]/70'
           : pendingCount > 0
@@ -126,7 +126,7 @@ export function PWAInstallTrigger({ variant = 'button' }: PWAInstallTriggerProps
           role="dialog"
           aria-modal="true"
           aria-label="إرشادات تثبيت التطبيق على الهاتف والحاسوب"
-          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">

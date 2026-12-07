@@ -876,10 +876,10 @@ function AdminDashboardInner({
   ]);
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#F8FAFC] dark:bg-[#071224] flex flex-col lg:flex-row print:block print:bg-white print:min-h-0 transition-colors">
+    <div className="min-h-[calc(100vh-8rem)] bg-[#F8FAFC] dark:bg-[#071224] flex flex-col lg:flex-row print:block print:bg-white print:min-h-0 transition-colors">
       {/* Desktop Fixed Primary Navigation Sidebar (5 Independent Main Sections) */}
       <aside className="no-print hidden lg:flex w-[272px] bg-[#0B1F3A] text-slate-200 shrink-0 flex-col justify-between border-l border-slate-800">
-        <div className="p-4 space-y-5 overflow-y-auto">
+        <div className="p-4 pb-8 space-y-5 overflow-y-auto">
           <div className="pb-4 border-b border-white/10 space-y-1">
             <p className="text-xs font-bold text-[#C59B27]">{roleLabel}</p>
             <p className="font-display text-sm font-bold text-white truncate">{admin.fullName}</p>
@@ -1236,7 +1236,7 @@ function AdminDashboardInner({
         )}
 
         {/* Dedicated Main Page Content */}
-        <main className="p-4 sm:p-6 lg:p-8 flex-1 print:p-0 pb-28 lg:pb-10">
+        <main className="p-4 sm:p-6 lg:p-8 flex-1 print:p-0 pb-44 lg:pb-16">
           {/* =============================================================== */}
           {/* SECTION 1: ADMINISTRATION (6 Dedicated Subsections)             */}
           {/* =============================================================== */}
@@ -1531,7 +1531,7 @@ function AdminDashboardInner({
       {/* Mobile & Tablet Fixed Bottom Dock — Exactly the RBAC-Permitted Main Sections */}
       <nav
         aria-label="شريط الأقسام الرئيسية"
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-lg border-t border-slate-200/90 shadow-[0_-4px_25px_rgba(11,31,58,0.08)] pb-safe"
+        className="no-print lg:hidden fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] inset-x-0 z-40 bg-white dark:bg-[#071224] border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.06)]"
       >
         <div className="max-w-2xl mx-auto px-1 py-1.5 flex items-center justify-around gap-0.5">
           {visibleMainSections.map((sec) => {

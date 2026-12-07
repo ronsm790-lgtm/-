@@ -1136,7 +1136,7 @@ export function ControlTab({
           role="dialog"
           aria-modal="true"
           aria-label="الماسح الضوئي بملء الشاشة"
-          className="no-print fixed inset-0 z-[120] h-[100dvh] w-screen overflow-hidden bg-slate-950 text-white flex flex-col"
+          className="no-print fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-[120] w-screen overflow-hidden bg-slate-950 text-white flex flex-col"
         >
           {/* Top Bar */}
           <div className="px-3 sm:px-5 py-3 bg-[#0B1F3A] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">

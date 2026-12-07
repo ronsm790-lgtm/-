@@ -91,7 +91,7 @@ export function FloatingUndoButton() {
   const latest = stack[stack.length - 1];
 
   return (
-    <div className="no-print fixed bottom-4 left-4 z-40 flex flex-col items-start gap-2 max-w-[calc(100vw-2rem)]">
+    <div className="no-print fixed bottom-[152px] lg:bottom-20 left-4 z-[41] flex flex-col items-start gap-2 max-w-[calc(100vw-2rem)]">
       {lastMessage && (
         <div
           role="status"

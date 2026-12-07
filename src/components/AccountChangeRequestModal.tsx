@@ -114,7 +114,7 @@ export function AccountChangeRequestModal({
       role="dialog"
       aria-modal="true"
       aria-label="نموذج إثبات الهوية وتغيير حساب Google المرتبط"
-      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
     >
       <div className="bg-white rounded-2xl border-2 border-[#C59B27]/60 shadow-2xl max-w-2xl w-full my-auto overflow-hidden">
         {/* Header */}

@@ -684,7 +684,7 @@ export function PrivateInquiryCenter({
 
       {/* New Inquiry Modal (Student) */}
       {showNewModal && isStudent && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
             <div className="bg-[#0B1F3A] text-white px-5 py-4 flex items-center justify-between">
               <h3 className="font-display text-base font-extrabold">بدء استفسار أو محادثة خاصة جديدة</h3>

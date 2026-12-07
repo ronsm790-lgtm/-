@@ -75,7 +75,7 @@ export function NotificationsCenterDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/45 flex justify-end"
+      className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-900/45 flex justify-end"
       role="dialog"
       aria-modal="true"
       aria-label="مركز الإشعارات والتنبيهات"

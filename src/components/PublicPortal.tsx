@@ -1036,7 +1036,7 @@ export function PublicPortal({
       id="top"
       style={homeBgStyle.backgroundColor || homeBgStyle.backgroundImage ? homeBgStyle : undefined}
       className={`flex-1 flex flex-col overflow-x-clip ${
-        hasResultPanel ? 'pb-10' : ''
+        hasResultPanel ? 'pb-14' : 'pb-4'
       } ${
         homeBgStyle.backgroundColor || homeBgStyle.backgroundImage
           ? ''
@@ -1046,7 +1046,7 @@ export function PublicPortal({
       {/* Compact Institutional Header & Unified 4-Role Login Portal */}
       <section
         className={`no-print relative bg-[#0B1F3A] text-white border-b-4 border-[#C59B27] ${
-          hasResultPanel ? '' : 'flex-1 flex flex-col justify-center pb-14 sm:pb-12'
+          hasResultPanel ? '' : 'flex-1 flex flex-col justify-center pb-24 sm:pb-14'
         }`}
       >
         <div className="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-5">

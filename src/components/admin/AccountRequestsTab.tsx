@@ -358,7 +358,7 @@ export function AccountRequestsTab({
           role="dialog"
           aria-modal="true"
           onClick={() => setZoomImageUrl(null)}
-          className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4"
+          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/85 flex items-center justify-center p-4"
         >
           <div className="relative max-w-3xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl">
             <button

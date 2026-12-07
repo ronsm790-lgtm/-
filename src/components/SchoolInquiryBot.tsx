@@ -160,8 +160,8 @@ export function SchoolInquiryBot({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label="المساعد والاستفسار المدرسي"
-        className={`fixed left-4 z-40 inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white border border-[#C59B27]/60 text-xs font-bold cursor-pointer transition-colors shadow-lg ${
-          mobileAboveNav ? 'bottom-24' : 'bottom-16 sm:bottom-14'
+        className={`fixed left-4 z-[41] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white border border-[#C59B27]/60 text-xs font-bold cursor-pointer transition-colors shadow-lg ${
+          mobileAboveNav ? 'bottom-[152px] lg:bottom-[124px]' : 'bottom-36 sm:bottom-[124px]'
         }`}
       >
         <Bot className="w-4 h-4 text-[#C59B27]" />
@@ -174,11 +174,11 @@ export function SchoolInquiryBot({
           role="dialog"
           aria-modal="true"
           aria-label="المساعد الإرشادي للمدرسة"
-          className="fixed inset-0 z-50 bg-slate-900/40 flex items-end sm:items-center justify-start p-0 sm:p-4"
+          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-900/40 flex items-end sm:items-center justify-start p-0 sm:p-4"
           onClick={() => setOpen(false)}
         >
           <div
-            className="w-full sm:max-w-md h-[88vh] sm:h-[600px] bg-white border border-slate-200 sm:rounded-2xl flex flex-col overflow-hidden"
+            className="w-full sm:max-w-md h-full max-h-[85dvh] sm:h-[580px] sm:max-h-full bg-white border border-slate-200 sm:rounded-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}

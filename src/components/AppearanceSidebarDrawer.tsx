@@ -35,7 +35,7 @@ export function AppearanceSidebarDrawer() {
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 flex justify-start bg-slate-950/60 backdrop-blur-xs"
+      className="no-print fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 flex justify-start bg-slate-950/60 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="إعدادات المظهر والخط"
