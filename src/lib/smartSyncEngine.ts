@@ -1,0 +1,290 @@
+import type { Announcement, StudentPersistentSession } from '../types/school.ts';
+
+export type SyncSectionKey =
+  | 'settings'
+  | 'structure'
+  | 'students'
+  | 'grades'
+  | 'attendance'
+  | 'announcements'
+  | 'schedules'
+  | 'inquiries'
+  | 'notifications'
+  | 'admins'
+  | 'daily_evaluations'
+  | 'exam_seating';
+
+export const ALL_SYNC_SECTIONS: SyncSectionKey[] = [
+  'settings',
+  'structure',
+  'students',
+  'grades',
+  'attendance',
+  'announcements',
+  'schedules',
+  'inquiries',
+  'notifications',
+  'admins',
+  'daily_evaluations',
+  'exam_seating',
+];
+
+export interface DeletionTombstone {
+  id: string;
+  deletedAt: string;
+}
+
+export interface SyncMetaState {
+  revision: number;
+  sections: Record<SyncSectionKey, string>;
+  tombstones: Partial<Record<SyncSectionKey, DeletionTombstone[]>>;
+  updatedAt: string;
+}
+
+export type LocalRoleScopeKind = 'guest' | 'parent' | 'student' | 'teacher' | 'admin';
+
+export interface LocalRoleScope {
+  role: LocalRoleScopeKind;
+  actorKey: string;
+  studentNationalId?: string | null;
+  classId?: number | null;
+  sectionId?: number | null;
+}
+
+export function createEmptySyncMeta(): SyncMetaState {
+  return {
+    revision: 0,
+    sections: {
+      settings: '',
+      structure: '',
+      students: '',
+      grades: '',
+      attendance: '',
+      announcements: '',
+      schedules: '',
+      inquiries: '',
+      notifications: '',
+      admins: '',
+      daily_evaluations: '',
+      exam_seating: '',
+    },
+    tombstones: {},
+    updatedAt: '',
+  };
+}
+
+/**
+ * Produces a strictly increasing ISO timestamp cursor even if two mutations happen
+ * within the same millisecond or slight client clock skew exists.
+ */
+export function advanceSyncCursor(currentIso?: string | null, candidateIso?: string): string {
+  const candidateMs = candidateIso ? Date.parse(candidateIso) : Date.now();
+  const safeCandidateMs = Number.isFinite(candidateMs) ? candidateMs : Date.now();
+  const currentMs = currentIso ? Date.parse(currentIso) : 0;
+  const safeCurrentMs = Number.isFinite(currentMs) ? currentMs : 0;
+  const nextMs = Math.max(safeCandidateMs, safeCurrentMs + 1);
+  return new Date(nextMs).toISOString();
+}
+
+/**
+ * Determines whether a Firestore delta pull is needed for a given section.
+ * Returns `false` (serve 100% from IndexedDB with zero Firestore reads) when
+ * local data is already cached and remote `lastUpdated <= localCursor`.
+ */
+export function shouldSyncSection(params: {
+  remoteUpdatedAt: string | null | undefined;
+  localCursor: string | null | undefined;
+  hasLocalData: boolean;
+}): boolean {
+  const remote = String(params.remoteUpdatedAt || '').trim();
+  const local = String(params.localCursor || '').trim();
+  if (!params.hasLocalData) return true;
+  if (!local) return true;
+  if (!remote) return false;
+  return remote > local;
+}
+
+export function collectDeletedIdsSince(
+  tombstones: DeletionTombstone[] | undefined,
+  localCursor: string | null | undefined
+): Set<string> {
+  const out = new Set<string>();
+  if (!Array.isArray(tombstones) || tombstones.length === 0) return out;
+  const cursor = String(localCursor || '').trim();
+  for (const t of tombstones) {
+    if (!t || !t.id) continue;
+    if (!cursor || String(t.deletedAt || '') > cursor) {
+      out.add(String(t.id));
+    }
+  }
+  return out;
+}
+
+export function pruneOldTombstones(
+  tombstones: DeletionTombstone[],
+  nowIso = new Date().toISOString(),
+  retentionDays = 90
+): DeletionTombstone[] {
+  const nowMs = Date.parse(nowIso);
+  if (!Number.isFinite(nowMs)) return tombstones;
+  const cutoffMs = nowMs - retentionDays * 24 * 60 * 60 * 1000;
+  const byId = new Map<string, DeletionTombstone>();
+  for (const t of tombstones) {
+    if (!t || !t.id) continue;
+    const tMs = Date.parse(t.deletedAt || '');
+    if (Number.isFinite(tMs) && tMs < cutoffMs) continue;
+    const prev = byId.get(t.id);
+    if (!prev || String(t.deletedAt) >= String(prev.deletedAt)) {
+      byId.set(t.id, t);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+/**
+ * Merges delta records (additions + updates) and deletion tombstones into the full
+ * locally-cached list without imposing any artificial row limit.
+ */
+export function mergeDeltaRecords<T>(params: {
+  localItems: T[];
+  deltaItems: T[];
+  deletedIds?: Set<string> | string[];
+  getId: (item: T) => string | number;
+  sortFn?: (a: T, b: T) => number;
+}): T[] {
+  const deletedSet =
+    params.deletedIds instanceof Set
+      ? params.deletedIds
+      : new Set((params.deletedIds || []).map(String));
+
+  const map = new Map<string, T>();
+  for (const item of params.localItems) {
+    if (!item) continue;
+    const id = String(params.getId(item));
+    if (!id || deletedSet.has(id)) continue;
+    map.set(id, item);
+  }
+  for (const item of params.deltaItems) {
+    if (!item) continue;
+    const id = String(params.getId(item));
+    if (!id || deletedSet.has(id)) continue;
+    map.set(id, item);
+  }
+
+  const merged = Array.from(map.values());
+  if (params.sortFn) {
+    merged.sort(params.sortFn);
+  }
+  return merged;
+}
+
+export function buildAnnouncementScopeTargetKeys(params: {
+  studentNationalId?: string | null;
+  classId?: number | null;
+  sectionId?: number | null;
+}): string[] {
+  const keys = ['all'];
+  if (params.classId) {
+    keys.push(`class:${params.classId}`);
+    if (params.sectionId) {
+      keys.push(`section:${params.classId}:${params.sectionId}`);
+    }
+  }
+  if (params.studentNationalId) {
+    keys.push(`student:${String(params.studentNationalId).trim()}`);
+  }
+  return keys;
+}
+
+/**
+ * Strict role-based privacy scoping for announcements & posts:
+ * - Student/Parent ONLY caches published posts targeted to 'all', their class, their section, or their personal nationalId.
+ * - Guest ONLY caches published public ('all') posts.
+ * - Staff (teacher/admin) sees all announcements without caps.
+ */
+export function filterAnnouncementsForRoleScope(
+  items: Announcement[],
+  scope: {
+    role: LocalRoleScopeKind;
+    student?: {
+      inquiryCode?: string | null;
+      classId?: number | null;
+      sectionId?: number | null;
+    } | null;
+  }
+): Announcement[] {
+  if (scope.role === 'admin' || scope.role === 'teacher') {
+    return [...items];
+  }
+
+  if (scope.role === 'guest') {
+    return items.filter((a) => {
+      if (a.status !== 'published') return false;
+      const keys = Array.isArray(a.audienceTargetKeys) && a.audienceTargetKeys.length > 0
+        ? a.audienceTargetKeys
+        : ['all'];
+      return a.audienceMode === 'all' || keys.includes('all');
+    });
+  }
+
+  // Student or Parent scoped to single student
+  const allowedKeys = new Set(
+    buildAnnouncementScopeTargetKeys({
+      studentNationalId: scope.student?.inquiryCode,
+      classId: scope.student?.classId,
+      sectionId: scope.student?.sectionId,
+    })
+  );
+
+  return items.filter((a) => {
+    if (a.status !== 'published') return false;
+    if (!a.audienceMode || a.audienceMode === 'all') return true;
+    const keys = Array.isArray(a.audienceTargetKeys) ? a.audienceTargetKeys : [];
+    return keys.some((k) => allowedKeys.has(k));
+  });
+}
+
+export function isStudentRecordInScope(
+  recordCodeOrId: string | number | null | undefined,
+  targetCodeOrId: string | number | null | undefined
+): boolean {
+  const a = String(recordCodeOrId ?? '').trim();
+  const b = String(targetCodeOrId ?? '').trim();
+  if (!a || !b) return false;
+  return a === b;
+}
+
+/**
+ * Login sessions across all roles (admin, supervisor, teacher, student, parent)
+ * remain permanently active until explicit manual logout.
+ */
+export function isPersistentSessionValid(
+  session:
+    | {
+        loggedOut?: boolean;
+        isActive?: boolean;
+        username?: string | null;
+        nationalId?: string | null;
+        inquiryCode?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!session) return false;
+  if (session.loggedOut === true) return false;
+  if (session.isActive === false) return false;
+  const hasIdentity = Boolean(
+    (session.username && String(session.username).trim()) ||
+      (session.nationalId && String(session.nationalId).trim()) ||
+      (session.inquiryCode && String(session.inquiryCode).trim())
+  );
+  return hasIdentity;
+}
+
+export function normalizePersistentStudentSession(
+  raw: Partial<StudentPersistentSession> | null | undefined
+): StudentPersistentSession | null {
+  if (!raw || !raw.nationalId || !raw.fullName) return null;
+  if (!isPersistentSessionValid(raw)) return null;
+  return raw as StudentPersistentSession;
+}

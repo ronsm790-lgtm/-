@@ -2646,15 +2646,15 @@ export function GradesTab({
               </div>
 
               <div className="max-h-80 overflow-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-xs border-collapse">
+                <table className="w-full text-xs text-center border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
-                      <th className="px-3 py-2 text-right">الصف</th>
-                      <th className="px-3 py-2 text-right">الحالة</th>
-                      <th className="px-3 py-2 text-right">الطالب</th>
-                      <th className="px-3 py-2 text-right">المادة</th>
+                      <th className="px-3 py-2 text-center">الصف</th>
+                      <th className="px-3 py-2 text-center">الحالة</th>
+                      <th className="px-3 py-2 text-center">الطالب</th>
+                      <th className="px-3 py-2 text-center">المادة</th>
                       <th className="px-3 py-2 text-center">الدرجة</th>
-                      <th className="px-3 py-2 text-right">الملاحظات والتحذيرات</th>
+                      <th className="px-3 py-2 text-center">الملاحظات والتحذيرات</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2669,8 +2669,8 @@ export function GradesTab({
                               : 'bg-white'
                         }
                       >
-                        <td className="px-3 py-2 font-mono tabular-nums">{r.rowNumber}</td>
-                        <td className="px-3 py-2 font-bold">
+                        <td className="px-3 py-2 text-center font-mono tabular-nums">{r.rowNumber}</td>
+                        <td className="px-3 py-2 text-center font-bold">
                           <span
                             className={
                               !r.valid
@@ -2687,16 +2687,16 @@ export function GradesTab({
                                 : 'صالح'}
                           </span>
                         </td>
-                        <td className="px-3 py-2 font-bold text-[#0B1F3A]">
+                        <td className="px-3 py-2 text-center font-bold text-[#0B1F3A]">
                           {r.normalized?.studentName || r.raw['اسم الطالب'] || '—'}
                         </td>
-                        <td className="px-3 py-2 text-slate-700 font-semibold">
+                        <td className="px-3 py-2 text-center text-slate-700 font-semibold">
                           {r.normalized?.subjectName || r.raw['المادة'] || selectedSubjectObj?.name || '—'}
                         </td>
-                        <td className="px-3 py-2 text-center font-bold tabular-nums">
+                        <td className="px-3 py-2 text-center text-base font-extrabold tabular-nums">
                           {r.normalized?.score ?? r.raw['الدرجة'] ?? '—'}
                         </td>
-                        <td className="px-3 py-2">
+                        <td className="px-3 py-2 text-center">
                           {r.errors.length > 0 && (
                             <span className="text-red-700 block">{r.errors.join(' | ')}</span>
                           )}
@@ -2865,7 +2865,7 @@ export function GradesTab({
                           disabled={!canEdit}
                           value={r.score}
                           onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                          className={`w-14 h-8 px-1 text-center text-xs font-extrabold rounded border tabular-nums bg-white ${
+                          className={`w-16 h-9 px-1 text-center text-base font-extrabold rounded-md border tabular-nums bg-white ${
                             !check.valid
                               ? 'border-red-500 bg-red-50 text-red-800'
                               : hasMismatch
@@ -2880,7 +2880,7 @@ export function GradesTab({
                           onChange={(e) =>
                             updateRow(r.studentId, { status: e.target.value as GradeStatus })
                           }
-                          className="w-[74px] h-8 px-1 text-[10px] font-bold rounded border border-slate-300 bg-white"
+                          className="w-[78px] h-9 px-1 text-[10.5px] font-bold rounded-md border border-slate-300 bg-white"
                         >
                           {(Object.keys(GRADE_STATUS_LABELS) as GradeStatus[]).map((stKey) => (
                             <option
@@ -2900,19 +2900,19 @@ export function GradesTab({
 
               {/* Desktop / Tablet Full Table */}
               <div className="hidden sm:block overflow-x-auto">
-                <table className="w-full text-sm border-collapse">
+                <table className="w-full text-sm text-center border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
-                      <th className="px-3 py-2.5 text-right">ت</th>
-                      <th className="px-3 py-2.5 text-right">اسم الطالب</th>
-                      <th className="px-3 py-2.5 text-right">رقم الهوية الوطنية</th>
+                      <th className="px-3 py-2.5 text-center">ت</th>
+                      <th className="px-3 py-2.5 text-center">اسم الطالب</th>
+                      <th className="px-3 py-2.5 text-center">رقم الهوية الوطنية</th>
                       {effectiveSectionId === 'all' && (
                         <th className="px-3 py-2.5 text-center">الشعبة</th>
                       )}
                       <th className="px-3 py-2.5 text-center w-36">الدرجة (0-{maxScore})</th>
-                      <th className="px-3 py-2.5 text-right w-36">حالة النتيجة</th>
-                      <th className="px-3 py-2.5 text-right">ملاحظات</th>
-                      <th className="px-3 py-2.5 text-right">آخر تعديل</th>
+                      <th className="px-3 py-2.5 text-center w-36">حالة النتيجة</th>
+                      <th className="px-3 py-2.5 text-center">ملاحظات</th>
+                      <th className="px-3 py-2.5 text-center">آخر تعديل</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2925,9 +2925,9 @@ export function GradesTab({
                           key={r.studentId}
                           className={`${hasMismatch ? 'bg-amber-50/50' : classTheme.rowBg} ${classTheme.rowHoverBg}`}
                         >
-                          <td className="px-3 py-2 text-xs tabular-nums text-slate-500">{idx + 1}</td>
-                          <td className="px-3 py-2 font-bold text-[#0B1F3A]">{r.fullName}</td>
-                          <td className="px-3 py-2 font-mono text-xs text-[#1E4E8C] tabular-nums">
+                          <td className="px-3 py-2 text-center text-xs tabular-nums text-slate-500">{idx + 1}</td>
+                          <td className="px-3 py-2 text-center font-bold text-[#0B1F3A] text-sm sm:text-[15px]">{r.fullName}</td>
+                          <td className="px-3 py-2 text-center font-mono text-xs text-[#1E4E8C] tabular-nums">
                             {r.inquiryCode}
                           </td>
                           {effectiveSectionId === 'all' && (
@@ -2935,7 +2935,7 @@ export function GradesTab({
                               {r.sectionName}
                             </td>
                           )}
-                          <td className="px-3 py-1.5">
+                          <td className="px-3 py-1.5 text-center">
                             <input
                               ref={(el) => {
                                 scoreInputRefs.current[idx] = el;
@@ -2949,7 +2949,7 @@ export function GradesTab({
                               value={r.score}
                               onKeyDown={(e) => handleScoreKeyDown(e, idx)}
                               onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                              className={`w-full px-2.5 py-1.5 text-center text-sm font-bold rounded-md border tabular-nums bg-white ${
+                              className={`w-full px-2.5 py-1.5 text-center text-base sm:text-lg font-extrabold rounded-md border tabular-nums bg-white ${
                                 !check.valid
                                   ? 'border-red-500 bg-red-50 text-red-800'
                                   : hasMismatch
@@ -3252,26 +3252,26 @@ export function GradesTab({
                     </div>
 
                     <div className="max-h-56 overflow-auto border border-slate-200 rounded-lg bg-white">
-                      <table className="w-full text-xs border-collapse">
+                      <table className="w-full text-xs text-center border-collapse">
                         <thead>
                           <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
-                            <th className="px-3 py-2 text-right">الصف</th>
-                            <th className="px-3 py-2 text-right">الحالة</th>
-                            <th className="px-3 py-2 text-right">الطالب</th>
+                            <th className="px-3 py-2 text-center">الصف</th>
+                            <th className="px-3 py-2 text-center">الحالة</th>
+                            <th className="px-3 py-2 text-center">الطالب</th>
                             <th className="px-3 py-2 text-center">الإعفاء العام</th>
-                            <th className="px-3 py-2 text-right">ملاحظات / سبب الرفض</th>
+                            <th className="px-3 py-2 text-center">ملاحظات / سبب الرفض</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {exemptImportPreview.rows.map((r) => (
                             <tr key={r.rowNumber} className={r.valid ? 'bg-white' : 'bg-red-50/50'}>
-                              <td className="px-3 py-2 font-mono">{r.rowNumber}</td>
-                              <td className="px-3 py-2 font-bold">
+                              <td className="px-3 py-2 text-center font-mono">{r.rowNumber}</td>
+                              <td className="px-3 py-2 text-center font-bold">
                                 <span className={r.valid ? 'text-emerald-700' : 'text-red-700'}>
                                   {r.valid ? 'صالح' : 'مرفوض'}
                                 </span>
                               </td>
-                              <td className="px-3 py-2 font-bold text-[#0B1F3A]">
+                              <td className="px-3 py-2 text-center font-bold text-[#0B1F3A]">
                                 {r.normalized?.studentName || r.raw['اسم الطالب'] || '—'}
                               </td>
                               <td className="px-3 py-2 text-center font-bold">
@@ -3281,7 +3281,7 @@ export function GradesTab({
                                     ? 'غير معفو'
                                     : '—'}
                               </td>
-                              <td className="px-3 py-2 text-red-700">{r.errors.join(' | ') || '—'}</td>
+                              <td className="px-3 py-2 text-center text-red-700">{r.errors.join(' | ') || '—'}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -3300,11 +3300,11 @@ export function GradesTab({
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-xs border-collapse">
+                    <table className="w-full text-xs text-center border-collapse">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
                           <th className="px-2.5 py-3 text-center">ت</th>
-                          <th className="px-3 py-3 text-right min-w-[160px]">اسم الطالب</th>
+                          <th className="px-3 py-3 text-center min-w-[160px]">اسم الطالب</th>
                           <th className="px-2.5 py-3 text-center">الهوية</th>
                           <th className="px-2 py-3 text-center">معدل السعي</th>
                           {exemptSubjects.map((sub) => (
@@ -3324,14 +3324,14 @@ export function GradesTab({
                             <td className="px-2.5 py-2 text-center tabular-nums text-slate-500">
                               {row.sequence}
                             </td>
-                            <td className="px-3 py-2 font-bold text-[#0B1F3A]">{row.fullName}</td>
+                            <td className="px-3 py-2 text-center font-bold text-[#0B1F3A]">{row.fullName}</td>
                             <td className="px-2.5 py-2 text-center font-mono text-[#1E4E8C] tabular-nums">
                               {row.inquiryCode}
                             </td>
                             <td className="px-2 py-2 text-center font-extrabold tabular-nums">
                               {row.annualAverage !== null && row.annualAverage !== undefined ? (
                                 <span
-                                  className={`inline-block px-2 py-0.5 rounded border text-xs ${
+                                  className={`inline-block px-2 py-0.5 rounded border text-sm font-extrabold ${
                                     row.annualAverage >= exemptRules.generalMinAvg
                                       ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                                       : 'bg-slate-100 border-slate-200 text-slate-800'
@@ -3358,7 +3358,7 @@ export function GradesTab({
                                 <td key={sub.id} className="px-1.5 py-2 text-center">
                                   <div className="space-y-1">
                                     <span
-                                      className={`block px-1.5 py-0.5 rounded border text-[11px] font-extrabold tabular-nums ${effortTone}`}
+                                      className={`block px-1.5 py-0.5 rounded border text-xs font-extrabold tabular-nums ${effortTone}`}
                                     >
                                       سعي: {effortVal !== null && effortVal !== undefined ? effortVal : '—'}
                                     </span>
@@ -3658,26 +3658,26 @@ export function GradesTab({
                 </div>
 
                 <div className="max-h-56 overflow-auto border border-slate-200 rounded-lg bg-white">
-                  <table className="w-full text-xs border-collapse">
+                  <table className="w-full text-xs text-center border-collapse">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
-                        <th className="px-3 py-2 text-right">الصف</th>
-                        <th className="px-3 py-2 text-right">الحالة</th>
-                        <th className="px-3 py-2 text-right">الطالب</th>
+                        <th className="px-3 py-2 text-center">الصف</th>
+                        <th className="px-3 py-2 text-center">الحالة</th>
+                        <th className="px-3 py-2 text-center">الطالب</th>
                         <th className="px-3 py-2 text-center">القرار العام</th>
-                        <th className="px-3 py-2 text-right">ملاحظات / سبب الرفض</th>
+                        <th className="px-3 py-2 text-center">ملاحظات / سبب الرفض</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {qualImportPreview.rows.map((r) => (
                         <tr key={r.rowNumber} className={r.valid ? 'bg-white' : 'bg-red-50/50'}>
-                          <td className="px-3 py-2 font-mono">{r.rowNumber}</td>
-                          <td className="px-3 py-2 font-bold">
+                          <td className="px-3 py-2 text-center font-mono">{r.rowNumber}</td>
+                          <td className="px-3 py-2 text-center font-bold">
                             <span className={r.valid ? 'text-emerald-700' : 'text-red-700'}>
                               {r.valid ? 'صالح' : 'مرفوض'}
                             </span>
                           </td>
-                          <td className="px-3 py-2 font-bold text-[#0B1F3A]">
+                          <td className="px-3 py-2 text-center font-bold text-[#0B1F3A]">
                             {r.normalized?.studentName || r.raw['اسم الطالب'] || '—'}
                           </td>
                           <td className="px-3 py-2 text-center font-bold">
@@ -3687,7 +3687,7 @@ export function GradesTab({
                                 ? 'غير مؤهل'
                                 : '—'}
                           </td>
-                          <td className="px-3 py-2 text-red-700">{r.errors.join(' | ') || '—'}</td>
+                          <td className="px-3 py-2 text-center text-red-700">{r.errors.join(' | ') || '—'}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -3706,11 +3706,11 @@ export function GradesTab({
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
+                <table className="w-full text-xs text-center border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
                       <th className="px-2.5 py-3 text-center">ت</th>
-                      <th className="px-3 py-3 text-right min-w-[160px]">اسم الطالب</th>
+                      <th className="px-3 py-3 text-center min-w-[160px]">اسم الطالب</th>
                       <th className="px-2.5 py-3 text-center">الهوية</th>
                       {qualSubjects.map((sub) => (
                         <th key={sub.id} className="px-2 py-3 text-center min-w-[96px]">
@@ -3729,7 +3729,7 @@ export function GradesTab({
                         <td className="px-2.5 py-2.5 text-center tabular-nums text-slate-500">
                           {row.sequence}
                         </td>
-                        <td className="px-3 py-2.5 font-bold text-[#0B1F3A]">{row.fullName}</td>
+                        <td className="px-3 py-2.5 text-center font-bold text-[#0B1F3A]">{row.fullName}</td>
                         <td className="px-2.5 py-2.5 text-center font-mono text-[#1E4E8C] tabular-nums">
                           {row.inquiryCode}
                         </td>
@@ -3746,7 +3746,7 @@ export function GradesTab({
                             <td key={sub.id} className="px-1.5 py-2 text-center">
                               <div className="space-y-1">
                                 <span
-                                  className={`block px-1.5 py-0.5 rounded border text-[11px] font-extrabold tabular-nums ${effortTone}`}
+                                  className={`block px-1.5 py-0.5 rounded border text-xs font-extrabold tabular-nums ${effortTone}`}
                                 >
                                   سعي: {effortVal !== null && effortVal !== undefined ? effortVal : '—'}
                                 </span>
@@ -3824,20 +3824,28 @@ export function GradesTab({
       <VoiceGradeDictationModal
         isOpen={isVoiceModalOpen}
         onClose={() => setIsVoiceModalOpen(false)}
-        students={rows.map((r) => ({
-          id: r.studentId,
-          academicYearId: selectedYearId ?? 1,
-          fullName: r.fullName,
-          inquiryCode: r.inquiryCode,
-          classId: Number(classId),
-          className: selectedClassObj?.name || '',
-          sectionId: 0,
-          sectionName: r.sectionName,
-          isActive: true,
-          notes: '',
-          createdAt: '',
-          updatedAt: '',
-        }))}
+        students={rows.map((r) => {
+          const matchedSec =
+            filteredSections.find((s) => s.name === r.sectionName) ??
+            sections.find((s) => s.classId === Number(classId) && s.name === r.sectionName);
+          return {
+            id: r.studentId,
+            academicYearId: selectedYearId ?? 1,
+            fullName: r.fullName,
+            inquiryCode: r.inquiryCode,
+            classId: Number(classId),
+            className: selectedClassObj?.name || '',
+            sectionId:
+              matchedSec?.id ?? (effectiveSectionId !== 'all' ? Number(effectiveSectionId) || 0 : 0),
+            sectionName: r.sectionName,
+            isActive: true,
+            notes: '',
+            createdAt: '',
+            updatedAt: '',
+          };
+        })}
+        classes={allowedClasses}
+        sections={sections}
         subjects={allowedSubjects}
         exams={allowedExams}
         grades={yearSnapshotGrades}
@@ -3864,6 +3872,10 @@ export function GradesTab({
           void loadYearSnapshot();
           onChanged();
         }}
+        defaultClassId={Number(classId) || undefined}
+        defaultSectionId={
+          effectiveSectionId !== 'all' ? Number(effectiveSectionId) || undefined : undefined
+        }
         defaultSubjectId={Number(subjectId) || undefined}
         defaultExamId={Number(examId) || undefined}
       />

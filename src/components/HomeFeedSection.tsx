@@ -24,9 +24,11 @@ import {
   canViewerSeeHomePost,
   formatAudienceSummaryArabic,
   getAllowedTeacherScopes,
-  HOME_CATEGORY_META,
+  getHomePostCategoryMeta,
   HOME_POST_CATEGORIES,
+  isPresetHomePostCategory,
   normalizeHomePostCategory,
+  OTHER_HOME_CATEGORY,
   resolveAuthorSignature,
   SCHOOL_SIGNATURE,
   type HomeFeedViewer,
@@ -125,6 +127,7 @@ export function HomeFeedSection({
 
   // Composer state
   const [category, setCategory] = useState<HomePostCategory>('إعلان');
+  const [customCategoryText, setCustomCategoryText] = useState('');
   const [customTitle, setCustomTitle] = useState('');
   const [bodyText, setBodyText] = useState('');
   const [attachments, setAttachments] = useState<AnnouncementAttachment[]>([]);
@@ -145,6 +148,7 @@ export function HomeFeedSection({
   // Edit / Delete inline states (no window.alert/window.confirm)
   const [editingPostId, setEditingPostId] = useState<number | null>(null);
   const [editCategory, setEditCategory] = useState<HomePostCategory>('إعلان');
+  const [editCustomCategory, setEditCustomCategory] = useState('');
   const [editCustomTitle, setEditCustomTitle] = useState('');
   const [editBody, setEditBody] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
@@ -154,14 +158,38 @@ export function HomeFeedSection({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const initialAnnouncementsRef = useRef(initialAnnouncements);
+  initialAnnouncementsRef.current = initialAnnouncements;
+
+  const actorKind = actor.kind;
+  const studentNationalId = actor.kind === 'student' ? actor.nationalId : '';
+  const studentClassId = actor.kind === 'student' ? actor.classId : 0;
+  const studentSectionId = actor.kind === 'student' ? actor.sectionId : 0;
+
+  const roleScope = useMemo(
+    () =>
+      actorKind === 'student'
+        ? {
+            kind: 'student' as const,
+            nationalId: studentNationalId,
+            classId: studentClassId,
+            sectionId: studentSectionId,
+          }
+        : actorKind === 'teacher'
+          ? { kind: 'teacher' as const }
+          : { kind: 'management' as const },
+    [actorKind, studentNationalId, studentClassId, studentSectionId]
+  );
+
   useEffect(() => {
     const unsub = subscribeToHomeAnnouncements(
       cacheScopeKey,
       (list) => setAnnouncements(list),
-      initialAnnouncements
+      initialAnnouncementsRef.current,
+      roleScope
     );
     return () => unsub();
-  }, [cacheScopeKey]);
+  }, [cacheScopeKey, roleScope]);
 
   const allowedTeacherScopes = useMemo(() => {
     if (actor.kind !== 'teacher') return [];
@@ -190,16 +218,32 @@ export function HomeFeedSection({
     };
   }, [actor, allowedTeacherScopes]);
 
+  const filterCategoryOptions = useMemo(() => {
+    const extras: string[] = [];
+    for (const post of announcements) {
+      if (!canViewerSeeHomePost(viewerSpec, post)) continue;
+      const cat = normalizeHomePostCategory(post.category);
+      if (
+        !isPresetHomePostCategory(cat) &&
+        cat !== OTHER_HOME_CATEGORY &&
+        !extras.includes(cat)
+      ) {
+        extras.push(cat);
+      }
+    }
+    return [...HOME_POST_CATEGORIES, ...extras];
+  }, [announcements, viewerSpec]);
+
   const visibleAnnouncements = useMemo(() => {
     return announcements.filter((post) => {
       if (!canViewerSeeHomePost(viewerSpec, post)) return false;
-      if (selectedCategoryFilter !== 'all') {
+      if (actor.kind !== 'student' && selectedCategoryFilter !== 'all') {
         const normalizedCat = normalizeHomePostCategory(post.category);
         if (normalizedCat !== selectedCategoryFilter) return false;
       }
       return true;
     });
-  }, [announcements, viewerSpec, selectedCategoryFilter]);
+  }, [announcements, viewerSpec, actor.kind, selectedCategoryFilter]);
 
   const adminScopeChoices = useMemo(() => {
     const options: AudienceScopeTarget[] = [];
@@ -352,6 +396,7 @@ export function HomeFeedSection({
         },
         allowedTeacherScopes: actor.kind === 'teacher' ? allowedTeacherScopes : undefined,
         category,
+        customCategory: category === OTHER_HOME_CATEGORY ? customCategoryText : null,
         customTitle: customTitle.trim() || null,
         body: bodyText,
         attachments,
@@ -361,6 +406,7 @@ export function HomeFeedSection({
         targetAllTeacherScopes: actor.kind === 'teacher' && teacherAllMyScopes,
       });
 
+      setCustomCategoryText('');
       setCustomTitle('');
       setBodyText('');
       setAttachments([]);
@@ -384,7 +430,14 @@ export function HomeFeedSection({
 
   const handleStartEdit = (post: Announcement) => {
     setEditingPostId(post.id);
-    setEditCategory(normalizeHomePostCategory(post.category));
+    const normalized = normalizeHomePostCategory(post.category);
+    if (isPresetHomePostCategory(normalized)) {
+      setEditCategory(normalized);
+      setEditCustomCategory('');
+    } else {
+      setEditCategory(OTHER_HOME_CATEGORY);
+      setEditCustomCategory(normalized);
+    }
     setEditCustomTitle(post.customTitle || (post.title !== post.category ? post.title : ''));
     setEditBody(post.body || '');
   };
@@ -399,6 +452,7 @@ export function HomeFeedSection({
         actor: { role: actor.role, username: actor.username },
         existing: post,
         category: editCategory,
+        customCategory: editCategory === OTHER_HOME_CATEGORY ? editCustomCategory : null,
         customTitle: editCustomTitle.trim() || null,
         body: editBody,
       });
@@ -474,37 +528,39 @@ export function HomeFeedSection({
           </div>
         </div>
 
-        {/* Category Filters */}
-        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-2 overflow-x-auto pb-1">
-          <button
-            type="button"
-            onClick={() => setSelectedCategoryFilter('all')}
-            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap border transition-colors cursor-pointer ${
-              selectedCategoryFilter === 'all'
-                ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
-                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-            }`}
-          >
-            الكل
-          </button>
-          {HOME_POST_CATEGORIES.map((cat) => {
-            const active = selectedCategoryFilter === cat;
-            return (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setSelectedCategoryFilter(cat)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap border transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#0B1F3A] text-[#C59B27] border-[#0B1F3A]'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {cat}
-              </button>
-            );
-          })}
-        </div>
+        {/* Category Filters (Staff only — removed from Student UI so all posts appear directly by type) */}
+        {actor.kind !== 'student' && (
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-2 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setSelectedCategoryFilter('all')}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap border transition-colors cursor-pointer ${
+                selectedCategoryFilter === 'all'
+                  ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              الكل
+            </button>
+            {filterCategoryOptions.map((cat) => {
+              const active = selectedCategoryFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategoryFilter(cat)}
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#0B1F3A] text-[#C59B27] border-[#0B1F3A]'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Admin & Teacher Publisher Panel (Hidden from Students) */}
@@ -567,15 +623,25 @@ export function HomeFeedSection({
               </div>
             )}
 
-            {/* Category + Optional Custom Title */}
+            {/* Category + Custom Category ("أخرى") + Optional Custom Title */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-extrabold text-[#0B1F3A] mb-1.5">
+                <label
+                  htmlFor="home-post-category"
+                  className="block text-xs font-extrabold text-[#0B1F3A] mb-1.5"
+                >
                   تصنيف المنشور
                 </label>
                 <select
+                  id="home-post-category"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as HomePostCategory)}
+                  onChange={(e) => {
+                    const next = e.target.value as HomePostCategory;
+                    setCategory(next);
+                    if (next !== OTHER_HOME_CATEGORY) {
+                      setCustomCategoryText('');
+                    }
+                  }}
                   className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-[#0B1F3A] focus:outline-none focus:border-[#1E4E8C]"
                 >
                   {HOME_POST_CATEGORIES.map((cat) => (
@@ -583,19 +649,49 @@ export function HomeFeedSection({
                       {cat}
                     </option>
                   ))}
+                  <option value={OTHER_HOME_CATEGORY}>{OTHER_HOME_CATEGORY}</option>
                 </select>
               </div>
 
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-extrabold text-[#0B1F3A] mb-1.5">
+              {category === OTHER_HOME_CATEGORY && (
+                <div>
+                  <label
+                    htmlFor="home-post-custom-category"
+                    className="block text-xs font-extrabold text-[#0B1F3A] mb-1.5"
+                  >
+                    نوع المنشور المخصص *
+                  </label>
+                  <input
+                    id="home-post-custom-category"
+                    type="text"
+                    value={customCategoryText}
+                    onChange={(e) => setCustomCategoryText(e.target.value)}
+                    maxLength={60}
+                    required
+                    placeholder="اكتب التصنيف المطلوب (مثال: تعليمات)"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#1E4E8C] bg-white text-sm font-bold text-[#0B1F3A] placeholder:text-slate-400 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className={category === OTHER_HOME_CATEGORY ? 'sm:col-span-1' : 'sm:col-span-2'}>
+                <label
+                  htmlFor="home-post-custom-title"
+                  className="block text-xs font-extrabold text-[#0B1F3A] mb-1.5"
+                >
                   عنوان مخصص (اختياري)
                 </label>
                 <input
+                  id="home-post-custom-title"
                   type="text"
                   value={customTitle}
                   onChange={(e) => setCustomTitle(e.target.value)}
                   maxLength={200}
-                  placeholder={`مثلاً: جدول الامتحان الشهري أو اتركه فارغاً ليظهر (${category})`}
+                  placeholder={`مثلاً: جدول الامتحان الشهري أو اتركه فارغاً ليظهر (${
+                    category === OTHER_HOME_CATEGORY
+                      ? customCategoryText.trim() || 'النوع المخصص'
+                      : category
+                  })`}
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#1E4E8C]"
                 />
               </div>
@@ -916,7 +1012,7 @@ export function HomeFeedSection({
         <div className="space-y-4">
           {visibleAnnouncements.map((post) => {
             const cat = normalizeHomePostCategory(post.category);
-            const catMeta = HOME_CATEGORY_META[cat];
+            const catMeta = getHomePostCategoryMeta(cat);
             const displayTitle = post.customTitle?.trim() || post.title || cat;
             const authorSig =
               post.authorSignature ||
@@ -1005,8 +1101,15 @@ export function HomeFeedSection({
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <select
+                          aria-label="تصنيف المنشور عند التعديل"
                           value={editCategory}
-                          onChange={(e) => setEditCategory(e.target.value as HomePostCategory)}
+                          onChange={(e) => {
+                            const next = e.target.value as HomePostCategory;
+                            setEditCategory(next);
+                            if (next !== OTHER_HOME_CATEGORY) {
+                              setEditCustomCategory('');
+                            }
+                          }}
                           className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold"
                         >
                           {HOME_POST_CATEGORIES.map((c) => (
@@ -1014,13 +1117,27 @@ export function HomeFeedSection({
                               {c}
                             </option>
                           ))}
+                          <option value={OTHER_HOME_CATEGORY}>{OTHER_HOME_CATEGORY}</option>
                         </select>
+                        {editCategory === OTHER_HOME_CATEGORY && (
+                          <input
+                            type="text"
+                            aria-label="نوع المنشور المخصص"
+                            value={editCustomCategory}
+                            onChange={(e) => setEditCustomCategory(e.target.value)}
+                            maxLength={60}
+                            placeholder="اكتب نوع المنشور..."
+                            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#1E4E8C] bg-white text-xs font-bold"
+                          />
+                        )}
                         <input
                           type="text"
                           value={editCustomTitle}
                           onChange={(e) => setEditCustomTitle(e.target.value)}
                           placeholder="عنوان مخصص (اختياري)"
-                          className="sm:col-span-2 min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold"
+                          className={`${
+                            editCategory === OTHER_HOME_CATEGORY ? 'sm:col-span-1' : 'sm:col-span-2'
+                          } min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold`}
                         />
                       </div>
                       <textarea

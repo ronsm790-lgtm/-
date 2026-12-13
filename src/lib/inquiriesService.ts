@@ -9,6 +9,7 @@ import { sanitizeTargetIdSegment } from './announcementRules.ts';
 import {
   db,
   firestoreCommitOfflineSafe,
+  isClientOffline,
   resilientGetDoc,
   resilientGetDocs,
   uploadAnnouncementMediaFile,
@@ -17,6 +18,19 @@ import {
   listStoredAdmins,
   loadSchoolStructure,
 } from './firestoreStore.ts';
+import {
+  getSectionSyncCursor,
+  setSectionSyncCursor,
+} from './localDbCache.ts';
+import {
+  collectDeletedIdsSince,
+  mergeDeltaRecords,
+  shouldSyncSection,
+} from './smartSyncEngine.ts';
+import {
+  bumpSyncMetaSection,
+  fetchSyncMetaFromFirestore,
+} from './syncMetaService.ts';
 import {
   canReplyToPrivateInquiry,
   canUpdatePrivateInquiryStatus,
@@ -38,6 +52,7 @@ import {
   loadOfflineWeeklySchedules,
   saveOfflinePrivateInquiries,
   saveOfflinePrivateInquiryMessages,
+  saveOfflineWeeklySchedules,
 } from './offlineCache.ts';
 import { getStoredStudentSession } from './superAppService.ts';
 import type {
@@ -160,20 +175,50 @@ export async function fetchEligibleInquiryTeachers(studentScope?: {
   const sectionId = Number(studentScope?.sectionId ?? session?.sectionId ?? 0);
   if (!classId || !sectionId) return [];
 
-  const [structure, admins, schedSnap] = await Promise.all([
+  const offlineSchedules = loadOfflineWeeklySchedules() ?? [];
+  let schedulesToUse: WeeklyScheduleEntry[] = offlineSchedules;
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.schedules || '';
+    const localCursor = getSectionSyncCursor('schedules', 'weekly_schedules');
+    if (
+      shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: offlineSchedules.length > 0,
+      })
+    ) {
+      const schedSnap = await resilientGetDocs(
+        localCursor && offlineSchedules.length > 0
+          ? query(collection(db, 'weekly_schedules'), where('updatedAt', '>', localCursor))
+          : collection(db, 'weekly_schedules')
+      ).catch(() => null);
+      if (schedSnap) {
+        const delta: WeeklyScheduleEntry[] = [];
+        schedSnap.forEach((d) => {
+          delta.push(d.data() as WeeklyScheduleEntry);
+        });
+        schedulesToUse = mergeDeltaRecords({
+          localItems: offlineSchedules,
+          deltaItems: delta,
+          deletedIds: collectDeletedIdsSince(meta?.tombstones?.schedules, localCursor),
+          getId: (w) => w.id,
+        });
+        saveOfflineWeeklySchedules(schedulesToUse);
+        setSectionSyncCursor(
+          'schedules',
+          remoteUpdatedAt || new Date().toISOString(),
+          'weekly_schedules'
+        );
+      }
+    }
+  }
+
+  const [structure, admins] = await Promise.all([
     loadSchoolStructure().catch(() => null),
     listStoredAdmins().catch(() => []),
-    resilientGetDocs(collection(db, 'weekly_schedules')).catch(() => null),
   ]);
-
-  const remoteSchedules: WeeklyScheduleEntry[] = [];
-  schedSnap?.forEach((d) => {
-    remoteSchedules.push(d.data() as WeeklyScheduleEntry);
-  });
-  const offlineSchedules = loadOfflineWeeklySchedules() ?? [];
-  const mergedSchedById = new Map<string, WeeklyScheduleEntry>();
-  for (const w of offlineSchedules) mergedSchedById.set(w.id, w);
-  for (const w of remoteSchedules) mergedSchedById.set(w.id, w);
 
   return getEligibleTeachersForStudent({
     student: { classId, sectionId },
@@ -186,7 +231,7 @@ export async function fetchEligibleInquiryTeachers(studentScope?: {
       assignments: a.assignments ?? [],
     })),
     subjects: structure?.subjects ?? [],
-    weeklySchedules: Array.from(mergedSchedById.values()),
+    weeklySchedules: schedulesToUse,
     classes: structure?.classes ?? [],
     sections: structure?.sections ?? [],
   });
@@ -227,22 +272,49 @@ export async function uploadInquiryAttachment(file: File): Promise<PrivateInquir
 export async function fetchPrivateInquiries(actor?: InquiryActor): Promise<PrivateInquiryThread[]> {
   const resolvedActor = resolveActor(actor);
   const local = loadOfflinePrivateInquiries();
-  let remote: PrivateInquiryThread[] = [];
+  if (!resolvedActor) return [];
 
+  const actorScopeSuffix =
+    resolvedActor.kind === 'student'
+      ? `inq_student_${resolvedActor.nationalId || 'anon'}`
+      : resolvedActor.kind === 'teacher'
+        ? `inq_teacher_${resolvedActor.username || 'anon'}`
+        : 'inq_management';
+
+  if (isClientOffline()) {
+    return filterInquiryInboxForActor(resolvedActor, local);
+  }
+
+  let remote: PrivateInquiryThread[] = [];
   try {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.inquiries || '';
+    const localCursor = getSectionSyncCursor('inquiries', actorScopeSuffix);
+    const hasCachedForActor = local.length > 0 && Boolean(localCursor);
+
+    if (
+      !shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: hasCachedForActor,
+      })
+    ) {
+      return filterInquiryInboxForActor(resolvedActor, local);
+    }
+
     let snap = null;
-    if (resolvedActor?.kind === 'student' && resolvedActor.nationalId) {
+    if (resolvedActor.kind === 'student' && resolvedActor.nationalId) {
       snap = await resilientGetDocs(
         query(
           collection(db, 'private_inquiries'),
           where('studentNationalId', '==', String(resolvedActor.nationalId).trim())
         )
       ).catch(() => null);
-    } else if (resolvedActor?.kind === 'management') {
+    } else if (resolvedActor.kind === 'management') {
       snap = await resilientGetDocs(
         query(collection(db, 'private_inquiries'), where('recipientType', '==', 'administration'))
       ).catch(() => null);
-    } else if (resolvedActor?.kind === 'teacher' && resolvedActor.username) {
+    } else if (resolvedActor.kind === 'teacher' && resolvedActor.username) {
       snap = await resilientGetDocs(
         query(
           collection(db, 'private_inquiries'),
@@ -250,8 +322,6 @@ export async function fetchPrivateInquiries(actor?: InquiryActor): Promise<Priva
           where('teacherUsername', '==', resolvedActor.username)
         )
       ).catch(() => null);
-    } else {
-      snap = await resilientGetDocs(collection(db, 'private_inquiries')).catch(() => null);
     }
 
     if (snap) {
@@ -260,6 +330,7 @@ export async function fetchPrivateInquiries(actor?: InquiryActor): Promise<Priva
         list.push(normalizeThread(d.id, d.data() as Record<string, unknown>));
       });
       remote = list;
+      setSectionSyncCursor('inquiries', remoteUpdatedAt || new Date().toISOString(), actorScopeSuffix);
     }
   } catch {
     // offline fallback already loaded
@@ -268,7 +339,6 @@ export async function fetchPrivateInquiries(actor?: InquiryActor): Promise<Priva
   const merged = mergeThreads(local, remote);
   saveOfflinePrivateInquiries(merged);
 
-  if (!resolvedActor) return [];
   return filterInquiryInboxForActor(resolvedActor, merged);
 }
 
@@ -462,6 +532,7 @@ export async function createPrivateInquiry(params: {
 
   await firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread));
   await firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage));
+  bumpSyncMetaSection('inquiries');
 
   try {
     if (params.recipientType === 'administration') {
@@ -590,6 +661,7 @@ export async function createStaffPrivateInquiryToStudent(params: {
     firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread)),
     firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage)),
   ]);
+  bumpSyncMetaSection('inquiries');
 
   try {
     await emitAppNotification({
@@ -707,6 +779,7 @@ export async function sendPrivateInquiryMessage(
       setDoc(doc(db, 'private_inquiries', inquiryId), updatedThread, { merge: true })
     ),
   ]);
+  bumpSyncMetaSection('inquiries');
 
   try {
     if (actor.kind !== 'student' && existingThread.studentNationalId) {
@@ -793,6 +866,7 @@ export async function updatePrivateInquiryStatus(
       { merge: true }
     )
   );
+  bumpSyncMetaSection('inquiries');
 
   return updatedThread;
 }

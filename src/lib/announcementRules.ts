@@ -23,6 +23,23 @@ export const HOME_POST_CATEGORIES: readonly HomePostCategory[] = [
   'عطلة رسمية',
 ] as const;
 
+export const OTHER_HOME_CATEGORY = 'أخرى' as const;
+
+const LEGACY_CATEGORY_SLUGS = new Set([
+  'urgent',
+  'alert',
+  'important_alert',
+  'official_notice',
+  'admin_notice',
+  'exam',
+  'student_message',
+  'normal',
+  'announcement',
+  'news',
+  'activity',
+  'holiday',
+]);
+
 export interface HomeCategoryMeta {
   id: HomePostCategory;
   label: string;
@@ -69,8 +86,14 @@ export const HOME_CATEGORY_META: Record<HomePostCategory, HomeCategoryMeta> = {
   },
 };
 
+export function isPresetHomePostCategory(raw: unknown): boolean {
+  const val = String(raw || '').trim();
+  return (HOME_POST_CATEGORIES as readonly string[]).includes(val);
+}
+
 export function normalizeHomePostCategory(raw: unknown): HomePostCategory {
   const val = String(raw || '').trim();
+  if (!val) return 'إعلان';
   if ((HOME_POST_CATEGORIES as readonly string[]).includes(val)) {
     return val as HomePostCategory;
   }
@@ -87,9 +110,27 @@ export function normalizeHomePostCategory(raw: unknown): HomePostCategory {
     case 'student_message':
     case 'normal':
       return 'تنويه';
-    default:
+    case 'announcement':
+    case 'news':
+    case 'activity':
+    case 'holiday':
       return 'إعلان';
+    default:
+      return LEGACY_CATEGORY_SLUGS.has(val) ? 'إعلان' : val.slice(0, 60);
   }
+}
+
+export function getHomePostCategoryMeta(raw: unknown): HomeCategoryMeta {
+  const normalized = normalizeHomePostCategory(raw);
+  if (Object.prototype.hasOwnProperty.call(HOME_CATEGORY_META, normalized)) {
+    return HOME_CATEGORY_META[normalized];
+  }
+  return {
+    id: normalized,
+    label: normalized,
+    badgeClass: 'bg-indigo-50 text-indigo-900 border-indigo-200',
+    accentDotClass: 'bg-indigo-600',
+  };
 }
 
 export function sanitizeTargetIdSegment(raw: string): string {
@@ -415,6 +456,7 @@ export function classifyAnnouncementAttachmentKind(
 
 export function validateHomePostInput(params: {
   category: unknown;
+  customCategory?: string | null;
   customTitle?: string | null;
   body?: string | null;
   attachments?: AnnouncementAttachment[];
@@ -427,11 +469,40 @@ export function validateHomePostInput(params: {
   resolvedTitle: string;
   cleanBody: string;
 } {
-  const category = normalizeHomePostCategory(params.category);
+  const rawCategory = String(params.category || '').trim();
+  const rawCustomCategory = String(params.customCategory || '').trim();
   const customTitle = String(params.customTitle || '').trim();
   const cleanBody = String(params.body || '').trim();
   const attachments = Array.isArray(params.attachments) ? params.attachments : [];
   const hasVoice = Boolean(params.voiceNote && params.voiceNote.url);
+
+  if (rawCategory === OTHER_HOME_CATEGORY) {
+    if (!rawCustomCategory) {
+      return {
+        valid: false,
+        error: 'يرجى كتابة نوع المنشور المطلوب عند اختيار «أخرى».',
+        category: OTHER_HOME_CATEGORY,
+        customTitle,
+        resolvedTitle: customTitle || OTHER_HOME_CATEGORY,
+        cleanBody,
+      };
+    }
+    if (rawCustomCategory.length > 60) {
+      return {
+        valid: false,
+        error: 'نوع المنشور المخصص يتجاوز الحد المسموح (60 حرفاً).',
+        category: rawCustomCategory.slice(0, 60),
+        customTitle,
+        resolvedTitle: customTitle || rawCustomCategory.slice(0, 60),
+        cleanBody,
+      };
+    }
+  }
+
+  const category =
+    rawCategory === OTHER_HOME_CATEGORY
+      ? rawCustomCategory
+      : normalizeHomePostCategory(rawCategory);
 
   if (customTitle.length > 200) {
     return {

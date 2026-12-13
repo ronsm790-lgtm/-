@@ -17,7 +17,14 @@ export type AdministrationSubSectionKey =
   | 'exam_schedules';
 
 export type StudentsSubSectionKey = 'list' | 'voice' | 'requests';
-export type GradesSubSectionKey = 'control' | 'grades' | 'voice' | 'group_results' | 'objections';
+export type GradesSubSectionKey =
+  | 'control'
+  | 'grades'
+  | 'daily_evaluation'
+  | 'voice'
+  | 'group_results'
+  | 'exam_seating'
+  | 'objections';
 
 export interface MainSectionMeta {
   id: MainAdminSectionKey;
@@ -345,6 +352,9 @@ export function resolveAdminNavigationTarget(
     case 'grades:grades':
     case 'grades_hub':
       return trySection({ section: 'grades', gradesSub: 'grades' });
+    case 'daily_evaluation':
+    case 'grades:daily_evaluation':
+      return trySection({ section: 'grades', gradesSub: 'daily_evaluation' });
     case 'grades:voice':
       return trySection({ section: 'grades', gradesSub: 'voice' });
     case 'control':
@@ -358,6 +368,13 @@ export function resolveAdminNavigationTarget(
       return trySection({
         section: 'grades',
         gradesSub: admin.role === 'teacher' ? 'grades' : 'group_results',
+      });
+    case 'exam_seating':
+    case 'schedules:seating':
+    case 'grades:exam_seating':
+      return trySection({
+        section: 'grades',
+        gradesSub: admin.role === 'teacher' ? 'grades' : 'exam_seating',
       });
     case 'objections':
     case 'grades:objections':

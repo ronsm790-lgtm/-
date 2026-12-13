@@ -1079,3 +1079,30 @@ export function formatExamScheduleNotesCell(
   return parts.join(' — ');
 }
 
+export function normalizeExamMaterialInput(raw?: string | null): string {
+  return String(raw || '').trim().slice(0, 500);
+}
+
+export function canEditExamMaterial(role?: string | null): boolean {
+  return role === 'owner' || role === 'supervisor';
+}
+
+export interface ExamMaterialSheetRow {
+  id: string;
+  subjectName: string;
+  examMaterial: string;
+  hasDefinedMaterial: boolean;
+}
+
+export function buildExamMaterialSheetRows(entries: ExamScheduleEntry[]): ExamMaterialSheetRow[] {
+  const sorted = sortExamScheduleEntries(entries);
+  return sorted.map((entry) => {
+    const cleanMaterial = normalizeExamMaterialInput(entry.examMaterial);
+    return {
+      id: entry.id,
+      subjectName: entry.subjectName,
+      examMaterial: cleanMaterial,
+      hasDefinedMaterial: cleanMaterial.length > 0,
+    };
+  });
+}

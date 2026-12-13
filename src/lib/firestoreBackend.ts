@@ -50,6 +50,7 @@ import {
   findStoredAdminByUsername,
   findStudentByInquiryCodeOrId,
   getDefaultCurriculumForClassName,
+  getSingleStudentFromFirestore,
   hydrateAdminForUi,
   listAdminNotesFromFirestore,
   listAllStudentsFromFirestore,
@@ -61,6 +62,12 @@ import {
   listImportedFileHistoryFromFirestore,
   listObjectionsFromFirestore,
   listPublishLinksFromFirestore,
+  listSingleStudentDailyAttendanceFromFirestore,
+  listSingleStudentDirectAttendanceFromFirestore,
+  listSingleStudentExemptionsFromFirestore,
+  listSingleStudentGrade6QualificationFromFirestore,
+  listSingleStudentGradesFromFirestore,
+  listSingleStudentObjectionsFromFirestore,
   listStaffGoogleChangeRequests,
   listStoredAdmins,
   listSyncEventsFromFirestore,
@@ -70,7 +77,6 @@ import {
   listYearGradesFromFirestore,
   loadSchoolSettings,
   loadSchoolStructure,
-  loadStaffGoogleRebindSecret,
   notifyLocalSyncBus,
   OWNER_DEFAULT_PERMISSIONS,
   recordGoogleAccessRequest,
@@ -86,7 +92,6 @@ import {
   saveSchoolSettings,
   saveSchoolStructure,
   saveStaffGoogleChangeRequest,
-  saveStaffGoogleRebindSecret,
   saveStoredAdmin,
   TEACHER_DEFAULT_PERMISSIONS,
   updateAdminPasswordInFirestore,
@@ -94,6 +99,7 @@ import {
   type StoredAdminRecord,
   type StoredStructure,
 } from './firestoreStore.ts';
+import { bumpSyncMetaSection } from './syncMetaService.ts';
 import { exportFullSchoolSnapshotObject, generateDownloadBlobFromFirestore } from './firestoreXlsx.ts';
 import {
   computeStudentAttendanceSummary,
@@ -321,7 +327,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       currentYear,
       selectedYear,
       exams,
-      announcements,
+      announcements: announcements.filter((a) => {
+        if (a.status !== 'published') return false;
+        const keys =
+          Array.isArray(a.audienceTargetKeys) && a.audienceTargetKeys.length > 0
+            ? a.audienceTargetKeys
+            : ['all'];
+        return !a.audienceMode || a.audienceMode === 'all' || keys.includes('all');
+      }),
     } as T;
   }
 
@@ -329,7 +342,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const [settings, structure] = await Promise.all([loadSchoolSettings(), loadSchoolStructure()]);
     const selectedYear = resolveYearFromStructure(structure, qs.get('yearId'));
     const mode = settings.publicSyncMode ?? 'all_updates';
-    const limitCount = Number(qs.get('limit') || 35);
+    const limitCount = qs.get('limit') ? Number(qs.get('limit')) : Number.POSITIVE_INFINITY;
     const events =
       mode === 'disabled'
         ? []
@@ -364,19 +377,13 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
     const [structure, settings] = await Promise.all([loadSchoolStructure(), loadSchoolSettings()]);
     const selectedYear = resolveYearFromStructure(structure, body.yearId);
-    const yearStudents = await listAllStudentsFromFirestore(structure);
+    const student = await getSingleStudentFromFirestore(
+      code,
+      body.yearId ? selectedYear.id : null,
+      structure
+    );
 
-    // Search in selected year first; fallback across years if not found in selectedYear
-    let student =
-      yearStudents.find(
-        (s) => s.academicYearId === selectedYear.id && cleanCodeString(s.inquiryCode) === code
-      ) ?? null;
-
-    if (!student && !body.yearId) {
-      student = yearStudents.find((s) => cleanCodeString(s.inquiryCode) === code) ?? null;
-    }
-
-    if (!student) {
+    if (!student || (body.yearId && student.academicYearId !== selectedYear.id)) {
       throw new ApiError('لا يوجد طالب مسجل بهذا الرقم في العام الدراسي المختار.', 404);
     }
     if (!student.isActive) {
@@ -386,21 +393,18 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const yearId = student.academicYearId;
     const yearObj = resolveYearFromStructure(structure, yearId);
     const effectiveSettings = { ...settings, academicYear: yearObj.name };
-    const clsObj = structure.classes.find((c) => c.id === student!.classId);
-    const secObj = structure.sections.find((s) => s.id === student!.sectionId);
+    const clsObj = structure.classes.find((c) => c.id === student.classId);
+    const secObj = structure.sections.find((s) => s.id === student.sectionId);
     const className = student.className || clsObj?.name || '';
     const sectionName = student.sectionName || secObj?.name || '';
     const isMinisterial = Boolean(clsObj?.isMinisterial || className.includes('السادس'));
 
-    const yearStudentsMap = new Map(
-      yearStudents.filter((s) => s.academicYearId === yearId).map((s) => [s.inquiryCode, s])
-    );
     const [grades, quals, exemptions, objections, links] = await Promise.all([
-      listYearGradesFromFirestore(yearId, yearStudentsMap),
-      listGrade6QualificationsFromFirestore(yearId),
-      listExemptionsFromFirestore(yearId, student.classId),
-      listObjectionsFromFirestore(yearId),
-      listPublishLinksFromFirestore(yearId),
+      listSingleStudentGradesFromFirestore(yearId, student),
+      listSingleStudentGrade6QualificationFromFirestore(yearId, student),
+      listSingleStudentExemptionsFromFirestore(yearId, student),
+      listSingleStudentObjectionsFromFirestore(yearId, student),
+      body.publishSlug ? listPublishLinksFromFirestore(yearId) : Promise.resolve([] as PublishLink[]),
     ]);
 
     const yearExams = structure.exams.filter((e) => e.academicYearId === yearId && e.isActive);
@@ -408,12 +412,12 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       (s) =>
         s.academicYearId === yearId &&
         s.isActive &&
-        (s.classId === null || s.classId === student!.classId) &&
-        (s.sectionId === null || s.sectionId === student!.sectionId)
+        (s.classId === null || s.classId === student.classId) &&
+        (s.sectionId === null || s.sectionId === student.sectionId)
     );
 
     const objectionNotices = objections
-      .filter((o) => o.inquiryCode === student!.inquiryCode && o.isPublished && o.status !== 'pending')
+      .filter((o) => o.inquiryCode === student.inquiryCode && o.isPublished && o.status !== 'pending')
       .map((o) => ({
         id: o.id,
         examName: o.examName,
@@ -436,12 +440,10 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         settings: effectiveSettings,
         academicYearLabel: yearObj.name,
         isMinisterial,
-        subjectQualifications: quals.subjectQualifications.filter((q) => q.studentId === student!.id),
-        overallQualification:
-          quals.overallQualifications.find((q) => q.studentId === student!.id) ?? null,
-        subjectExemptions: exemptions.subjectExemptions.filter((e) => e.studentId === student!.id),
-        overallExemption:
-          exemptions.overallExemptions.find((e) => e.studentId === student!.id) ?? null,
+        subjectQualifications: quals.subjectQualifications,
+        overallQualification: quals.overallQualification,
+        subjectExemptions: exemptions.subjectExemptions,
+        overallExemption: exemptions.overallExemption,
         allowEmptyCard: true,
       });
 
@@ -528,18 +530,18 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       throw new ApiError('يرجى إدخال رقم الهوية الوطنية الخاص بالطالب.', 400);
     }
 
-    const [structure, settings, allStudents] = await Promise.all([
+    const [structure, settings] = await Promise.all([
       loadSchoolStructure(),
       loadSchoolSettings(),
-      listAllStudentsFromFirestore(),
     ]);
     const selectedYear = resolveYearFromStructure(structure, body.yearId);
-    const student =
-      allStudents.find(
-        (s) => s.academicYearId === selectedYear.id && cleanCodeString(s.inquiryCode) === code
-      ) ?? allStudents.find((s) => cleanCodeString(s.inquiryCode) === code);
+    const student = await getSingleStudentFromFirestore(
+      code,
+      body.yearId ? selectedYear.id : null,
+      structure
+    );
 
-    if (!student) {
+    if (!student || (body.yearId && student.academicYearId !== selectedYear.id)) {
       throw new ApiError('لا يوجد طالب مسجل برقم الهوية الوطنية المدخل.', 404);
     }
     if (!student.isActive) {
@@ -549,18 +551,17 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const yearId = student.academicYearId;
     const yearObj = resolveYearFromStructure(structure, yearId);
     const cfg = normalizeAttendanceConfig(yearObj as any);
-    const stuMap = new Map([[student.inquiryCode, student]]);
 
-    const [dailyAll, directAll] = await Promise.all([
-      listYearDailyAttendanceFromFirestore(yearId, stuMap),
-      listYearDirectAttendanceFromFirestore(yearId, stuMap),
+    const [dailyAll, singleDirect] = await Promise.all([
+      listSingleStudentDailyAttendanceFromFirestore(yearId, student),
+      listSingleStudentDirectAttendanceFromFirestore(yearId, student),
     ]);
 
     const publishedDaily = dailyAll.filter(
       (r) => r.studentId === student.id && r.publishStatus === 'published'
     );
     const directRow =
-      directAll.find((r) => r.studentId === student.id && r.publishStatus === 'published') ?? null;
+      singleDirect && singleDirect.publishStatus === 'published' ? singleDirect : null;
 
     const summary = computeStudentAttendanceSummary(student, publishedDaily, cfg, directRow);
 
@@ -597,19 +598,20 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
     const structure = await loadSchoolStructure();
     const yearObj = resolveYearFromStructure(structure, body.yearId);
-    const student = await findStudentByInquiryCodeOrId(code, yearObj.id, structure);
+    const student = await getSingleStudentFromFirestore(code, yearObj.id, structure);
     if (!student) {
       throw new ApiError('الطالب غير موجود في السجلات.', 404);
     }
 
     const exam = structure.exams.find((e) => e.id === examId);
     const subject = structure.subjects.find((s) => s.id === subjectId);
-    const grades = await listYearGradesFromFirestore(yearObj.id, new Map([[student.inquiryCode, student]]));
+    const grades = await listSingleStudentGradesFromFirestore(yearObj.id, student);
     const curGrade = grades.find(
       (g) => g.studentId === student.id && g.examId === examId && g.subjectId === subjectId
     );
 
     const id = Date.now() * 100 + Math.floor(Math.random() * 100);
+    const now = new Date().toISOString();
     const entry: GradeObjection = {
       id,
       academicYearId: yearObj.id,
@@ -630,9 +632,10 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       isPublished: false,
       resolvedAt: null,
       resolvedBy: null,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
     };
-    await setDoc(doc(db, 'objections', String(id)), entry as any);
+    await setDoc(doc(db, 'objections', String(id)), { ...entry, updatedAt: now } as any);
+    await bumpSyncMetaSection('grades').catch(() => {});
     return { ok: true, objection: entry } as T;
   }
 
@@ -708,14 +711,11 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     ).trim();
     const activeSessionGoogleEmail = String(body.activeGoogleEmail || '').trim().toLowerCase();
 
-    const expectedSecretCode = await loadStaffGoogleRebindSecret();
     const resolution = resolveStaffPasswordLoginRequirement({
       role: found.role,
       existingGoogleEmail: found.googleEmail,
       incomingGoogleEmail,
       activeSessionGoogleEmail,
-      securityCode: body.securityCode ? String(body.securityCode) : '',
-      expectedSecretCode,
     });
 
     if (resolution.status === 'require_first_time_binding') {
@@ -731,24 +731,15 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     }
 
     if (resolution.status === 'blocked') {
-      if (resolution.reason === 'teacher_requires_approval') {
-        throw new ApiError(resolution.message, 403, {
-          reason: resolution.reason,
-          requiresTeacherApproval: true,
-          role: found.role,
-          teacherUsername: found.username,
-          teacherFullName: found.fullName,
-          existingGoogleEmailMasked: maskEmailForDisplay(found.googleEmail),
-          incomingGoogleEmail,
-          incomingGoogleUid,
-        });
-      }
       throw new ApiError(resolution.message, 403, {
         reason: resolution.reason,
-        requiresSecretCode: true,
-        requiresSecretCodeModal: true,
+        requiresTeacherApproval: true,
         role: found.role,
+        teacherUsername: found.username,
+        teacherFullName: found.fullName,
         existingGoogleEmailMasked: maskEmailForDisplay(found.googleEmail),
+        incomingGoogleEmail,
+        incomingGoogleUid,
       });
     }
 
@@ -863,8 +854,12 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const admin = await requireAuthenticatedAdmin(options);
     const token = readSessionTokenFromStorageOrHeader(options);
     if (token) {
-      const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24 * 7).toISOString();
-      await setDoc(doc(db, 'school_sessions', token), { expiresAt }, { merge: true }).catch(() => {});
+      const expiresAt = '9999-12-31T23:59:59.000Z';
+      await setDoc(
+        doc(db, 'school_sessions', token),
+        { expiresAt, persistent: true },
+        { merge: true }
+      ).catch(() => {});
     }
     const structure = await loadSchoolStructure();
     return {
@@ -907,24 +902,15 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       tokenPayload?.sub || tokenPayload?.user_id || body.googleUid || ''
     ).trim();
 
-    const expectedSecretCode = await loadStaffGoogleRebindSecret();
     const binding = evaluateStaffGoogleBinding({
       role: admin.role,
       existingGoogleEmail: admin.googleEmail,
       incomingGoogleEmail: incomingEmail,
-      securityCode: body.securityCode ? String(body.securityCode) : '',
-      expectedSecretCode,
     });
 
     if (!binding.ok) {
       throw new ApiError(binding.message, 403, {
         reason: binding.reason,
-        requiresSecretCode:
-          binding.reason === 'mismatch_requires_code' ||
-          binding.reason === 'invalid_secret_code',
-        requiresSecretCodeModal:
-          binding.reason === 'mismatch_requires_code' ||
-          binding.reason === 'invalid_secret_code',
         requiresTeacherApproval: binding.reason === 'teacher_requires_approval',
         incomingGoogleEmail: incomingEmail,
         incomingGoogleUid: incomingUid,
@@ -991,33 +977,6 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     } as T;
   }
 
-  if (path === '/api/admin/security-secret' && method === 'GET') {
-    const admin = await requireAuthenticatedAdmin(options);
-    assertOwner(admin);
-    const secretCode = await loadStaffGoogleRebindSecret();
-    return { secretCode } as T;
-  }
-
-  if (path === '/api/admin/security-secret' && method === 'PUT') {
-    const admin = await requireAuthenticatedAdmin(options);
-    assertOwner(admin);
-    const nextSecretRaw = String(body.secretCode || '');
-    let savedSecret: string;
-    try {
-      savedSecret = await saveStaffGoogleRebindSecret(nextSecretRaw, admin.username);
-    } catch (err: any) {
-      throw new ApiError(err?.message || 'تعذر حفظ الرمز السري الجديد.', 400);
-    }
-    await appendAuditLogToFirestore({
-      actorUsername: admin.username,
-      action: 'update_security_secret',
-      entityType: 'security',
-      entityId: 'staff_rebind_secret',
-      summary: 'تحديث الرمز السري الخاص بإثبات هوية المدير',
-    });
-    return { ok: true, secretCode: savedSecret } as T;
-  }
-
   if (path === '/api/admin/teacher-google-requests' && method === 'POST') {
     const sessionAdmin = await resolveFirestoreSession(readSessionTokenFromStorageOrHeader(options));
     let targetStaff: StoredAdminRecord | null = sessionAdmin;
@@ -1040,7 +999,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     }
 
     if (targetStaff.role === 'owner') {
-      throw new ApiError('حساب المدير يستخدم الرمز السري الخاص مباشرة ولا يحتاج طلب موافقة.', 400);
+      throw new ApiError('حساب المدير لا يحتاج طلب موافقة؛ يمكن تغيير الربط مباشرة.', 400);
     }
 
     const idToken = String(body.googleIdToken || body.idToken || '').trim();
@@ -1291,7 +1250,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   if (path === '/api/admin/sync-events' && method === 'GET') {
     const [settings, structure] = await Promise.all([loadSchoolSettings(), loadSchoolStructure()]);
     const selectedYear = resolveYearFromStructure(structure, qs.get('yearId'));
-    const limitCount = Number(qs.get('limit') || 50);
+    const limitCount = qs.get('limit') ? Number(qs.get('limit')) : Number.POSITIVE_INFINITY;
     const events = await listSyncEventsFromFirestore({
       yearId: selectedYear.id,
       limitCount,
@@ -1305,7 +1264,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   }
 
   if (path === '/api/admin/audit-logs' && method === 'GET') {
-    const limitCount = Number(qs.get('limit') || 150);
+    const limitCount = qs.get('limit') ? Number(qs.get('limit')) : Number.POSITIVE_INFINITY;
     const auditLogs = await listAuditLogsFromFirestore(limitCount);
     return { auditLogs } as T;
   }
@@ -1319,7 +1278,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     );
     const [grades, auditLogs, objections] = await Promise.all([
       listYearGradesFromFirestore(yearObj.id, yearStudentsMap),
-      listAuditLogsFromFirestore(25),
+      listAuditLogsFromFirestore(Number.POSITIVE_INFINITY),
       listObjectionsFromFirestore(yearObj.id),
     ]);
 
@@ -1888,20 +1847,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         : target.googleEmail ?? null;
 
     if (target.googleEmail && nextGoogleEmail && target.googleEmail !== nextGoogleEmail) {
-      const expectedSecretCode = await loadStaffGoogleRebindSecret();
       const binding = evaluateStaffGoogleBinding({
         role: admin.role === 'owner' ? 'owner' : target.role,
         existingGoogleEmail: target.googleEmail,
         incomingGoogleEmail: nextGoogleEmail,
-        securityCode: body.securityCode ? String(body.securityCode) : '',
-        expectedSecretCode,
       });
       if (!binding.ok) {
         throw new ApiError(binding.message, 403, {
           reason: binding.reason,
-          requiresSecretCode:
-            binding.reason === 'mismatch_requires_code' ||
-            binding.reason === 'invalid_secret_code',
         });
       }
     }
@@ -1981,6 +1934,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     }
     await deleteDoc(doc(db, 'school_admins', target.username.toLowerCase()));
     await deleteDoc(doc(db, 'users', `staff_${target.username.toLowerCase()}`)).catch(() => {});
+    await bumpSyncMetaSection('admins', [target.username.toLowerCase()]).catch(() => {});
     return { ok: true } as T;
   }
 
@@ -4707,6 +4661,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       }
       await batch.commit();
     }
+    await bumpSyncMetaSection('attendance').catch(() => {});
 
     await emitFirestoreSyncEvent({
       academicYearId: yearObj.id,
@@ -4863,6 +4818,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const voiceNote: AnnouncementVoiceNote | null = body.voiceNote || null;
     const contentCheck = validateHomePostInput({
       category: body.category,
+      customCategory: body.customCategory,
       customTitle: body.customTitle ?? body.title,
       body: body.body,
       attachments,
@@ -4915,6 +4871,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       audienceSummary: audienceCheck.audienceSummary,
     };
     await setDoc(doc(db, 'announcements', String(id)), entry);
+    await bumpSyncMetaSection('announcements').catch(() => {});
     await emitFirestoreSyncEvent({
       academicYearId: 1,
       category: 'announcements',
@@ -4933,6 +4890,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const id = Number(annIdMatch[1]);
     const contentCheck = validateHomePostInput({
       category: body.category,
+      customCategory: body.customCategory,
       customTitle: body.customTitle ?? body.title,
       body: body.body,
       attachments: Array.isArray(body.attachments) ? body.attachments : [],
@@ -4963,11 +4921,13 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       },
       { merge: true }
     );
+    await bumpSyncMetaSection('announcements').catch(() => {});
     return { ok: true } as T;
   }
 
   if (annIdMatch && method === 'DELETE') {
     await deleteDoc(doc(db, 'announcements', annIdMatch[1]));
+    await bumpSyncMetaSection('announcements', [annIdMatch[1]]).catch(() => {});
     return { ok: true } as T;
   }
 
@@ -5037,7 +4997,10 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       createdBy: admin.username,
       createdAt: new Date().toISOString(),
     };
-    await setDoc(doc(db, 'publish_links', String(id)), link);
+    await setDoc(doc(db, 'publish_links', String(id)), {
+      ...link,
+      updatedAt: link.createdAt,
+    });
 
     const shareUrl = `${window.location.origin}/?pub=${slug}`;
     const announcementBody = [
@@ -5051,17 +5014,25 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     let announcementCreated = false;
     if (body.createAnnouncement) {
       const annId = Date.now() + 1;
+      const nowIso = new Date().toISOString();
       await setDoc(doc(db, 'announcements', String(annId)), {
         id: annId,
         title,
         body: announcementBody,
-        publishDate: new Date().toISOString().slice(0, 10),
+        publishDate: nowIso.slice(0, 10),
         status: 'published',
+        category: 'إعلان',
+        audienceMode: 'all',
+        audienceTargets: [],
+        audienceTargetKeys: ['all'],
+        audienceSummary: 'الجميع',
         createdBy: admin.username,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       });
       announcementCreated = true;
     }
+    await bumpSyncMetaSection('announcements').catch(() => {});
 
     return {
       link,
@@ -5077,6 +5048,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   if (pubLinkDelMatch && method === 'DELETE') {
     assertManager(admin);
     await deleteDoc(doc(db, 'publish_links', pubLinkDelMatch[1]));
+    await bumpSyncMetaSection('announcements', [pubLinkDelMatch[1]]).catch(() => {});
     return { ok: true } as T;
   }
 
@@ -5112,9 +5084,11 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         reviewedBy: admin.username,
         reviewedAt: now,
         resolvedAt: now,
+        updatedAt: now,
       },
       { merge: true }
     );
+    await bumpSyncMetaSection('grades').catch(() => {});
 
     if (status === 'mismatching' && correctedScore !== null && Number.isFinite(correctedScore)) {
       const structure = await loadSchoolStructure();
@@ -5154,10 +5128,18 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const objections = await listObjectionsFromFirestore(yearObj.id);
     const toPublish = objections.filter((o) => o.status !== 'pending' && !o.isPublished);
     const batch = writeBatch(db);
+    const now = new Date().toISOString();
     for (const ob of toPublish) {
-      batch.set(doc(db, 'objections', String(ob.id)), { isPublished: true }, { merge: true });
+      batch.set(
+        doc(db, 'objections', String(ob.id)),
+        { isPublished: true, updatedAt: now },
+        { merge: true }
+      );
     }
-    if (toPublish.length > 0) await batch.commit();
+    if (toPublish.length > 0) {
+      await batch.commit();
+      await bumpSyncMetaSection('grades').catch(() => {});
+    }
     return { ok: true, publishedCount: toPublish.length } as T;
   }
 
@@ -5179,6 +5161,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       updatedAt: new Date().toISOString(),
     };
     await setDoc(doc(db, 'admin_notes', String(id)), note);
+    await bumpSyncMetaSection('settings').catch(() => {});
     return { note } as T;
   }
 
@@ -5186,6 +5169,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   if (noteDelMatch && method === 'DELETE') {
     assertPerm(admin, 'manageNotes');
     await deleteDoc(doc(db, 'admin_notes', noteDelMatch[1]));
+    await bumpSyncMetaSection('settings', [noteDelMatch[1]]).catch(() => {});
     return { ok: true } as T;
   }
 
@@ -5688,18 +5672,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (!targetAdmin) throw new ApiError('الحساب غير موجود.', 404);
     const newEmail = body.googleEmail ? String(body.googleEmail).trim().toLowerCase() : null;
     if (targetAdmin.googleEmail && newEmail && targetAdmin.googleEmail !== newEmail) {
-      const expectedSecretCode = await loadStaffGoogleRebindSecret();
       const binding = evaluateStaffGoogleBinding({
         role: 'owner',
         existingGoogleEmail: targetAdmin.googleEmail,
         incomingGoogleEmail: newEmail,
-        securityCode: body.securityCode ? String(body.securityCode) : '',
-        expectedSecretCode,
       });
       if (!binding.ok) {
         throw new ApiError(binding.message, 403, {
           reason: binding.reason,
-          requiresSecretCode: true,
         });
       }
     }

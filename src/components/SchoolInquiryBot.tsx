@@ -160,11 +160,13 @@ export function SchoolInquiryBot({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label="المساعد والاستفسار المدرسي"
-        className={`fixed left-4 z-[41] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white border border-[#C59B27]/60 text-xs font-bold cursor-pointer transition-colors shadow-lg ${
-          mobileAboveNav ? 'bottom-[152px] lg:bottom-[124px]' : 'bottom-36 sm:bottom-[124px]'
+        className={`fixed left-3 sm:left-4 z-[41] inline-flex items-center gap-2 px-3 sm:px-3.5 py-2 sm:py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white border border-[#C59B27]/60 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shadow-lg ${
+          mobileAboveNav
+            ? 'bottom-[calc(8.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))]'
+            : 'bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] sm:bottom-[124px]'
         }`}
       >
-        <Bot className="w-4 h-4 text-[#C59B27]" />
+        <Bot className="w-4 h-4 text-[#C59B27] shrink-0" />
         <span>المساعد والاستفسار</span>
       </button>
 

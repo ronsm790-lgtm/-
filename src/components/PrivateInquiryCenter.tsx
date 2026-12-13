@@ -37,7 +37,9 @@ import {
 } from '../lib/firestoreStore.ts';
 import {
   getEligibleStudentsForStaffComposer,
-  groupStudentsByClassAndSection,
+  getStaffStudentClassOptions,
+  getStaffStudentSectionOptions,
+  getStudentsForSelectedClassAndSection,
   PRIVATE_INQUIRY_STATUS_LABELS,
   validateNewPrivateInquiryInput,
   validateStaffDirectMessageInput,
@@ -163,8 +165,9 @@ export function PrivateInquiryCenter({
     subjects: Subject[];
   } | null>(null);
   const [loadingRoster, setLoadingRoster] = useState(false);
+  const [selectedStaffClassId, setSelectedStaffClassId] = useState<string>('');
+  const [selectedStaffSectionId, setSelectedStaffSectionId] = useState<string>('');
   const [studentSearchQuery, setStudentSearchQuery] = useState('');
-  const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
   const [selectedRecipientStudent, setSelectedRecipientStudent] =
     useState<StaffEligibleStudentItem | null>(null);
   const [staffMsgTitle, setStaffMsgTitle] = useState('');
@@ -337,21 +340,41 @@ export function PrivateInquiryCenter({
     weeklySchedulesProp,
   ]);
 
-  const groupedStudentsForStaff = useMemo(
+  const staffClassOptions = useMemo(
+    () => getStaffStudentClassOptions(eligibleStudentsForStaff, effectiveClasses),
+    [effectiveClasses, eligibleStudentsForStaff]
+  );
+
+  const staffSectionOptions = useMemo(
+    () => getStaffStudentSectionOptions(eligibleStudentsForStaff, selectedStaffClassId),
+    [eligibleStudentsForStaff, selectedStaffClassId]
+  );
+
+  const sectionScopedStudentsForStaff = useMemo(
     () =>
-      groupStudentsByClassAndSection({
-        students: eligibleStudentsForStaff,
-        classes: effectiveClasses,
+      getStudentsForSelectedClassAndSection({
+        eligibleStudents: eligibleStudentsForStaff,
+        classId: selectedStaffClassId,
+        sectionId: selectedStaffSectionId,
         searchQuery: studentSearchQuery,
       }),
-    [effectiveClasses, eligibleStudentsForStaff, studentSearchQuery]
+    [eligibleStudentsForStaff, selectedStaffClassId, selectedStaffSectionId, studentSearchQuery]
   );
 
   useEffect(() => {
-    if (groupedStudentsForStaff.length > 0 && Object.keys(expandedGroupKeys).length === 0) {
-      setExpandedGroupKeys({ [groupedStudentsForStaff[0].groupKey]: true });
+    if (!selectedStaffClassId) {
+      setSelectedStaffSectionId('');
+      setSelectedRecipientStudent(null);
+      return;
     }
-  }, [expandedGroupKeys, groupedStudentsForStaff]);
+    if (
+      selectedStaffSectionId &&
+      !staffSectionOptions.some((s) => String(s.sectionId) === selectedStaffSectionId)
+    ) {
+      setSelectedStaffSectionId('');
+      setSelectedRecipientStudent(null);
+    }
+  }, [selectedStaffClassId, selectedStaffSectionId, staffSectionOptions]);
 
   const filteredInquiries = useMemo(() => {
     return inquiries.filter((inq) => {
@@ -489,6 +512,8 @@ export function PrivateInquiryCenter({
         attachment: staffMsgAttachment,
       });
       setShowStaffComposeModal(false);
+      setSelectedStaffClassId('');
+      setSelectedStaffSectionId('');
       setSelectedRecipientStudent(null);
       setStudentSearchQuery('');
       setStaffMsgTitle('');
@@ -539,7 +564,7 @@ export function PrivateInquiryCenter({
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl shadow-xs overflow-hidden flex flex-col h-[calc(100dvh-13rem)] lg:h-[min(650px,calc(100dvh-11rem))]">
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden flex flex-col h-[calc(100dvh-13rem)] lg:h-[min(650px,calc(100dvh-11rem))]">
       {/* Header Bar */}
       <div className="bg-[#0B1F3A] text-white px-4 py-3.5 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2.5">
@@ -547,13 +572,13 @@ export function PrivateInquiryCenter({
             <MessageSquare className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="font-display text-base font-extrabold">الاستفسارات</h2>
+            <h2 className="font-display text-base font-extrabold">الاستفسارات والرسائل الخاصة</h2>
             <p className="text-xs text-slate-300">
               {isStudent
                 ? 'مراسلة إدارة المدرسة أو مدرسي صفك وشعبتك بشكل سري ومباشر'
                 : isTeacher
                   ? 'رسائل واستفسارات الطلبة الخاصة بموادك وشعبك المسندة'
-                  : 'إدارة رسائل واستفسارات الطلبة الموجهة لإدارة المدرسة'}
+                  : 'إدارة رسائل واستفسارات الطلبة والمراسلة الخاصة حسب الصف والشعبة'}
             </p>
           </div>
         </div>
@@ -562,7 +587,7 @@ export function PrivateInquiryCenter({
           <button
             type="button"
             onClick={() => void loadList()}
-            className="min-h-[38px] px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="min-h-[38px] px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">تحديث</span>
@@ -571,7 +596,7 @@ export function PrivateInquiryCenter({
             <button
               type="button"
               onClick={() => setShowNewModal(true)}
-              className="min-h-[38px] px-3.5 py-1.5 bg-[#C59B27] hover:bg-[#b08821] text-[#0B1F3A] rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors"
+              className="min-h-[38px] px-3.5 py-1.5 bg-[#C59B27] hover:bg-[#b08821] text-[#0B1F3A] rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
               <span>استفسار جديد</span>
@@ -581,9 +606,13 @@ export function PrivateInquiryCenter({
               type="button"
               onClick={() => {
                 setStaffFormError(null);
+                setSelectedStaffClassId('');
+                setSelectedStaffSectionId('');
+                setSelectedRecipientStudent(null);
+                setStudentSearchQuery('');
                 setShowStaffComposeModal(true);
               }}
-              className="min-h-[38px] px-3.5 py-1.5 bg-[#C59B27] hover:bg-[#b08821] text-[#0B1F3A] rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors"
+              className="min-h-[38px] px-3.5 py-1.5 bg-[#C59B27] hover:bg-[#b08821] text-[#0B1F3A] rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
               <span>رسالة خاصة لطالب</span>
@@ -596,17 +625,19 @@ export function PrivateInquiryCenter({
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
         {/* Left / Sidebar Inbox list */}
         <div
-          className={`w-full lg:w-[320px] xl:w-[360px] border-l border-slate-200 bg-slate-50/70 flex flex-col shrink-0 ${
+          className={`w-full lg:w-[320px] xl:w-[360px] border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-col shrink-0 ${
             selectedInquiryId ? 'hidden lg:flex' : 'flex'
           }`}
         >
           {/* Status Filter Bar */}
-          <div className="p-3 border-b border-slate-200 bg-white flex items-center justify-between gap-2 shrink-0">
-            <span className="text-xs font-bold text-slate-700">المحادثات ({filteredInquiries.length})</span>
+          <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums">
+              المحادثات ({filteredInquiries.length})
+            </span>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as any)}
-              className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white text-slate-800 font-bold focus:outline-2 focus:outline-[#1E4E8C]/20"
+              className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold focus:outline-2 focus:outline-[#1E4E8C]/20"
             >
               <option value="all">جميع الحالات</option>
               <option value="new">جديد</option>
@@ -616,17 +647,17 @@ export function PrivateInquiryCenter({
           </div>
 
           {/* List */}
-          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
             {error && (
-              <div className="m-3 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
+              <div className="m-3 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300">
                 {error}
               </div>
             )}
             {loading ? (
-              <div className="p-8 text-center text-xs text-slate-500">جاري تحميل الاستفسارات...</div>
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">جاري تحميل الاستفسارات...</div>
             ) : filteredInquiries.length === 0 ? (
               <div className="p-8 text-center space-y-2">
-                <p className="text-xs font-bold text-slate-600">لا توجد استفسارات مطابقة</p>
+                <p className="text-xs font-bold text-slate-600 dark:text-slate-300">لا توجد استفسارات مطابقة</p>
                 <p className="text-[11px] text-slate-400">
                   {isStudent ? 'انقر على زر "استفسار جديد" لبدء محادثة خاصة.' : 'صندوق الوارد نظيف تماماً حالياً.'}
                 </p>
@@ -639,10 +670,10 @@ export function PrivateInquiryCenter({
                   : Boolean(inq.unreadByRecipient || inq.unreadForRecipient);
                 const statusColor =
                   inq.status === 'new'
-                    ? 'bg-rose-100 text-rose-800 border-rose-300'
+                    ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
                     : inq.status === 'in_progress'
-                      ? 'bg-amber-100 text-amber-900 border-amber-300'
-                      : 'bg-emerald-100 text-emerald-900 border-emerald-300';
+                      ? 'bg-amber-50 text-amber-900 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                      : 'bg-emerald-50 text-emerald-900 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800';
                 const studentDisplay = inq.studentFullName || inq.studentName || 'طالب';
                 const teacherDisplay = inq.teacherFullName || inq.teacherName || 'مدرس المادة';
 
@@ -653,18 +684,18 @@ export function PrivateInquiryCenter({
                     onClick={() => setSelectedInquiryId(inq.id)}
                     className={`w-full text-right p-3.5 transition-colors cursor-pointer flex flex-col gap-1.5 ${
                       isSelected
-                        ? 'bg-[#0B1F3A]/8 ring-1 ring-inset ring-[#1E4E8C]/35'
-                        : 'hover:bg-white bg-white/40'
+                        ? 'bg-[#0B1F3A]/8 dark:bg-slate-800 ring-1 ring-inset ring-[#1E4E8C]/35'
+                        : 'hover:bg-white dark:hover:bg-slate-800/70 bg-white/40 dark:bg-transparent'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-[#0B1F3A] truncate">{inq.title}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${statusColor}`}>
+                      <span className="text-xs font-extrabold text-[#0B1F3A] dark:text-white truncate">{inq.title}</span>
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${statusColor}`}>
                         {PRIVATE_INQUIRY_STATUS_LABELS[inq.status]}
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="truncate font-semibold">
                         {isStudent
                           ? inq.recipientType === 'administration'
@@ -673,7 +704,7 @@ export function PrivateInquiryCenter({
                           : `${studentDisplay} (${inq.className}${inq.sectionName ? ` - ${inq.sectionName}` : ''})`}
                       </span>
                       {hasUnread && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold shrink-0">
+                        <span className="px-1.5 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/50 text-rose-800 dark:text-rose-200 text-[10px] font-bold shrink-0">
                           جديد
                         </span>
                       )}
@@ -689,35 +720,35 @@ export function PrivateInquiryCenter({
 
         {/* Right / Thread View */}
         <div
-          className={`flex-1 min-h-0 flex flex-col bg-white ${
+          className={`flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900 ${
             !selectedInquiryId ? 'hidden lg:flex' : 'flex'
           }`}
         >
           {selectedInquiryId ? (
             <div className="flex-1 min-h-0 flex flex-col">
               {/* Thread Top Bar */}
-              <div className="p-3 sm:p-4 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
                     onClick={() => setSelectedInquiryId(null)}
-                    className="lg:hidden min-h-[36px] px-2.5 py-1 bg-slate-100 text-slate-700 rounded-lg text-xs font-bold"
+                    className="lg:hidden min-h-[36px] px-2.5 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold"
                   >
                     ← القائمة
                   </button>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h3 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A]">
+                      <h3 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white">
                         {activeThread?.title}
                       </h3>
                       {activeThread && (
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
                             activeThread.status === 'new'
-                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
                               : activeThread.status === 'in_progress'
-                                ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                ? 'bg-amber-50 text-amber-900 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                                : 'bg-emerald-50 text-emerald-900 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                           }`}
                         >
                           {PRIVATE_INQUIRY_STATUS_LABELS[activeThread.status]}
@@ -1046,10 +1077,10 @@ export function PrivateInquiryCenter({
         </div>
       )}
 
-      {/* Staff-to-Student Private Message Modal (Grouped by Class & Section) */}
+      {/* Staff-to-Student Private Message Modal (Step 1: Class -> Step 2: Section -> Step 3: Section Students Only) */}
       {showStaffComposeModal && !isStudent && (
         <div className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-          <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92%]">
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 overflow-hidden flex flex-col max-h-[92%]">
             <div className="bg-[#0B1F3A] text-white px-5 py-4 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-[#C59B27]/20 text-[#C59B27] flex items-center justify-center">
@@ -1060,7 +1091,7 @@ export function PrivateInquiryCenter({
                     إرسال رسالة خاصة لطالب
                   </h3>
                   <p className="text-[11px] text-slate-300">
-                    اختر الطالب من القائمة المقسمة حسب الصفوف والشعب
+                    اختر الصف ثم الشعبة لتظهر أسماء طلبة الشعبة المختارة فقط
                   </p>
                 </div>
               </div>
@@ -1079,159 +1110,227 @@ export function PrivateInquiryCenter({
               className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 min-h-0"
             >
               {staffFormError && (
-                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700">
+                <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold text-rose-700 dark:text-rose-300">
                   {staffFormError}
                 </div>
               )}
 
-              {/* Student Grouped Picker */}
+              {/* Step 1: Select Class */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold text-[#0B1F3A]">
-                    1. اختيار الطالب ({eligibleStudentsForStaff.length} طالب متاح)
+                <label className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-100">
+                  1. اختر الصف الدراسي
+                </label>
+                {loadingRoster ? (
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400">
+                    جاري تحميل الصفوف والشعب...
+                  </div>
+                ) : staffClassOptions.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {isTeacher
+                      ? 'لا توجد صفوف مسندة لحسابك حالياً.'
+                      : 'لا توجد صفوف أو طلبة متاحون حالياً.'}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {staffClassOptions.map((clsOpt) => {
+                      const active = selectedStaffClassId === String(clsOpt.classId);
+                      return (
+                        <button
+                          key={clsOpt.classId}
+                          type="button"
+                          onClick={() => {
+                            setSelectedStaffClassId(String(clsOpt.classId));
+                            setSelectedStaffSectionId('');
+                            setSelectedRecipientStudent(null);
+                            setStudentSearchQuery('');
+                          }}
+                          className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#0B1F3A] text-white border-[#0B1F3A] shadow-xs'
+                              : 'bg-slate-50 dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <span className="truncate">{clsOpt.className}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0 ${
+                              active
+                                ? 'bg-white/15 text-[#F6E29D]'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            {clsOpt.studentCount}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Step 2: Select Section (Shown after Class selection) */}
+              {selectedStaffClassId && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-100">
+                    2. اختر الشعبة
+                  </label>
+                  {staffSectionOptions.length === 0 ? (
+                    <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400">
+                      لا توجد شعب متاحة ضمن هذا الصف.
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {staffSectionOptions.map((secOpt) => {
+                        const active = selectedStaffSectionId === String(secOpt.sectionId);
+                        return (
+                          <button
+                            key={secOpt.sectionId}
+                            type="button"
+                            onClick={() => {
+                              setSelectedStaffSectionId(String(secOpt.sectionId));
+                              setSelectedRecipientStudent(null);
+                              setStudentSearchQuery('');
+                            }}
+                            className={`min-h-[40px] px-4 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                              active
+                                ? 'bg-[#1E4E8C] text-white border-[#1E4E8C] shadow-xs'
+                                : 'bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            <span>شعبة {secOpt.sectionName}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                                active
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {secOpt.studentCount} طالب
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Step 3: Students of Chosen Section Only */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#0B1F3A] dark:text-slate-100">
+                    3. أسماء طلبة الشعبة المختارة
+                    {selectedStaffClassId && selectedStaffSectionId
+                      ? ` (${sectionScopedStudentsForStaff.length})`
+                      : ''}
                   </label>
                   {selectedRecipientStudent && (
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold">
                       تم اختيار: {selectedRecipientStudent.studentFullName}
                     </span>
                   )}
                 </div>
 
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={studentSearchQuery}
-                    onChange={(e) => setStudentSearchQuery(e.target.value)}
-                    placeholder="ابحث باسم الطالب أو رمز الاستفسار أو الصف أو الشعبة..."
-                    className="w-full min-h-[40px] pr-9 pl-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:outline-2 focus:outline-[#1E4E8C]/20"
-                  />
-                </div>
-
-                <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 divide-y divide-slate-200">
-                  {loadingRoster ? (
-                    <div className="p-6 text-center text-xs text-slate-500">
-                      جاري تحميل قائمة الطلبة حسب الصفوف والشعب...
+                {!selectedStaffClassId || !selectedStaffSectionId ? (
+                  <div className="p-5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    {!selectedStaffClassId
+                      ? 'اختر الصف الدراسي أولاً ثم اختر الشعبة لعرض طلبة الشعبة.'
+                      : 'اختر الشعبة لعرض أسماء طلبة هذه الشعبة فقط.'}
+                  </div>
+                ) : (
+                  <>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={studentSearchQuery}
+                        onChange={(e) => setStudentSearchQuery(e.target.value)}
+                        placeholder="ابحث داخل طلبة الشعبة المختارة بالاسم أو الهوية..."
+                        className="w-full min-h-[40px] pr-9 pl-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-2 focus:outline-[#1E4E8C]/20"
+                      />
                     </div>
-                  ) : groupedStudentsForStaff.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-500">
-                      {isTeacher
-                        ? 'لا توجد شعب أو طلبة ضمن جدولك أو موادك المسندة مطابقين للبحث.'
-                        : 'لا يوجد طلبة مطابقون لعبارة البحث.'}
-                    </div>
-                  ) : (
-                    groupedStudentsForStaff.map((grp) => {
-                      const isExpanded =
-                        studentSearchQuery.trim().length > 0 ||
-                        Boolean(expandedGroupKeys[grp.groupKey]);
-                      return (
-                        <div key={grp.groupKey} className="bg-white">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedGroupKeys((prev) => ({
-                                ...prev,
-                                [grp.groupKey]: !prev[grp.groupKey],
-                              }))
-                            }
-                            className="w-full px-3.5 py-2.5 bg-slate-100/80 hover:bg-slate-100 flex items-center justify-between gap-2 text-right cursor-pointer"
-                          >
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-extrabold text-[#0B1F3A]">
-                                {grp.className} — شعبة {grp.sectionName}
-                              </span>
-                              <span className="px-2 py-0.5 rounded-full bg-[#0B1F3A]/10 text-[#0B1F3A] text-[10px] font-bold tabular-nums">
-                                {grp.students.length} طالب
-                              </span>
-                            </div>
-                            <ChevronDown
-                              className={`w-4 h-4 text-slate-500 transition-transform ${
-                                isExpanded ? 'rotate-180' : ''
-                              }`}
-                            />
-                          </button>
 
-                          {isExpanded && (
-                            <div className="divide-y divide-slate-100">
-                              {grp.students.map((st) => {
-                                const isSelected =
-                                  selectedRecipientStudent?.studentNationalId === st.studentNationalId;
-                                return (
-                                  <button
-                                    key={st.studentNationalId}
-                                    type="button"
-                                    onClick={() => setSelectedRecipientStudent(st)}
-                                    className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right transition-colors cursor-pointer ${
-                                      isSelected
-                                        ? 'bg-emerald-50 border-r-4 border-emerald-600'
-                                        : 'hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    <div className="min-w-0">
-                                      <p className="text-xs font-bold text-[#0B1F3A] truncate">
-                                        {st.studentFullName}
-                                      </p>
-                                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
-                                        <span dir="ltr" className="font-mono font-semibold text-slate-600">
-                                          {st.studentNationalId}
-                                        </span>
-                                        {st.subjectName && (
-                                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 text-[10px] font-bold">
-                                            {st.subjectName}
-                                          </span>
-                                        )}
-                                        {st.linkedGoogleEmail && (
-                                          <span className="text-[10px] text-emerald-700 font-semibold" dir="ltr">
-                                            {st.linkedGoogleEmail}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                    {isSelected && (
-                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
+                    <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 divide-y divide-slate-100 dark:divide-slate-800">
+                      {sectionScopedStudentsForStaff.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                          لا يوجد طلبة مطابقون للبحث في هذه الشعبة.
                         </div>
-                      );
-                    })
-                  )}
-                </div>
+                      ) : (
+                        sectionScopedStudentsForStaff.map((st) => {
+                          const isSelected =
+                            selectedRecipientStudent?.studentNationalId === st.studentNationalId;
+                          return (
+                            <button
+                              key={st.studentNationalId}
+                              type="button"
+                              onClick={() => setSelectedRecipientStudent(st)}
+                              className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 ring-1 ring-inset ring-emerald-500/50'
+                                  : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate">
+                                  {st.studentFullName}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                  <span dir="ltr" className="font-mono font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                                    {st.studentNationalId}
+                                  </span>
+                                  {st.subjectName && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-[10px] font-bold">
+                                      {st.subjectName}
+                                    </span>
+                                  )}
+                                  {st.linkedGoogleEmail && (
+                                    <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold" dir="ltr">
+                                      {st.linkedGoogleEmail}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              {isSelected && (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                              )}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Message Title & Content */}
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[#0B1F3A]">
-                  2. عنوان الرسالة الخاصة
+                <label className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-100">
+                  4. عنوان الرسالة الخاصة
                 </label>
                 <input
                   type="text"
                   value={staffMsgTitle}
                   onChange={(e) => setStaffMsgTitle(e.target.value)}
                   placeholder="مثال: تنبيه بخصوص الواجب أو الدرجات أو الحضور"
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:outline-2 focus:outline-[#1E4E8C]/20"
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-2 focus:outline-[#1E4E8C]/20"
                   required
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[#0B1F3A]">
-                  3. نص الرسالة
+                <label className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-100">
+                  5. نص الرسالة
                 </label>
                 <textarea
                   value={staffMsgText}
                   onChange={(e) => setStaffMsgText(e.target.value)}
-                  rows={4}
+                  rows={3}
                   placeholder="اكتب مضمون الرسالة الخاصة للطالب..."
-                  className="w-full p-3 rounded-xl border border-slate-300 text-xs bg-white focus:outline-2 focus:outline-[#1E4E8C]/20"
+                  className="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-2 focus:outline-[#1E4E8C]/20"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-[#0B1F3A]">
+                <label className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-100">
                   مرفق اختياري (صورة أو مستند PDF)
                 </label>
                 <input
@@ -1246,31 +1345,31 @@ export function PrivateInquiryCenter({
                     type="button"
                     onClick={() => staffFileInputRef.current?.click()}
                     disabled={staffUploadingFile}
-                    className="min-h-[38px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[38px] px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Paperclip className="w-4 h-4 text-[#C59B27]" />
                     <span>{staffUploadingFile ? 'جاري الرفع...' : 'إرفاق ملف'}</span>
                   </button>
                   {staffMsgAttachment && (
-                    <span className="text-xs font-bold text-emerald-700 truncate">
+                    <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 truncate">
                       ✓ {staffMsgAttachment.fileName}
                     </span>
                   )}
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowStaffComposeModal(false)}
-                  className="min-h-[40px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+                  className="min-h-[40px] px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold cursor-pointer"
                 >
                   إلغاء
                 </button>
                 <button
                   type="submit"
                   disabled={submittingStaffMsg || !selectedRecipientStudent}
-                  className="min-h-[40px] px-5 py-2 bg-[#0B1F3A] hover:bg-[#152e52] disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer shadow-sm inline-flex items-center gap-1.5"
+                  className="min-h-[40px] px-5 py-2 bg-[#0B1F3A] hover:bg-[#152e52] disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Send className="w-3.5 h-3.5 text-[#C59B27]" />
                   <span>{submittingStaffMsg ? 'جاري الإرسال...' : 'إرسال الرسالة الخاصة'}</span>

@@ -10,15 +10,19 @@ import type { AllPublishedReportCard, PublicReportCard } from '../types/school.t
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu.tsx';
 import { ResponsiveSheetFrame } from './ui/ResponsiveSheetFrame.tsx';
 
-function formatScoreCell(score: number | null, blankWhenNull = false) {
+function formatScoreCell(
+  score: number | null,
+  blankWhenNull = false,
+  sizeClass = 'text-sm sm:text-[15px]'
+) {
   if (score === null) {
     return blankWhenNull ? null : <span className="text-neutral-400 font-normal">—</span>;
   }
   const isFailing = score < 50;
   return (
     <span
-      className={`tabular-nums ${
-        isFailing ? 'font-extrabold text-[#DC2626]' : 'font-bold text-black'
+      className={`tabular-nums leading-none ${sizeClass} ${
+        isFailing ? 'font-extrabold text-[#DC2626]' : 'font-extrabold text-black'
       }`}
     >
       {score}
@@ -275,18 +279,18 @@ export function SingleReportSheet({ report }: { report: PublicReportCard }) {
             sectionName={report.student.sectionName}
           />
 
-          <table className="w-full border-collapse text-sm text-center">
+          <table className="w-full border-collapse text-base text-center">
             <thead>
               <tr className="bg-[#E5E7EB] text-black">
-                <th className="border border-black px-2 py-2.5 text-center w-12 font-bold">ت</th>
-                <th className="border border-black px-4 py-2.5 text-center font-bold">
+                <th className="border border-black px-2.5 py-3 text-center w-14 font-bold">ت</th>
+                <th className="border border-black px-4 py-3 text-center font-bold">
                   المادة الدراسية
                 </th>
-                <th className="border border-black px-3 py-2.5 text-center w-28 font-bold">
+                <th className="border border-black px-3 py-3 text-center w-32 font-bold">
                   الدرجة
                 </th>
                 {report.hasNotesColumn && (
-                  <th className="border border-black px-3 py-2.5 text-center font-bold">
+                  <th className="border border-black px-3 py-3 text-center font-bold">
                     الملاحظات
                   </th>
                 )}
@@ -295,17 +299,17 @@ export function SingleReportSheet({ report }: { report: PublicReportCard }) {
             <tbody>
               {report.rows.map((row, idx) => (
                 <tr key={row.subjectId} className={idx % 2 === 0 ? 'bg-white' : 'bg-[#F9FAFB]'}>
-                  <td className="border border-black px-2 py-2.5 text-center tabular-nums font-semibold">
+                  <td className="border border-black px-2.5 py-3 text-center tabular-nums font-bold text-sm">
                     {row.sequence}
                   </td>
-                  <td className="border border-black px-4 py-2.5 text-center font-bold text-black">
+                  <td className="border border-black px-4 py-3 text-center font-extrabold text-black text-[15px] sm:text-base">
                     {row.subjectName}
                   </td>
-                  <td className="border border-black px-3 py-2.5 text-center text-base">
-                    {formatScoreCell(row.score, true)}
+                  <td className="border border-black px-3 py-3 text-center">
+                    {formatScoreCell(row.score, true, 'text-xl sm:text-2xl')}
                   </td>
                   {report.hasNotesColumn && (
-                    <td className="border border-black px-3 py-2.5 text-center text-xs text-black">
+                    <td className="border border-black px-3 py-3 text-center text-xs sm:text-sm text-black">
                       {row.notes}
                     </td>
                   )}
@@ -385,48 +389,48 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
             sectionName={allReport.student.sectionName}
           />
 
-          <table className="w-full border-collapse text-xs leading-snug text-center">
+          <table className="w-full border-collapse text-[13px] leading-snug text-center">
             <thead>
               <tr className="bg-[#E5E7EB] text-black">
-                <th rowSpan={2} className="border border-black px-1.5 py-1.5 text-center w-8 font-bold">
+                <th rowSpan={2} className="border border-black px-1.5 py-2 text-center w-9 font-extrabold">
                   ت
                 </th>
                 <th
                   rowSpan={2}
-                  className="border border-black px-2 py-1.5 text-center font-bold min-w-[130px]"
+                  className="border border-black px-2.5 py-2 text-center font-extrabold min-w-[135px] text-[13.5px]"
                 >
                   المواد الدراسية
                 </th>
-                <th colSpan={3} className="border border-black px-1 py-1 text-center font-bold">
+                <th colSpan={3} className="border border-black px-1 py-1.5 text-center font-extrabold">
                   الفصل الأول
                 </th>
-                <th rowSpan={2} className="border border-black px-1.5 py-1.5 text-center font-bold w-16">
+                <th rowSpan={2} className="border border-black px-1.5 py-2 text-center font-extrabold w-16">
                   نصف السنة
                 </th>
-                <th colSpan={3} className="border border-black px-1 py-1 text-center font-bold">
+                <th colSpan={3} className="border border-black px-1 py-1.5 text-center font-extrabold">
                   الفصل الثاني
                 </th>
                 <th
                   rowSpan={2}
-                  className="border border-black px-1.5 py-1.5 text-center font-bold w-16 bg-[#D1D5DB]"
+                  className="border border-black px-1.5 py-2 text-center font-extrabold w-16 bg-[#D1D5DB]"
                 >
                   السعي السنوي
                 </th>
                 {isMinisterial ? (
                   <th
                     rowSpan={2}
-                    className="border border-black px-2 py-1.5 text-center font-bold w-24 bg-[#D1D5DB]"
+                    className="border border-black px-2 py-2 text-center font-extrabold w-24 bg-[#D1D5DB]"
                   >
                     التأهيل
                   </th>
                 ) : (
                   <>
-                    <th rowSpan={2} className="border border-black px-1.5 py-1.5 text-center font-bold w-16">
+                    <th rowSpan={2} className="border border-black px-1.5 py-2 text-center font-extrabold w-16">
                       الامتحان النهائي
                     </th>
                     <th
                       rowSpan={2}
-                      className="border border-black px-1.5 py-1.5 text-center font-bold w-16 bg-[#D1D5DB]"
+                      className="border border-black px-1.5 py-2 text-center font-extrabold w-16 bg-[#D1D5DB]"
                     >
                       الدرجة النهائية
                     </th>
@@ -434,28 +438,28 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                 )}
                 <th
                   rowSpan={2}
-                  className="border border-black px-2 py-1.5 text-center font-bold min-w-[90px]"
+                  className="border border-black px-2 py-2 text-center font-extrabold min-w-[90px]"
                 >
                   الملاحظات
                 </th>
               </tr>
-              <tr className="bg-[#F3F4F6] text-black text-[11px]">
-                <th className="border border-black px-1 py-1 text-center font-bold w-14">
+              <tr className="bg-[#F3F4F6] text-black text-xs">
+                <th className="border border-black px-1 py-1.5 text-center font-bold w-14">
                   الشهر الأول
                 </th>
-                <th className="border border-black px-1 py-1 text-center font-bold w-14">
+                <th className="border border-black px-1 py-1.5 text-center font-bold w-14">
                   الشهر الثاني
                 </th>
-                <th className="border border-black px-1 py-1 text-center font-bold w-16 bg-[#E5E7EB]">
+                <th className="border border-black px-1 py-1.5 text-center font-bold w-16 bg-[#E5E7EB]">
                   سعي الفصل الأول
                 </th>
-                <th className="border border-black px-1 py-1 text-center font-bold w-14">
+                <th className="border border-black px-1 py-1.5 text-center font-bold w-14">
                   الشهر الأول
                 </th>
-                <th className="border border-black px-1 py-1 text-center font-bold w-14">
+                <th className="border border-black px-1 py-1.5 text-center font-bold w-14">
                   الشهر الثاني
                 </th>
-                <th className="border border-black px-1 py-1 text-center font-bold w-16 bg-[#E5E7EB]">
+                <th className="border border-black px-1 py-1.5 text-center font-bold w-16 bg-[#E5E7EB]">
                   سعي الفصل الثاني
                 </th>
               </tr>
@@ -474,38 +478,38 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                 const qual = row.ministerialQualification;
                 return (
                   <tr key={row.subjectId} className={rowBg}>
-                    <td className="border border-black px-1.5 py-1.5 print:py-[3px] text-center tabular-nums font-semibold">
+                    <td className="border border-black px-1.5 py-2 print:py-1 text-center tabular-nums font-bold">
                       {row.sequence}
                     </td>
-                    <td className="border border-black px-2 py-1.5 print:py-[3px] text-center font-bold text-black">
+                    <td className="border border-black px-2.5 py-2 print:py-1 text-center font-extrabold text-black text-[13.5px]">
                       {row.subjectName}
                     </td>
-                    <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.sem1Month1, true)}
+                    <td className="border border-black px-1 py-2 print:py-1 text-center">
+                      {formatScoreCell(row.sem1Month1, true, 'text-[15px] sm:text-base')}
                     </td>
-                    <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.sem1Month2, true)}
+                    <td className="border border-black px-1 py-2 print:py-1 text-center">
+                      {formatScoreCell(row.sem1Month2, true, 'text-[15px] sm:text-base')}
                     </td>
-                    <td className="border border-black px-1 py-1.5 print:py-[3px] text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.sem1Average, true)}
+                    <td className="border border-black px-1 py-2 print:py-1 text-center bg-[#F3F4F6]">
+                      {formatScoreCell(row.sem1Average, true, 'text-[15px] sm:text-base')}
                     </td>
-                    <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.midyear, true)}
+                    <td className="border border-black px-1 py-2 print:py-1 text-center">
+                      {formatScoreCell(row.midyear, true, 'text-[15px] sm:text-base')}
                     </td>
-                    <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.sem2Month1, true)}
+                    <td className="border border-black px-1 py-2 print:py-1 text-center">
+                      {formatScoreCell(row.sem2Month1, true, 'text-[15px] sm:text-base')}
                     </td>
-                    <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
-                      {formatScoreCell(row.sem2Month2, true)}
+                    <td className="border border-black px-1 py-2 print:py-1 text-center">
+                      {formatScoreCell(row.sem2Month2, true, 'text-[15px] sm:text-base')}
                     </td>
-                    <td className="border border-black px-1 py-1.5 print:py-[3px] text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.sem2Average, true)}
+                    <td className="border border-black px-1 py-2 print:py-1 text-center bg-[#F3F4F6]">
+                      {formatScoreCell(row.sem2Average, true, 'text-[15px] sm:text-base')}
                     </td>
-                    <td className="border border-black px-1 py-1.5 print:py-[3px] text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.annualEffort, true)}
+                    <td className="border border-black px-1 py-2 print:py-1 text-center bg-[#F3F4F6]">
+                      {formatScoreCell(row.annualEffort, true, 'text-base sm:text-[17px]')}
                     </td>
                     {isMinisterial ? (
-                      <td className="border border-black px-2 py-1.5 print:py-[3px] text-center bg-[#E5E7EB] whitespace-nowrap">
+                      <td className="border border-black px-2 py-2 print:py-1 text-center bg-[#E5E7EB] whitespace-nowrap text-xs sm:text-[13px]">
                         {qual === 'qualified' ? (
                           <span className="font-extrabold text-emerald-800">مؤهل</span>
                         ) : qual === 'not_qualified' ? (
@@ -516,23 +520,23 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                       </td>
                     ) : (
                       <>
-                        <td className="border border-black px-1 py-1.5 print:py-[3px] text-center">
+                        <td className="border border-black px-1 py-2 print:py-1 text-center">
                           {isExempt ? (
-                            <span className="font-extrabold text-emerald-800">معفو</span>
+                            <span className="font-extrabold text-emerald-800 text-xs sm:text-sm">معفو</span>
                           ) : (
-                            formatScoreCell(row.finalExam, true)
+                            formatScoreCell(row.finalExam, true, 'text-[15px] sm:text-base')
                           )}
                         </td>
                         <td
-                          className={`border border-black px-1 py-1.5 print:py-[3px] text-center ${
+                          className={`border border-black px-1 py-2 print:py-1 text-center ${
                             isSecondRoundUpdated ? 'bg-amber-100/80' : 'bg-[#E5E7EB]'
                           }`}
                         >
-                          {formatScoreCell(row.finalGrade, true)}
+                          {formatScoreCell(row.finalGrade, true, 'text-base sm:text-[17px]')}
                         </td>
                       </>
                     )}
-                    <td className="border border-black px-2 py-1.5 print:py-[3px] text-center text-[11px] text-black">
+                    <td className="border border-black px-2 py-2 print:py-1 text-center text-xs text-black">
                       {[
                         row.isGeneralExempt
                           ? 'إعفاء عام'

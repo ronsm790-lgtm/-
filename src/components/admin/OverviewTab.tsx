@@ -356,26 +356,26 @@ export function OverviewTab({
           <div className="p-6 text-center text-sm text-slate-500">لا توجد عمليات مسجلة بعد.</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm border-collapse">
+            <table className="w-full text-sm text-center border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
-                  <th className="px-4 py-3 text-right">المنفذ</th>
-                  <th className="px-4 py-3 text-right">العملية</th>
-                  <th className="px-4 py-3 text-right">التفاصيل</th>
-                  <th className="px-4 py-3 text-left">الوقت</th>
+                  <th className="px-4 py-3 text-center">المنفذ</th>
+                  <th className="px-4 py-3 text-center">العملية</th>
+                  <th className="px-4 py-3 text-center">التفاصيل</th>
+                  <th className="px-4 py-3 text-center">الوقت</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {auditLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-2.5 font-mono text-xs text-[#1E4E8C] font-semibold">
+                    <td className="px-4 py-2.5 text-center font-mono text-xs text-[#1E4E8C] font-semibold">
                       <span dir="ltr" className="inline-block">
                         {log.actorUsername}
                       </span>
                     </td>
-                    <td className="px-4 py-2.5 text-xs font-bold text-[#0B1F3A]">{log.action}</td>
-                    <td className="px-4 py-2.5 text-xs text-slate-700">{log.summary}</td>
-                    <td className="px-4 py-2.5 text-left font-mono text-xs text-slate-500 tabular-nums">
+                    <td className="px-4 py-2.5 text-center text-xs font-bold text-[#0B1F3A]">{log.action}</td>
+                    <td className="px-4 py-2.5 text-center text-xs text-slate-700">{log.summary}</td>
+                    <td className="px-4 py-2.5 text-center font-mono text-xs text-slate-500 tabular-nums">
                       <span dir="ltr" className="inline-block">
                         {log.createdAt}
                       </span>

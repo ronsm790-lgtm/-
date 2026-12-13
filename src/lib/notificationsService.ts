@@ -1,14 +1,35 @@
 import {
   collection,
   doc,
-  onSnapshot,
+  query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { getAdminSessionToken, getFirebaseIdToken } from './api.ts';
-import { app, auth, db, firestoreCommitOfflineSafe } from './firebase.ts';
+import { app, auth, db, firestoreCommitOfflineSafe, isClientOffline, resilientGetDocs } from './firebase.ts';
+import {
+  getLocalCacheEpoch,
+  getSectionSyncCursor,
+  hasAnyStoredRoleSession,
+  setSectionSyncCursor,
+} from './localDbCache.ts';
+import {
+  loadOfflineScopedData,
+  saveOfflineScopedData,
+} from './offlineCache.ts';
+import {
+  collectDeletedIdsSince,
+  mergeDeltaRecords,
+  shouldSyncSection,
+} from './smartSyncEngine.ts';
+import {
+  bumpSyncMetaSection,
+  fetchSyncMetaFromFirestore,
+  subscribeToSyncMeta,
+} from './syncMetaService.ts';
 import {
   buildBroadcastNotificationDraft,
   buildGradeNotificationDraft,
@@ -26,7 +47,6 @@ const LOCAL_NOTIFS_KEY = 'almuntadhar_notifications_local_v1';
 const LOCAL_READ_IDS_KEY = 'almuntadhar_notifications_read_ids_v1';
 const LOCAL_NOTIFS_EVENT = 'almuntadhar_notifications_changed';
 const WS_NOTIFS_EVENT = 'almuntadhar_ws_notifications';
-const MAX_LOCAL_NOTIFS = 250;
 const FCM_VAPID_KEY =
   'BKelWOuJ6rE1eTLK4PKxa4nBdXn-FfmaNOQCcS8bVqE8vmc9RE_OPBD46F4wiSeeNf8uWEIrppTOTVxcYlzQtQw';
 
@@ -101,27 +121,16 @@ export async function showLocalBrowserNotificationIfGranted(params: {
 
 function readLocalNotifications(): AppNotification[] {
   if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(LOCAL_NOTIFS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as AppNotification[]) : [];
-  } catch {
-    return [];
-  }
+  return loadOfflineScopedData<AppNotification[]>(LOCAL_NOTIFS_KEY) ?? [];
 }
 
 function writeLocalNotifications(list: AppNotification[]): void {
   if (typeof window === 'undefined') return;
-  try {
-    const sorted = [...list]
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-      .slice(0, MAX_LOCAL_NOTIFS);
-    window.localStorage.setItem(LOCAL_NOTIFS_KEY, JSON.stringify(sorted));
-    window.dispatchEvent(new CustomEvent(LOCAL_NOTIFS_EVENT));
-  } catch {
-    // ignore storage quota
-  }
+  const sorted = [...list].sort((a, b) =>
+    (b.createdAt || '').localeCompare(a.createdAt || '')
+  );
+  saveOfflineScopedData(LOCAL_NOTIFS_KEY, sorted);
+  window.dispatchEvent(new CustomEvent(LOCAL_NOTIFS_EVENT));
 }
 
 function upsertLocalNotifications(items: AppNotification[]): void {
@@ -135,27 +144,14 @@ function upsertLocalNotifications(items: AppNotification[]): void {
 
 function readLocalReadIds(viewerScope: string): Set<string> {
   if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = window.localStorage.getItem(`${LOCAL_READ_IDS_KEY}:${viewerScope}`);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
-  } catch {
-    return new Set();
-  }
+  const stored = loadOfflineScopedData<string[]>(`${LOCAL_READ_IDS_KEY}:${viewerScope}`);
+  return Array.isArray(stored) ? new Set(stored.map(String)) : new Set();
 }
 
 function writeLocalReadIds(viewerScope: string, ids: Set<string>): void {
   if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(
-      `${LOCAL_READ_IDS_KEY}:${viewerScope}`,
-      JSON.stringify(Array.from(ids).slice(-500))
-    );
-    window.dispatchEvent(new CustomEvent(LOCAL_NOTIFS_EVENT));
-  } catch {
-    // ignore
-  }
+  saveOfflineScopedData(`${LOCAL_READ_IDS_KEY}:${viewerScope}`, Array.from(ids));
+  window.dispatchEvent(new CustomEvent(LOCAL_NOTIFS_EVENT));
 }
 
 function matchesNotificationForViewer(
@@ -196,25 +192,20 @@ export function subscribeToNotifications(params: {
   targetKeys?: string[];
   onNotifications: (items: AppNotification[]) => void;
 }): Unsubscribe {
+  let disposed = false;
   const viewerScope = `${params.role}_${params.recipientKey || 'anon'}`;
-  let remoteItems: AppNotification[] = [];
 
   const emitMerged = () => {
     const localItems = readLocalNotifications();
     const readSet = readLocalReadIds(viewerScope);
-    const byId = new Map<string, AppNotification>();
 
-    for (const item of localItems) byId.set(item.id, item);
-    for (const item of remoteItems) byId.set(item.id, item);
-
-    const filtered = Array.from(byId.values())
+    const filtered = localItems
       .filter((n) => matchesNotificationForViewer(n, params))
       .map((n) => ({
         ...n,
         isRead: Boolean(n.isRead || readSet.has(n.id)),
       }))
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-      .slice(0, 80);
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
     params.onNotifications(filtered);
   };
@@ -245,51 +236,75 @@ export function subscribeToNotifications(params: {
     window.addEventListener(WS_NOTIFS_EVENT, onWsNotifications as EventListener);
   }
 
-  const fetchRemote = async () => {
+  let syncing = false;
+  const runDeltaSync = async () => {
+    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
+    const epoch = getLocalCacheEpoch();
+    syncing = true;
     try {
-      const res = await fetch(`/api/notifications?viewerScope=${encodeURIComponent(viewerScope)}`, {
-        credentials: 'include',
-      });
-      if (res.ok) {
-        const json = (await res.json()) as { notifications?: AppNotification[] };
-        if (Array.isArray(json.notifications)) {
-          remoteItems = json.notifications;
-          emitMerged();
-        }
+      const meta = await fetchSyncMetaFromFirestore(1500).catch(() => null);
+      if (!meta || disposed || epoch !== getLocalCacheEpoch()) return;
+      const remoteUpdatedAt = meta.sections?.notifications || '';
+      const localCursor = getSectionSyncCursor('notifications', viewerScope);
+      const localList = readLocalNotifications();
+
+      if (
+        !shouldSyncSection({
+          remoteUpdatedAt,
+          localCursor,
+          hasLocalData: localList.length > 0 && Boolean(localCursor),
+        })
+      ) {
+        return;
       }
-    } catch {
-      // offline fallback
+
+      const q =
+        localCursor && localList.length > 0
+          ? query(collection(db, 'notifications'), where('createdAt', '>', localCursor))
+          : collection(db, 'notifications');
+
+      const snap = await resilientGetDocs(q).catch(() => null);
+      if (!snap || disposed || epoch !== getLocalCacheEpoch() || !hasAnyStoredRoleSession()) return;
+
+      const delta: AppNotification[] = [];
+      snap.forEach((d) => {
+        const item = { id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) };
+        if (matchesNotificationForViewer(item, params)) {
+          delta.push(item);
+        }
+      });
+
+      const merged = mergeDeltaRecords({
+        localItems: localList,
+        deltaItems: delta,
+        deletedIds: collectDeletedIdsSince(meta.tombstones?.notifications, localCursor),
+        getId: (n) => n.id,
+        sortFn: (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+      });
+      writeLocalNotifications(merged);
+      setSectionSyncCursor(
+        'notifications',
+        remoteUpdatedAt || new Date().toISOString(),
+        viewerScope,
+        epoch
+      );
+    } finally {
+      syncing = false;
     }
   };
 
-  void fetchRemote();
-  const timerId = typeof window !== 'undefined' ? window.setInterval(fetchRemote, 4000) : null;
-
-  let unsubSnapshot: (() => void) | null = null;
-  if (auth.currentUser) {
-    unsubSnapshot = onSnapshot(
-      collection(db, 'notifications'),
-      (snap) => {
-        const next: AppNotification[] = [];
-        snap.forEach((d) => {
-          next.push({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) });
-        });
-        remoteItems = next;
-        emitMerged();
-      },
-      () => {
-        emitMerged();
-      }
-    );
-  }
+  void runDeltaSync();
+  const unsubMeta = subscribeToSyncMeta(() => {
+    void runDeltaSync();
+  });
 
   return () => {
+    disposed = true;
     if (typeof window !== 'undefined') {
       window.removeEventListener(LOCAL_NOTIFS_EVENT, onLocalEvent);
       window.removeEventListener(WS_NOTIFS_EVENT, onWsNotifications as EventListener);
-      if (timerId !== null) window.clearInterval(timerId);
     }
-    unsubSnapshot?.();
+    unsubMeta();
   };
 }
 
@@ -329,6 +344,7 @@ export async function markNotificationRead(
       await firestoreCommitOfflineSafe(
         updateDoc(doc(db, 'notifications', notificationId), { isRead: true })
       );
+      bumpSyncMetaSection('notifications');
     } catch {
       // ignore if doc lives only in local mirror
     }
@@ -352,23 +368,6 @@ export async function markAllNotificationsRead(
   );
   writeLocalNotifications(localList);
 
-  if (typeof window !== 'undefined') {
-    try {
-      await fetch('/api/notifications/read', {
-        method: 'POST',
-        headers: buildNotificationApiHeaders(),
-        credentials: 'include',
-        body: JSON.stringify({
-          ids: Array.from(unreadIds),
-          viewerScope,
-          markPersonal: true,
-        }),
-      });
-    } catch {
-      // ignore offline
-    }
-  }
-
   if (auth.currentUser) {
     try {
       const batch = writeBatch(db);
@@ -382,6 +381,7 @@ export async function markAllNotificationsRead(
       }
       if (count > 0) {
         await firestoreCommitOfflineSafe(batch.commit());
+        bumpSyncMetaSection('notifications');
       }
     } catch {
       // non-blocking
@@ -401,22 +401,10 @@ export async function emitAppNotification(
 
   upsertLocalNotifications([item]);
 
-  if (typeof window !== 'undefined') {
-    try {
-      await fetch('/api/notifications/emit', {
-        method: 'POST',
-        headers: buildNotificationApiHeaders(),
-        credentials: 'include',
-        body: JSON.stringify({ item }),
-      });
-    } catch {
-      // ignore network errors offline
-    }
-  }
-
   if (auth.currentUser) {
     try {
       await firestoreCommitOfflineSafe(setDoc(doc(db, 'notifications', id), item));
+      bumpSyncMetaSection('notifications');
     } catch {
       // Keep local delivery intact if remote write fails
     }
@@ -461,22 +449,6 @@ export async function emitStudentGradeNotifications(params: {
   if (created.length === 0) return;
   upsertLocalNotifications(created);
 
-  if (typeof window !== 'undefined') {
-    try {
-      for (let i = 0; i < created.length; i += 100) {
-        const chunk = created.slice(i, i + 100);
-        await fetch('/api/notifications/emit', {
-          method: 'POST',
-          headers: buildNotificationApiHeaders(),
-          credentials: 'include',
-          body: JSON.stringify({ items: chunk }),
-        });
-      }
-    } catch {
-      // ignore offline
-    }
-  }
-
   if (auth.currentUser) {
     try {
       // Chunk batches cleanly under Firestore 500-op limit
@@ -488,6 +460,7 @@ export async function emitStudentGradeNotifications(params: {
         }
         await firestoreCommitOfflineSafe(batch.commit());
       }
+      bumpSyncMetaSection('notifications');
     } catch {
       // non-blocking
     }

@@ -307,7 +307,12 @@ export async function uploadVerificationImage(
   requestId: string,
   kind: 'national_id' | 'selfie'
 ): Promise<string> {
-  const { blob, dataUrl } = await compressImageFileToBlobAndDataUrl(file);
+  let { blob, dataUrl } = await compressImageFileToBlobAndDataUrl(file, 760, 0.65);
+  if (dataUrl.length > 320_000) {
+    const stepped = await compressImageFileToBlobAndDataUrl(file, 560, 0.55);
+    blob = stepped.blob;
+    dataUrl = stepped.dataUrl;
+  }
   const storageRef = ref(storage, `account_requests/${requestId}/${kind}.jpg`);
   try {
     const uploadPromise = uploadBytes(storageRef, blob, {

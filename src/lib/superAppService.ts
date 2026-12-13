@@ -2,7 +2,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
   query,
   setDoc,
   where,
@@ -14,6 +13,7 @@ import {
   db,
   firestoreCommitOfflineSafe,
   handleFirestoreError,
+  isClientOffline,
   OperationType,
   resilientGetDoc,
   resilientGetDocs,
@@ -21,6 +21,30 @@ import {
 } from './firebase.ts';
 import { getStudentFromFirestore } from './firestoreService.ts';
 import { emitAppNotification } from './notificationsService.ts';
+import {
+  getLocalKvSync,
+  getSectionSyncCursor,
+  removeLocalKv,
+  setLocalKv,
+  setSectionSyncCursor,
+} from './localDbCache.ts';
+import {
+  loadOfflineScopedData,
+  saveOfflineScopedData,
+} from './offlineCache.ts';
+import {
+  collectDeletedIdsSince,
+  isPersistentSessionValid,
+  mergeDeltaRecords,
+  normalizePersistentStudentSession,
+  shouldSyncSection,
+} from './smartSyncEngine.ts';
+import {
+  bumpSyncMetaSection,
+  bumpSyncMetaSections,
+  fetchSyncMetaFromFirestore,
+  subscribeToSyncMeta,
+} from './syncMetaService.ts';
 import {
   evaluateStudentGoogleBinding,
   mapAdminRoleToUsersRole,
@@ -36,6 +60,7 @@ import type {
   SupportInquiryStatus,
 } from '../types/school.ts';
 
+const BOOTSTRAPPED_OWNER_EMAIL = 'ronsm799@gmail.com';
 const STUDENT_SESSION_KEY = 'almuntadhar_pwa_student_session_v1';
 const LOCAL_INQUIRIES_KEY = 'almuntadhar_support_inquiries_local_v1';
 const LOCAL_INQUIRIES_EVENT = 'almuntadhar_support_inquiries_changed';
@@ -45,12 +70,41 @@ function isPermissionDeniedError(error: unknown): boolean {
   return msg.toLowerCase().includes('permission') || msg.includes('PERMISSION_DENIED');
 }
 
+export type AccountRequestsAccessState = 'ready' | 'unauthenticated' | 'unauthorized';
+
+export async function getAccountRequestsAccessState(): Promise<AccountRequestsAccessState> {
+  try {
+    await auth.authStateReady();
+  } catch {
+    // ignore authStateReady error
+  }
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    return 'unauthenticated';
+  }
+  const email = (user.email || '').trim().toLowerCase();
+  if (email === BOOTSTRAPPED_OWNER_EMAIL) {
+    return 'ready';
+  }
+  try {
+    const adminSnap = await resilientGetDoc(doc(db, 'admins', user.uid));
+    if (adminSnap?.exists() && adminSnap.data()?.active === true) {
+      return 'ready';
+    }
+  } catch {
+    // fall through as unauthorized
+  }
+  return 'unauthorized';
+}
+
 export function getStoredStudentSession(): StudentPersistentSession | null {
   try {
+    const kv = getLocalKvSync<StudentPersistentSession>(STUDENT_SESSION_KEY);
+    if (isPersistentSessionValid(kv)) return kv;
     const raw = window.localStorage.getItem(STUDENT_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StudentPersistentSession;
-    if (!parsed || !parsed.nationalId || !parsed.fullName) return null;
+    if (!isPersistentSessionValid(parsed)) return null;
     return parsed;
   } catch {
     return null;
@@ -58,14 +112,17 @@ export function getStoredStudentSession(): StudentPersistentSession | null {
 }
 
 export function saveStoredStudentSession(session: StudentPersistentSession): void {
+  const normalized = normalizePersistentStudentSession(session);
+  setLocalKv(STUDENT_SESSION_KEY, normalized);
   try {
-    window.localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(session));
+    window.localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(normalized));
   } catch {
     // ignore storage quota errors
   }
 }
 
 export function clearStoredStudentSession(): void {
+  removeLocalKv(STUDENT_SESSION_KEY);
   try {
     window.localStorage.removeItem(STUDENT_SESSION_KEY);
   } catch {
@@ -100,12 +157,49 @@ export async function syncStaffUserToFirestoreUsers(staff: {
       : {}),
   };
   try {
+    await auth.authStateReady();
+  } catch {
+    // ignore
+  }
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.emailVerified) return;
+
+  try {
     const refDoc = doc(db, 'users', docId);
     const snap = await resilientGetDoc(refDoc).catch(() => null);
     if (!snap || !snap.exists()) {
       payload.createdAt = now;
     }
     await setDoc(refDoc, payload, { merge: true });
+
+    if (
+      (staff.role === 'owner' || staff.role === 'supervisor') &&
+      staff.googleUid &&
+      staff.googleEmail &&
+      (fbUser.email || '').trim().toLowerCase() === BOOTSTRAPPED_OWNER_EMAIL
+    ) {
+      const adminRef = doc(db, 'admins', staff.googleUid);
+      const adminSnap = await resilientGetDoc(adminRef).catch(() => null);
+      const adminRole = staff.role === 'owner' ? 'owner' : 'supervisor';
+      if (!adminSnap || !adminSnap.exists()) {
+        await setDoc(adminRef, {
+          uid: staff.googleUid,
+          email: staff.googleEmail.trim().toLowerCase(),
+          role: adminRole,
+          active: staff.isActive !== false,
+        }).catch(() => {});
+      } else {
+        await setDoc(
+          adminRef,
+          {
+            email: staff.googleEmail.trim().toLowerCase(),
+            role: adminRole,
+            active: staff.isActive !== false,
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+    }
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       handleFirestoreError(err, OperationType.WRITE, `users/${docId}`);
@@ -125,6 +219,13 @@ export async function syncStudentUserToFirestoreUsers(student: {
 }): Promise<void> {
   const cleanId = normalizeNationalIdInput(student.inquiryCode);
   if (!cleanId) return;
+  try {
+    await auth.authStateReady();
+  } catch {
+    // ignore
+  }
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+
   const docId = `student_${cleanId}`;
   const now = new Date().toISOString();
   const payload: Partial<PortalUserDoc> = {
@@ -205,7 +306,9 @@ export async function updateStudentParentWhatsapp(
       { parentWhatsapp: cleanPhone, updatedAt: now },
       { merge: true }
     );
-    return await firestoreCommitOfflineSafe(batch.commit());
+    const res = await firestoreCommitOfflineSafe(batch.commit());
+    bumpSyncMetaSection('students');
+    return res;
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       handleFirestoreError(err, OperationType.WRITE, `users/student_${cleanId}`);
@@ -281,19 +384,22 @@ export async function authenticateOrVerifyStudentGoogle(params: {
 
   if (evaluation.decision === 'require_account_change_request') {
     let existingPendingRequest: AccountChangeRequest | null = null;
-    try {
-      const q = query(
-        collection(db, 'account_requests'),
-        where('nationalId', '==', cleanId),
-        where('status', '==', 'pending')
-      );
-      const snap = await resilientGetDocs(q);
-      if (snap && !snap.empty) {
-        const d = snap.docs[0];
-        existingPendingRequest = { id: d.id, ...(d.data() as Omit<AccountChangeRequest, 'id'>) };
+    if (auth.currentUser?.emailVerified && auth.currentUser.uid === params.googleUid) {
+      try {
+        const q = query(
+          collection(db, 'account_requests'),
+          where('nationalId', '==', cleanId),
+          where('newGoogleUid', '==', params.googleUid),
+          where('status', '==', 'pending')
+        );
+        const snap = await resilientGetDocs(q);
+        if (snap && !snap.empty) {
+          const d = snap.docs[0];
+          existingPendingRequest = { id: d.id, ...(d.data() as Omit<AccountChangeRequest, 'id'>) };
+        }
+      } catch {
+        // ignore non-fatal lookup error
       }
-    } catch {
-      // ignore non-fatal lookup error
     }
 
     return {
@@ -375,6 +481,10 @@ export async function submitAccountChangeRequest(params: {
   selfieImageFile: File;
   notes?: string;
 }): Promise<AccountChangeRequest> {
+  if (!auth.currentUser) {
+    throw new Error('انتهت جلسة التحقق من حساب Google. يرجى إعادة تسجيل الدخول بحساب Google ثم إرسال الطلب.');
+  }
+
   const cleanId = normalizeNationalIdInput(params.nationalId);
   const reqId = `req_${cleanId}_${Date.now()}`;
 
@@ -421,13 +531,37 @@ export async function submitAccountChangeRequest(params: {
 
   try {
     await setDoc(doc(db, 'account_requests', reqId), payload);
+    bumpSyncMetaSection('admins');
+    try {
+      await emitAppNotification({
+        category: 'account_request',
+        title: `طلب تغيير حساب الطالب: ${payload.studentName}`,
+        body: `طلب ربط حساب Google جديد (${payload.newGoogleEmail}) مع صور البطاقة الوطنية والصورة الشخصية للمراجعة.`,
+        recipientKey: 'admin',
+        recipientRole: 'admin',
+        targetKeys: ['admin'],
+        navigationTarget: 'account_requests',
+        isRead: false,
+        createdBy: payload.studentName || cleanId,
+      });
+    } catch {
+      // non-fatal notification
+    }
     return payload;
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `account_requests/${reqId}`);
+    if (isPermissionDeniedError(err)) {
+      console.error('account_requests create denied:', err);
+      throw new Error('تعذر حفظ الطلب حالياً بسبب صلاحيات الحساب. يرجى التأكد من تسجيل الدخول بحساب Google الجديد والمحاولة مرة أخرى.');
+    }
+    throw new Error(err instanceof Error ? err.message : 'تعذر إرسال طلب تغيير الحساب. يرجى المحاولة مرة أخرى.');
   }
 }
 
 export async function listAccountChangeRequests(): Promise<AccountChangeRequest[]> {
+  const access = await getAccountRequestsAccessState();
+  if (access !== 'ready') {
+    return [];
+  }
   try {
     const snap = await resilientGetDocs(collection(db, 'account_requests'));
     const items: AccountChangeRequest[] = [];
@@ -478,11 +612,13 @@ export async function approveAccountChangeRequest(
         linkedGoogleUid: existing.newGoogleUid,
         linkedGoogleEmail: existing.newGoogleEmail.toLowerCase(),
         googleLinkedAt: now,
+        isActive: true,
         updatedAt: now,
       },
       { merge: true }
     );
     await batch.commit();
+    bumpSyncMetaSections(['admins', 'students']);
 
     return {
       ...existing,
@@ -524,6 +660,7 @@ export async function rejectAccountChangeRequest(
       },
       { merge: true }
     );
+    bumpSyncMetaSection('admins');
     return {
       ...existing,
       status: 'rejected',
@@ -616,42 +753,29 @@ export async function unlinkStudentGoogleAccount(nationalId: string): Promise<vo
 
 function readLocalInquiries(): SupportInquiry[] {
   if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(LOCAL_INQUIRIES_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? (parsed as SupportInquiry[]) : [];
-  } catch {
-    return [];
-  }
+  return loadOfflineScopedData<SupportInquiry[]>(LOCAL_INQUIRIES_KEY) ?? [];
 }
 
 function writeLocalInquiries(list: SupportInquiry[]): void {
   if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(LOCAL_INQUIRIES_KEY, JSON.stringify(list.slice(0, 200)));
-    window.dispatchEvent(new CustomEvent(LOCAL_INQUIRIES_EVENT));
-  } catch {
-    // ignore
-  }
+  saveOfflineScopedData(LOCAL_INQUIRIES_KEY, list);
+  window.dispatchEvent(new CustomEvent(LOCAL_INQUIRIES_EVENT));
 }
 
 export function subscribeToSupportInquiries(
   onInquiries: (list: SupportInquiry[]) => void,
   filterNationalId?: string | null
 ): Unsubscribe {
-  let remote: SupportInquiry[] = [];
+  let disposed = false;
   const cleanNid = filterNationalId ? normalizeNationalIdInput(filterNationalId) : null;
+  const scopeSuffix = cleanNid ? `support_inq_${cleanNid}` : 'support_inq_all';
 
   const emitMerged = () => {
-    const local = readLocalInquiries();
-    const byId = new Map<string, SupportInquiry>();
-    for (const i of local) byId.set(i.id, i);
-    for (const i of remote) byId.set(i.id, i);
-    let items = Array.from(byId.values());
+    let items = readLocalInquiries();
     if (cleanNid) {
       items = items.filter((i) => normalizeNationalIdInput(i.senderNationalId || '') === cleanNid);
     }
-    items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    items = [...items].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     onInquiries(items);
   };
 
@@ -661,27 +785,68 @@ export function subscribeToSupportInquiries(
     window.addEventListener(LOCAL_INQUIRIES_EVENT, onLocal);
   }
 
-  let unsub: (() => void) | null = null;
-  if (auth.currentUser) {
-    unsub = onSnapshot(
-      collection(db, 'support_inquiries'),
-      (snap) => {
-        const next: SupportInquiry[] = [];
-        snap.forEach((d) => {
-          next.push({ id: d.id, ...(d.data() as Omit<SupportInquiry, 'id'>) });
-        });
-        remote = next;
-        emitMerged();
-      },
-      () => emitMerged()
-    );
-  }
+  let syncing = false;
+  const runDelta = async () => {
+    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
+    syncing = true;
+    try {
+      const meta = await fetchSyncMetaFromFirestore(0).catch(() => null);
+      if (!meta || disposed) return;
+      const remoteUpdatedAt = meta.sections?.inquiries || '';
+      const localCursor = getSectionSyncCursor('inquiries', scopeSuffix);
+      const localList = readLocalInquiries();
+      if (
+        !shouldSyncSection({
+          remoteUpdatedAt,
+          localCursor,
+          hasLocalData: localList.length > 0,
+        })
+      ) {
+        return;
+      }
+
+      const q = cleanNid
+        ? query(collection(db, 'support_inquiries'), where('senderNationalId', '==', cleanNid))
+        : localCursor && localList.length > 0
+          ? query(collection(db, 'support_inquiries'), where('updatedAt', '>', localCursor))
+          : collection(db, 'support_inquiries');
+      const snap = await resilientGetDocs(q).catch(() => null);
+      if (!snap || disposed) return;
+
+      const delta: SupportInquiry[] = [];
+      snap.forEach((d) => {
+        delta.push({ id: d.id, ...(d.data() as Omit<SupportInquiry, 'id'>) });
+      });
+
+      const merged = mergeDeltaRecords({
+        localItems: localList,
+        deltaItems: delta,
+        deletedIds: collectDeletedIdsSince(meta.tombstones?.inquiries, localCursor),
+        getId: (i) => i.id,
+        sortFn: (a, b) =>
+          String(b.updatedAt || b.createdAt || '').localeCompare(
+            String(a.updatedAt || a.createdAt || '')
+          ),
+      });
+      writeLocalInquiries(merged);
+      setSectionSyncCursor('inquiries', remoteUpdatedAt || new Date().toISOString(), scopeSuffix);
+      emitMerged();
+    } finally {
+      syncing = false;
+    }
+  };
+
+  void runDelta();
+  const unsubMeta = subscribeToSyncMeta(() => {
+    void runDelta();
+  });
 
   return () => {
+    disposed = true;
     if (typeof window !== 'undefined') {
       window.removeEventListener(LOCAL_INQUIRIES_EVENT, onLocal);
     }
-    unsub?.();
+    unsubMeta();
   };
 }
 
@@ -718,6 +883,7 @@ export async function submitSupportInquiry(params: {
   if (auth.currentUser) {
     try {
       await firestoreCommitOfflineSafe(setDoc(doc(db, 'support_inquiries', id), entry));
+      bumpSyncMetaSection('inquiries');
     } catch {
       // keep local synced fallback
     }
@@ -777,6 +943,7 @@ export async function replyToSupportInquiry(params: {
           { merge: true }
         )
       );
+      bumpSyncMetaSection('inquiries');
     } catch {
       // non-fatal
     }

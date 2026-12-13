@@ -2,14 +2,17 @@ import {
   collection,
   deleteDoc,
   doc,
-  onSnapshot,
+  query,
   setDoc,
+  where,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
   db,
   deleteAnnouncementStorageFile,
   firestoreCommitOfflineSafe,
+  isClientOffline,
+  resilientGetDocs,
   uploadAnnouncementMediaFile,
 } from './firebase.ts';
 import { emitAppNotification } from './notificationsService.ts';
@@ -18,8 +21,28 @@ import {
   saveOfflineHomeAnnouncements,
 } from './offlineCache.ts';
 import {
+  getLocalCacheEpoch,
+  getLocalKvSync,
+  getSectionSyncCursor,
+  hasAnyStoredRoleSession,
+  setLocalKv,
+  setSectionSyncCursor,
+} from './localDbCache.ts';
+import {
+  collectDeletedIdsSince,
+  filterAnnouncementsForRoleScope,
+  mergeDeltaRecords,
+  shouldSyncSection,
+} from './smartSyncEngine.ts';
+import {
+  bumpSyncMetaSection,
+  fetchSyncMetaFromFirestore,
+  subscribeToSyncMeta,
+} from './syncMetaService.ts';
+import {
   canManageHomePost,
   classifyAnnouncementAttachmentKind,
+  normalizeHomePostCategory,
   resolveAuthorSignature,
   sortHomeAnnouncements,
   validateAndNormalizeHomeAudience,
@@ -39,8 +62,19 @@ import type {
 const HOME_ANNOUNCEMENTS_EVENT = 'almuntadhar_home_announcements_changed';
 const DELETED_ANNOUNCEMENTS_KEY = 'almuntadhar_home_announcements_deleted_v1';
 
+export interface HomeAnnouncementsRoleScope {
+  kind: 'management' | 'teacher' | 'student' | 'parent';
+  nationalId?: string;
+  classId?: number;
+  sectionId?: number;
+}
+
 function readDeletedAnnouncementIds(): Set<number> {
   if (typeof window === 'undefined') return new Set();
+  const fromKv = getLocalKvSync<number[]>(DELETED_ANNOUNCEMENTS_KEY);
+  if (Array.isArray(fromKv)) {
+    return new Set(fromKv.map(Number));
+  }
   try {
     const raw = window.localStorage.getItem(DELETED_ANNOUNCEMENTS_KEY);
     if (!raw) return new Set();
@@ -53,16 +87,10 @@ function readDeletedAnnouncementIds(): Set<number> {
 
 function addDeletedAnnouncementId(id: number): void {
   if (typeof window === 'undefined') return;
-  try {
-    const prev = readDeletedAnnouncementIds();
-    prev.add(id);
-    window.localStorage.setItem(
-      DELETED_ANNOUNCEMENTS_KEY,
-      JSON.stringify(Array.from(prev).slice(-200))
-    );
-  } catch {
-    // ignore storage quota
-  }
+  const prev = readDeletedAnnouncementIds();
+  prev.add(id);
+  const fullList = Array.from(prev);
+  setLocalKv(DELETED_ANNOUNCEMENTS_KEY, fullList);
 }
 
 function dispatchAnnouncementsUpdated(): void {
@@ -98,7 +126,7 @@ function normalizeFirestoreAnnouncement(
     body: String(data.body || '').trim(),
     publishDate: String(data.publishDate || ''),
     status: (data.status ? String(data.status) : 'published') as Announcement['status'],
-    category: (data.category ? String(data.category) : 'إعلان') as HomePostCategory,
+    category: normalizeHomePostCategory(data.category),
     attachments,
     voiceNote,
     authorRole,
@@ -117,32 +145,45 @@ function normalizeFirestoreAnnouncement(
   };
 }
 
+function applyScopeFilterIfNeeded(
+  items: Announcement[],
+  roleScope?: HomeAnnouncementsRoleScope
+): Announcement[] {
+  if (!roleScope) return items;
+  if (roleScope.kind === 'student' || roleScope.kind === 'parent') {
+    return filterAnnouncementsForRoleScope(items, {
+      role: roleScope.kind,
+      student: {
+        inquiryCode: roleScope.nationalId,
+        classId: roleScope.classId,
+        sectionId: roleScope.sectionId,
+      },
+    });
+  }
+  return items;
+}
+
 export function subscribeToHomeAnnouncements(
   scopeCacheKey: string,
   onData: (items: Announcement[]) => void,
-  initialSeed: Announcement[] = []
+  initialSeed: Announcement[] = [],
+  roleScope?: HomeAnnouncementsRoleScope
 ): Unsubscribe {
-  let remoteItems: Announcement[] = [];
-  let hasRemoteSnapshot = false;
+  let disposed = false;
 
-  const emitMerged = () => {
+  const emitFromCache = () => {
     const cached = loadOfflineHomeAnnouncements(scopeCacheKey) ?? [];
     const deletedIds = readDeletedAnnouncementIds();
     const byId = new Map<number, Announcement>();
 
-    for (const item of initialSeed) {
+    for (const item of applyScopeFilterIfNeeded(initialSeed, roleScope)) {
       if (!deletedIds.has(item.id)) byId.set(item.id, item);
     }
-    for (const item of cached) {
-      if (!deletedIds.has(item.id)) byId.set(item.id, item);
-    }
-    if (hasRemoteSnapshot) {
-      for (const item of remoteItems) {
-        if (!deletedIds.has(item.id)) {
-          const prev = byId.get(item.id);
-          if (!prev || String(item.updatedAt || item.createdAt) >= String(prev.updatedAt || prev.createdAt)) {
-            byId.set(item.id, item);
-          }
+    for (const item of applyScopeFilterIfNeeded(cached, roleScope)) {
+      if (!deletedIds.has(item.id)) {
+        const prev = byId.get(item.id);
+        if (!prev || String(item.updatedAt || item.createdAt) >= String(prev.updatedAt || prev.createdAt)) {
+          byId.set(item.id, item);
         }
       }
     }
@@ -150,39 +191,88 @@ export function subscribeToHomeAnnouncements(
     onData(sortHomeAnnouncements(Array.from(byId.values())));
   };
 
-  emitMerged();
-  const onLocalEvent = () => emitMerged();
+  emitFromCache();
+  const onLocalEvent = () => emitFromCache();
   if (typeof window !== 'undefined') {
     window.addEventListener(HOME_ANNOUNCEMENTS_EVENT, onLocalEvent);
   }
 
-  let unsubSnap: (() => void) | null = null;
-  try {
-    unsubSnap = onSnapshot(
-      collection(db, 'announcements'),
-      (snap) => {
-        const list: Announcement[] = [];
-        snap.forEach((d) => {
-          list.push(normalizeFirestoreAnnouncement(d.id, d.data() as Record<string, unknown>));
-        });
-        remoteItems = list;
-        hasRemoteSnapshot = true;
-        saveOfflineHomeAnnouncements(scopeCacheKey, sortHomeAnnouncements(list));
-        emitMerged();
-      },
-      () => {
-        emitMerged();
-      }
-    );
-  } catch {
-    // offline cache fallback already emitted
-  }
+  let syncing = false;
+  const runDeltaSync = async (prefetchedMeta?: Awaited<ReturnType<typeof fetchSyncMetaFromFirestore>>) => {
+    if (disposed || syncing || isClientOffline()) return;
+    const epoch = getLocalCacheEpoch();
+    syncing = true;
+    try {
+      const meta = prefetchedMeta ?? (await fetchSyncMetaFromFirestore(1500).catch(() => null));
+      if (!meta || disposed || epoch !== getLocalCacheEpoch()) return;
+      const remoteUpdatedAt = meta.sections?.announcements || '';
+      const localCursor = getSectionSyncCursor('announcements', scopeCacheKey);
+      const cached = loadOfflineHomeAnnouncements(scopeCacheKey);
+
+      const needSync = shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: Array.isArray(cached) && cached.length > 0,
+      });
+
+      if (!needSync) return;
+
+      const q =
+        localCursor && Array.isArray(cached)
+          ? query(collection(db, 'announcements'), where('updatedAt', '>', localCursor))
+          : collection(db, 'announcements');
+      const snap = await resilientGetDocs(q).catch(() => null);
+      if (!snap || disposed || epoch !== getLocalCacheEpoch()) return;
+
+      const deltaList: Announcement[] = [];
+      snap.forEach((d) => {
+        deltaList.push(normalizeFirestoreAnnouncement(d.id, d.data() as Record<string, unknown>));
+      });
+
+      const deletedTombstones = collectDeletedIdsSince(
+        meta.tombstones?.announcements,
+        localCursor
+      );
+      const localDeleted = readDeletedAnnouncementIds();
+      for (const n of localDeleted) deletedTombstones.add(String(n));
+
+      const mergedRaw = mergeDeltaRecords({
+        localItems: localCursor && Array.isArray(cached) ? cached : [],
+        deltaItems: deltaList,
+        deletedIds: deletedTombstones,
+        getId: (item) => item.id,
+        sortFn: (a, b) =>
+          String(b.updatedAt || b.createdAt || '').localeCompare(
+            String(a.updatedAt || a.createdAt || '')
+          ) || b.id - a.id,
+      });
+
+      const scoped = sortHomeAnnouncements(applyScopeFilterIfNeeded(mergedRaw, roleScope));
+      if (disposed || epoch !== getLocalCacheEpoch() || !hasAnyStoredRoleSession()) return;
+      saveOfflineHomeAnnouncements(scopeCacheKey, scoped);
+      setSectionSyncCursor(
+        'announcements',
+        remoteUpdatedAt || new Date().toISOString(),
+        scopeCacheKey,
+        epoch
+      );
+      emitFromCache();
+    } finally {
+      syncing = false;
+    }
+  };
+
+  void runDeltaSync();
+  const unsubMeta = subscribeToSyncMeta((meta) => {
+    void runDeltaSync(meta);
+  });
 
   return () => {
+    disposed = true;
     if (typeof window !== 'undefined') {
       window.removeEventListener(HOME_ANNOUNCEMENTS_EVENT, onLocalEvent);
     }
-    unsubSnap?.();
+    unsubMeta();
   };
 }
 
@@ -246,6 +336,7 @@ export async function createHomeAnnouncement(params: {
   };
   allowedTeacherScopes?: TeacherScopeOption[];
   category: HomePostCategory;
+  customCategory?: string | null;
   customTitle?: string | null;
   body?: string | null;
   attachments?: AnnouncementAttachment[];
@@ -259,6 +350,7 @@ export async function createHomeAnnouncement(params: {
 
   const contentCheck = validateHomePostInput({
     category: params.category,
+    customCategory: params.customCategory,
     customTitle: params.customTitle,
     body: params.body,
     attachments,
@@ -306,7 +398,7 @@ export async function createHomeAnnouncement(params: {
     updatedAt: now,
   };
 
-  // Update offline cache optimistically so UI renders instantly
+  // Update IndexedDB cache optimistically so UI renders instantly
   const existingCache = loadOfflineHomeAnnouncements(params.cacheScopeKey) ?? [];
   saveOfflineHomeAnnouncements(
     params.cacheScopeKey,
@@ -315,25 +407,7 @@ export async function createHomeAnnouncement(params: {
   dispatchAnnouncementsUpdated();
 
   await firestoreCommitOfflineSafe(setDoc(doc(db, 'announcements', String(id)), entry));
-
-  // Best-effort SQLite server mirror when local Express session exists
-  try {
-    const adminToken =
-      window.localStorage.getItem('al_muntadhar_admin_token') ||
-      window.sessionStorage.getItem('al_muntadhar_admin_token');
-    if (adminToken) {
-      await fetch('/api/announcements', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Admin-Token': adminToken,
-        },
-        body: JSON.stringify(entry),
-      }).catch(() => {});
-    }
-  } catch {
-    // non-blocking mirror
-  }
+  bumpSyncMetaSection('announcements');
 
   // Emit targeted in-app notification pointing directly to 'home'
   try {
@@ -368,6 +442,7 @@ export async function updateHomeAnnouncement(params: {
   actor: { role: AdminRole; username: string };
   existing: Announcement;
   category: HomePostCategory;
+  customCategory?: string | null;
   customTitle?: string | null;
   body?: string | null;
 }): Promise<Announcement> {
@@ -377,6 +452,7 @@ export async function updateHomeAnnouncement(params: {
 
   const contentCheck = validateHomePostInput({
     category: params.category,
+    customCategory: params.customCategory,
     customTitle: params.customTitle,
     body: params.body,
     attachments: params.existing.attachments || [],
@@ -406,24 +482,7 @@ export async function updateHomeAnnouncement(params: {
   await firestoreCommitOfflineSafe(
     setDoc(doc(db, 'announcements', String(updated.id)), updated, { merge: true })
   );
-
-  try {
-    const adminToken =
-      window.localStorage.getItem('al_muntadhar_admin_token') ||
-      window.sessionStorage.getItem('al_muntadhar_admin_token');
-    if (adminToken) {
-      await fetch(`/api/announcements/${encodeURIComponent(String(updated.id))}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Admin-Token': adminToken,
-        },
-        body: JSON.stringify(updated),
-      }).catch(() => {});
-    }
-  } catch {
-    // non-blocking mirror
-  }
+  bumpSyncMetaSection('announcements');
 
   return updated;
 }
@@ -446,6 +505,7 @@ export async function deleteHomeAnnouncement(params: {
   dispatchAnnouncementsUpdated();
 
   await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'announcements', String(params.post.id))));
+  bumpSyncMetaSection('announcements', [String(params.post.id)]);
 
   for (const att of params.post.attachments || []) {
     if (att.storagePath) {
@@ -454,21 +514,5 @@ export async function deleteHomeAnnouncement(params: {
   }
   if (params.post.voiceNote?.storagePath) {
     void deleteAnnouncementStorageFile(params.post.voiceNote.storagePath);
-  }
-
-  try {
-    const adminToken =
-      window.localStorage.getItem('al_muntadhar_admin_token') ||
-      window.sessionStorage.getItem('al_muntadhar_admin_token');
-    if (adminToken) {
-      await fetch(`/api/announcements/${encodeURIComponent(String(params.post.id))}`, {
-        method: 'DELETE',
-        headers: {
-          'X-Admin-Token': adminToken,
-        },
-      }).catch(() => {});
-    }
-  } catch {
-    // non-blocking mirror
   }
 }

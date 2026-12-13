@@ -806,19 +806,19 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                         <table
                           className={`w-full table-fixed border-collapse text-center leading-[1.15] print:leading-[1.08] ${
                             roster.subjects.length >= 8
-                              ? 'text-[7.5px] print:text-[7px]'
-                              : 'text-[8.5px] print:text-[8px]'
+                              ? 'text-[9px] print:text-[8.5px]'
+                              : 'text-[10px] print:text-[9.5px]'
                           }`}
                         >
                           <thead>
                             <tr className="bg-[#E5E7EB] text-black">
-                              <th className="border border-black text-center align-middle font-bold w-[22px] px-0.5 py-0.5 print:py-0">
+                              <th className="border border-black text-center align-middle font-bold w-[24px] px-0.5 py-0.5 print:py-0">
                                 ت
                               </th>
                               <th className={`border border-black text-center align-middle font-bold ${nameColClass} px-1 py-0.5 print:py-0`}>
                                 اسم الطالب
                               </th>
-                              <th className="border border-black text-center align-middle font-bold w-[68px] px-0.5 py-0.5 print:py-0">
+                              <th className="border border-black text-center align-middle font-bold w-[70px] px-0.5 py-0.5 print:py-0">
                                 رقم الهوية
                               </th>
                               {roster.subjects.map((sub) => (
@@ -838,7 +838,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
 
                               if (!row) {
                                 return (
-                                  <tr key={`empty-${slotNumber}`} className={`${rowBg} h-[14.2px] print:h-[13.2px]`}>
+                                  <tr key={`empty-${slotNumber}`} className={`${rowBg} h-[15px] print:h-[13.6px]`}>
                                     <td className="border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
                                       {slotNumber}
                                     </td>
@@ -857,7 +857,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                               }
 
                               return (
-                                <tr key={row.studentId} className={`${rowBg} h-[14.2px] print:h-[13.2px]`}>
+                                <tr key={row.studentId} className={`${rowBg} h-[15px] print:h-[13.6px]`}>
                                   <td className="border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
                                     {slotNumber}
                                   </td>
@@ -870,6 +870,10 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                                   {roster.subjects.map((sub) => {
                                     const cell = row.scoresBySubject[sub.id];
                                     const score = cell?.score ?? null;
+                                    const scoreSize =
+                                      roster.subjects.length >= 8
+                                        ? 'text-[10.5px] print:text-[9.5px]'
+                                        : 'text-[11.5px] print:text-[10.5px]';
                                     return (
                                       <td
                                         key={sub.id}
@@ -879,11 +883,11 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                                           <span className="text-neutral-400 font-normal">&nbsp;</span>
                                         ) : (
                                           <span
-                                            className={
+                                            className={`${scoreSize} ${
                                               score < 50
                                                 ? 'font-extrabold text-[#DC2626]'
-                                                : 'font-bold text-black'
-                                            }
+                                                : 'font-extrabold text-black'
+                                            }`}
                                           >
                                             {score}
                                           </span>

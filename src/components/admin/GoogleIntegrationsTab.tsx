@@ -546,12 +546,12 @@ export function GoogleIntegrationsTab({
 
         {sheetRowsPreview.length > 0 && (
           <div className="max-h-56 overflow-auto border border-slate-200 rounded-lg">
-            <table className="w-full text-xs border-collapse">
+            <table className="w-full text-xs text-center border-collapse">
               <tbody>
                 {sheetRowsPreview.map((row, rIdx) => (
                   <tr key={rIdx} className={rIdx === 0 ? 'bg-slate-100 font-bold' : 'border-t border-slate-100'}>
                     {row.map((cell, cIdx) => (
-                      <td key={cIdx} className="px-3 py-2">
+                      <td key={cIdx} className="px-3 py-2 text-center">
                         {cell}
                       </td>
                     ))}

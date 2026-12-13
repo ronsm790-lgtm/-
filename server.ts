@@ -80,7 +80,6 @@ import {
   getLatestSyncRevision,
   getPublishLinkBySlug,
   getSettings,
-  getStaffRebindSecretSqlite,
   insertSyncEvent,
   isLiteraryClassName,
   listAcademicYears,
@@ -114,7 +113,6 @@ import {
   resolveAcademicYearId,
   restoreFromBackupFile,
   setAttendancePublishStatus,
-  setStaffRebindSecretSqlite,
   setTeacherAssignments,
   TEACHER_DEFAULT_PERMISSIONS,
   triggerAutoBackupSnapshot,
@@ -123,8 +121,6 @@ import {
   upsertAttendanceDirectBatch,
 } from './server/db.ts';
 import { generateOrEditSchoolImage, searchEducationalGuidance } from './server/ai.ts';
-import { handleNazirRequest, type NazirRequestBody } from './server/nazirHandler.ts';
-import { mapAdminToNazirRole } from './src/lib/nazirRules.ts';
 import {
   generateControlQrCardsPdf,
   generateGroupRosterPdf,
@@ -1549,15 +1545,11 @@ async function startServer() {
     const activeSessionGoogleEmail = String(req.body?.activeGoogleEmail ?? '').trim().toLowerCase();
     const existingGoogleEmail = row.google_email ? String(row.google_email).trim().toLowerCase() : null;
     const staffRole = (String(row.role || 'supervisor') as AdminRole);
-    const expectedSecretCode = getStaffRebindSecretSqlite(db);
-
     const resolution = resolveStaffPasswordLoginRequirement({
       role: staffRole,
       existingGoogleEmail,
       incomingGoogleEmail,
       activeSessionGoogleEmail,
-      securityCode: req.body?.securityCode ? String(req.body.securityCode) : '',
-      expectedSecretCode,
     });
 
     if (resolution.status === 'require_first_time_binding') {
@@ -1574,27 +1566,16 @@ async function startServer() {
     }
 
     if (resolution.status === 'blocked') {
-      if (resolution.reason === 'teacher_requires_approval') {
-        res.status(403).json({
-          error: resolution.message,
-          reason: resolution.reason,
-          requiresTeacherApproval: true,
-          role: staffRole,
-          teacherUsername: String(row.username),
-          teacherFullName: String(row.full_name),
-          existingGoogleEmailMasked: maskEmailForDisplay(existingGoogleEmail),
-          incomingGoogleEmail,
-          incomingGoogleUid,
-        });
-        return;
-      }
       res.status(403).json({
         error: resolution.message,
         reason: resolution.reason,
-        requiresSecretCode: true,
-        requiresSecretCodeModal: true,
+        requiresTeacherApproval: true,
         role: staffRole,
+        teacherUsername: String(row.username),
+        teacherFullName: String(row.full_name),
         existingGoogleEmailMasked: maskEmailForDisplay(existingGoogleEmail),
+        incomingGoogleEmail,
+        incomingGoogleUid,
       });
       return;
     }
@@ -1760,25 +1741,16 @@ async function startServer() {
     }
 
     const existingEmail = currentRow.google_email ? String(currentRow.google_email).trim().toLowerCase() : null;
-    const expectedSecretCode = getStaffRebindSecretSqlite(db);
     const binding = evaluateStaffGoogleBinding({
       role: req.admin!.role,
       existingGoogleEmail: existingEmail,
       incomingGoogleEmail: incomingEmail,
-      securityCode: req.body?.securityCode ? String(req.body.securityCode) : '',
-      expectedSecretCode,
     });
 
     if (!binding.ok) {
       res.status(403).json({
         error: binding.message,
         reason: binding.reason,
-        requiresSecretCode:
-          binding.reason === 'mismatch_requires_code' ||
-          binding.reason === 'invalid_secret_code',
-        requiresSecretCodeModal:
-          binding.reason === 'mismatch_requires_code' ||
-          binding.reason === 'invalid_secret_code',
         requiresTeacherApproval: binding.reason === 'teacher_requires_approval',
         incomingGoogleEmail: incomingEmail,
         incomingGoogleUid: incomingUid,
@@ -1798,20 +1770,6 @@ async function startServer() {
     const updatedRow = db.prepare('SELECT * FROM admins WHERE id = ?').get(req.admin!.id) as Record<string, unknown>;
     recordAuditLog(req.admin!.username, 'OWNER_GOOGLE_UNLINK', 'admin', req.admin!.id, 'إلغاء ربط حساب Google للمدير');
     res.json({ ok: true, admin: mapAdminRow(updatedRow) });
-  });
-
-  app.get('/api/admin/security-secret', requireAdmin, requireOwner, (_req: AdminRequest, res) => {
-    res.json({ secretCode: getStaffRebindSecretSqlite(getDb()) });
-  });
-
-  app.put('/api/admin/security-secret', requireAdmin, requireOwner, (req: AdminRequest, res) => {
-    try {
-      const secretCode = setStaffRebindSecretSqlite(String(req.body?.secretCode || ''), getDb());
-      recordAuditLog(req.admin!.username, 'UPDATE_SECURITY_SECRET', 'security', 'rebind_secret', 'تحديث الرمز السري لإثبات هوية المدير');
-      res.json({ ok: true, secretCode });
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'تعذر حفظ الرمز السري الجديد.' });
-    }
   });
 
   app.post('/api/admin/teacher-google-requests', async (req: AdminRequest, res) => {
@@ -1840,7 +1798,7 @@ async function startServer() {
     }
 
     if (!targetRow || String(targetRow.role) === 'owner') {
-      res.status(400).json({ error: 'حساب المدير لا يحتاج طلب موافقة ويستخدم الرمز السري مباشرة.' });
+      res.status(400).json({ error: 'حساب المدير لا يحتاج طلب موافقة؛ يمكن تغيير الربط مباشرة.' });
       return;
     }
 
@@ -9254,16 +9212,11 @@ async function startServer() {
         role: req.admin!.role === 'owner' ? 'owner' : (target.role as AdminRole),
         existingGoogleEmail: target.google_email,
         incomingGoogleEmail: googleEmail,
-        securityCode: req.body?.securityCode ? String(req.body.securityCode) : '',
-        expectedSecretCode: getStaffRebindSecretSqlite(db),
       });
       if (!binding.ok) {
         res.status(403).json({
           error: binding.message,
           reason: binding.reason,
-          requiresSecretCode:
-            binding.reason === 'mismatch_requires_code' ||
-            binding.reason === 'invalid_secret_code',
         });
         return;
       }
@@ -9502,38 +9455,6 @@ async function startServer() {
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'تعذر توليد الصورة عبر النموذج.' });
     }
-  });
-
-  app.all(['/api/nazir-ai', '/.netlify/functions/nazir-ai'], async (req: AdminRequest, res) => {
-    const authHeader = String(req.headers.authorization || '');
-    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
-      ? authHeader.slice(7).trim()
-      : null;
-
-    const expressAuth = req.admin
-      ? {
-          authenticated: true,
-          role: mapAdminToNazirRole(req.admin.role),
-          identityKey: req.admin.username,
-          displayName: req.admin.fullName,
-        }
-      : req.student
-        ? {
-            authenticated: true,
-            role: 'student' as const,
-            identityKey: req.student.nationalId,
-            displayName: req.student.fullName,
-          }
-        : null;
-
-    const result = await handleNazirRequest({
-      method: req.method,
-      bearerToken,
-      expressAuth,
-      body: req.method === 'POST' ? (req.body as NazirRequestBody) : undefined,
-    });
-
-    res.status(result.status).json(result.body);
   });
 
   // =========================================================================

@@ -3,10 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword } from './auth.ts';
 import crypto from 'node:crypto';
-import {
-  DEFAULT_STAFF_GOOGLE_REBIND_SECRET,
-  validateNewRebindSecretCode,
-} from '../src/lib/staffAuthRules.ts';
 import type {
   AcademicYear,
   AdminNote,
@@ -1911,27 +1907,7 @@ export function getSettings(db: Database.Database = getDb()): SchoolSettings {
   };
 }
 
-export function getStaffRebindSecretSqlite(db: Database.Database = getDb()): string {
-  const row = db
-    .prepare("SELECT value FROM settings WHERE key = 'staff_google_rebind_secret'")
-    .get() as { value?: string } | undefined;
-  const val = String(row?.value || '').trim();
-  return val || DEFAULT_STAFF_GOOGLE_REBIND_SECRET;
-}
 
-export function setStaffRebindSecretSqlite(
-  rawSecret: string,
-  db: Database.Database = getDb()
-): string {
-  const validation = validateNewRebindSecretCode(rawSecret);
-  if (!validation.valid) {
-    throw new Error(validation.error || 'الرمز السري غير صالح.');
-  }
-  db.prepare(
-    "INSERT INTO settings (key, value, updated_at) VALUES ('staff_google_rebind_secret', ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')"
-  ).run(validation.clean);
-  return validation.clean;
-}
 
 const TRACKED_MUTATION_ENTITIES = new Set([
   'student',

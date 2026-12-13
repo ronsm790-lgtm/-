@@ -1735,7 +1735,7 @@ export function ControlTab({
                           value={scoreInput}
                           onChange={(e) => setScoreInput(e.target.value)}
                           placeholder={`0-${activeSubject?.maxScore ?? 100}`}
-                          className="min-h-[48px] w-full px-3 py-2 text-lg font-extrabold text-center rounded-lg border-2 border-[#1E4E8C] tabular-nums focus:outline-none"
+                          className="min-h-[54px] w-full px-3 py-2 text-2xl font-extrabold text-center rounded-lg border-2 border-[#1E4E8C] tabular-nums focus:outline-none"
                         />
                       </div>
                       <div>
@@ -1936,7 +1936,7 @@ export function ControlTab({
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-2.5 tabular-nums shrink-0">
-                                  <span className="px-2.5 py-1 rounded-md bg-slate-100 font-extrabold text-[#1E4E8C] text-sm">
+                                  <span className="px-3 py-1 rounded-md bg-slate-100 font-extrabold text-[#1E4E8C] text-base sm:text-lg tabular-nums">
                                     {sc.score}
                                   </span>
                                   <button
@@ -1979,8 +1979,23 @@ export function ControlTab({
           createdAt: '',
           updatedAt: '',
         }))}
+        classes={classes}
+        sections={sections}
         subjects={scopedSubjects}
         exams={exams}
+        grades={persistedGrades.map((pg, idx) => ({
+          id: idx + 1,
+          academicYearId: selectedYearId || 1,
+          studentId: pg.studentId,
+          subjectId: pg.subjectId,
+          examId: pg.examId,
+          score: pg.score,
+          status: pg.status,
+          notes: pg.notes,
+          updatedBy: pg.updatedBy || '',
+          updatedAt: pg.updatedAt || '',
+          publishedAt: null,
+        }))}
         onSaveGrade={async (payload) => {
           await apiFetch('/api/admin/grades/save', {
             method: 'POST',
@@ -2001,6 +2016,8 @@ export function ControlTab({
           await loadPersistedControlGrades();
           onChanged();
         }}
+        defaultClassId={Number(scannerClassId || classId) || undefined}
+        defaultSectionId={sectionId !== 'all' ? Number(sectionId) || undefined : undefined}
         defaultSubjectId={Number(subjectId) || undefined}
         defaultExamId={Number(examId) || undefined}
       />

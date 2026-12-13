@@ -1,0 +1,696 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  query,
+  setDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import type {
+  AdminUser,
+  ExamHallTemplate,
+  ExamSeatAssignment,
+  ExamSeatingExamKind,
+  ExamSeatingPlan,
+  ExamSeatingPlanStatus,
+  PortalEntryRole,
+  SchoolClass,
+} from '../types/school.ts';
+import {
+  buildOccupiedSlotKeysByHall,
+  canViewerAccessExamSeatingInquiry,
+  cloneHallTemplate,
+  DEFAULT_SEAT_NUMBER_CONFIG,
+  filterEligibleClassesForExamSeating,
+  filterHallsForDesignerExam,
+  resolveStudentPublishedSeating,
+} from './examSeatingRules.ts';
+import {
+  auth,
+  db,
+  firestoreCommitOfflineSafe,
+  handleFirestoreError,
+  isClientOffline,
+  isFirestoreOfflineError,
+  OperationType,
+  resilientGetDocs,
+} from './firebase.ts';
+import {
+  getLocalCacheEpoch,
+  getLocalKvSync,
+  hasAnyStoredRoleSession,
+  setLocalKv,
+} from './localDbCache.ts';
+import {
+  loadOfflineExamHallTemplates,
+  loadOfflineExamSeatAssignments,
+  loadOfflineExamSeatingPlans,
+  loadOfflineStudentExamSeatAssignments,
+  saveOfflineExamHallTemplates,
+  saveOfflineExamSeatAssignments,
+  saveOfflineExamSeatingPlans,
+  saveOfflineStudentExamSeatAssignments,
+} from './offlineCache.ts';
+import { mergeDeltaRecords } from './smartSyncEngine.ts';
+import {
+  bumpSyncMetaSection,
+  subscribeToSyncMeta,
+  syncCollectionWithDelta,
+} from './syncMetaService.ts';
+
+const SEATING_HALLS_EVENT = 'almuntadhar_exam_seating_halls_changed';
+const SEATING_PLANS_EVENT = 'almuntadhar_exam_seating_plans_changed';
+const SEATING_ASSIGNMENTS_EVENT = 'almuntadhar_exam_seating_assignments_changed';
+
+const DELETED_HALLS_KEY = 'almuntadhar_deleted_seating_hall_ids_v1';
+const DELETED_PLANS_KEY = 'almuntadhar_deleted_seating_plan_ids_v1';
+const DELETED_ASSIGNMENTS_KEY = 'almuntadhar_deleted_seating_assignment_ids_v1';
+
+function readDeletedIds(key: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  const fromKv = getLocalKvSync<string[]>(key);
+  if (Array.isArray(fromKv)) return new Set(fromKv.map(String));
+  return new Set();
+}
+
+function addDeletedIds(key: string, ids: string[]): void {
+  if (typeof window === 'undefined' || ids.length === 0) return;
+  const set = readDeletedIds(key);
+  for (const id of ids) set.add(String(id));
+  setLocalKv(key, Array.from(set));
+}
+
+function removeDeletedId(key: string, id: string): void {
+  if (typeof window === 'undefined') return;
+  const set = readDeletedIds(key);
+  if (set.delete(String(id))) {
+    setLocalKv(key, Array.from(set));
+  }
+}
+
+function dispatchSeatingEvent(name: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(name));
+  }
+}
+
+function isPermissionError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return msg.includes('permission') || msg.includes('insufficient');
+}
+
+// ============================================================================
+// SUBSCRIPTIONS (ADMIN & STUDENT ISOLATED)
+// ============================================================================
+
+export function subscribeToExamHallTemplates(
+  onData: (halls: ExamHallTemplate[]) => void
+): Unsubscribe {
+  let disposed = false;
+  const emitLocal = () => {
+    const deleted = readDeletedIds(DELETED_HALLS_KEY);
+    const list = (loadOfflineExamHallTemplates() ?? [])
+      .filter((h) => !deleted.has(h.id))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+    onData(list);
+  };
+
+  emitLocal();
+  const onLocal = () => emitLocal();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(SEATING_HALLS_EVENT, onLocal);
+  }
+
+  let syncing = false;
+  const runSync = async () => {
+    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
+    const epoch = getLocalCacheEpoch();
+    syncing = true;
+    try {
+      const list = await syncCollectionWithDelta<ExamHallTemplate>({
+        section: 'exam_seating',
+        bucketKey: 'exam_hall_templates',
+        collectionName: 'exam_hall_templates',
+        scopeSuffix: 'exam_hall_templates',
+        getId: (docId, data) => String(data.id || docId),
+        itemId: (it) => it.id,
+        normalize: (_docId, data) => data as unknown as ExamHallTemplate,
+        sortFn: (a, b) => a.name.localeCompare(b.name, 'ar'),
+      });
+      if (!disposed && epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
+        const deleted = readDeletedIds(DELETED_HALLS_KEY);
+        const filtered = list.filter((h) => !deleted.has(h.id));
+        saveOfflineExamHallTemplates(filtered);
+        onData(filtered);
+      }
+    } catch {
+      // Keep local IndexedDB cache
+    } finally {
+      syncing = false;
+    }
+  };
+
+  void runSync();
+  const unsubMeta = subscribeToSyncMeta(() => {
+    void runSync();
+  });
+
+  return () => {
+    disposed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(SEATING_HALLS_EVENT, onLocal);
+    }
+    unsubMeta();
+  };
+}
+
+export function subscribeToExamSeatingPlans(
+  onData: (plans: ExamSeatingPlan[]) => void,
+  options?: { publishedOnly?: boolean }
+): Unsubscribe {
+  let disposed = false;
+  const publishedOnly = Boolean(options?.publishedOnly);
+
+  const emitLocal = () => {
+    const deleted = readDeletedIds(DELETED_PLANS_KEY);
+    const list = (loadOfflineExamSeatingPlans() ?? [])
+      .filter((p) => !deleted.has(p.id) && (!publishedOnly || p.status === 'published'))
+      .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+    onData(list);
+  };
+
+  emitLocal();
+  const onLocal = () => emitLocal();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(SEATING_PLANS_EVENT, onLocal);
+  }
+
+  let syncing = false;
+  const runSync = async () => {
+    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
+    const epoch = getLocalCacheEpoch();
+    syncing = true;
+    try {
+      const list = await syncCollectionWithDelta<ExamSeatingPlan>({
+        section: 'exam_seating',
+        bucketKey: publishedOnly ? 'exam_seating_plans_pub' : 'exam_seating_plans',
+        collectionName: 'exam_seating_plans',
+        scopeSuffix: publishedOnly ? 'exam_seating_plans_pub' : 'exam_seating_plans',
+        getId: (docId, data) => String(data.id || docId),
+        itemId: (it) => it.id,
+        normalize: (_docId, data) => data as unknown as ExamSeatingPlan,
+        buildFullQuery: publishedOnly
+          ? () => query(collection(db, 'exam_seating_plans'), where('status', '==', 'published'))
+          : undefined,
+        buildDeltaQuery: publishedOnly
+          ? (cursor) =>
+              query(
+                collection(db, 'exam_seating_plans'),
+                where('status', '==', 'published'),
+                where('updatedAt', '>', cursor)
+              )
+          : undefined,
+        sortFn: (a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+      });
+      if (!disposed && epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
+        const deleted = readDeletedIds(DELETED_PLANS_KEY);
+        const filtered = list.filter(
+          (p) => !deleted.has(p.id) && (!publishedOnly || p.status === 'published')
+        );
+        if (!publishedOnly) {
+          saveOfflineExamSeatingPlans(filtered);
+        }
+        onData(filtered);
+      }
+    } catch {
+      // Keep local cache
+    } finally {
+      syncing = false;
+    }
+  };
+
+  void runSync();
+  const unsubMeta = subscribeToSyncMeta(() => {
+    void runSync();
+  });
+
+  return () => {
+    disposed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(SEATING_PLANS_EVENT, onLocal);
+    }
+    unsubMeta();
+  };
+}
+
+export function subscribeToExamSeatAssignments(
+  onData: (assignments: ExamSeatAssignment[]) => void
+): Unsubscribe {
+  let disposed = false;
+  const emitLocal = () => {
+    const deleted = readDeletedIds(DELETED_ASSIGNMENTS_KEY);
+    const list = (loadOfflineExamSeatAssignments() ?? []).filter((a) => !deleted.has(a.id));
+    onData(list);
+  };
+
+  emitLocal();
+  const onLocal = () => emitLocal();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(SEATING_ASSIGNMENTS_EVENT, onLocal);
+  }
+
+  let syncing = false;
+  const runSync = async () => {
+    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
+    const epoch = getLocalCacheEpoch();
+    syncing = true;
+    try {
+      const list = await syncCollectionWithDelta<ExamSeatAssignment>({
+        section: 'exam_seating',
+        bucketKey: 'exam_seat_assignments',
+        collectionName: 'exam_seat_assignments',
+        scopeSuffix: 'exam_seat_assignments',
+        getId: (docId, data) => String(data.id || docId),
+        itemId: (it) => it.id,
+        normalize: (_docId, data) => data as unknown as ExamSeatAssignment,
+        sortFn: (a, b) => a.studentFullName.localeCompare(b.studentFullName, 'ar'),
+      });
+      if (!disposed && epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
+        const deleted = readDeletedIds(DELETED_ASSIGNMENTS_KEY);
+        const filtered = list.filter((a) => !deleted.has(a.id));
+        saveOfflineExamSeatAssignments(filtered);
+        onData(filtered);
+      }
+    } catch {
+      // Keep local cache
+    } finally {
+      syncing = false;
+    }
+  };
+
+  void runSync();
+  const unsubMeta = subscribeToSyncMeta(() => {
+    void runSync();
+  });
+
+  return () => {
+    disposed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(SEATING_ASSIGNMENTS_EVENT, onLocal);
+    }
+    unsubMeta();
+  };
+}
+
+/**
+ * Strictly student-only inquiry subscription:
+ * - Immediately emits [] and blocks any Firestore/cache access for 'parent' or 'guest'.
+ * - Fetches ONLY the signed-in student's own published assignments + published plan metadata.
+ */
+export function subscribeToStudentPublishedSeating(params: {
+  viewerRole: PortalEntryRole | 'student' | 'parent' | 'guest';
+  studentNationalId: string;
+  onData: (
+    results: Array<{
+      plan: ExamSeatingPlan;
+      assignment: ExamSeatAssignment;
+      hall: ExamHallTemplate | null;
+      occupiedSlotKeys: string[];
+    }>
+  ) => void;
+}): Unsubscribe {
+  if (!canViewerAccessExamSeatingInquiry(params.viewerRole)) {
+    params.onData([]);
+    return () => {};
+  }
+
+  const cleanNationalId = String(params.studentNationalId || '').trim();
+  if (!cleanNationalId) {
+    params.onData([]);
+    return () => {};
+  }
+
+  let disposed = false;
+  let currentPlans: ExamSeatingPlan[] = [];
+  let currentStudentAssignments: ExamSeatAssignment[] =
+    loadOfflineStudentExamSeatAssignments(cleanNationalId) ?? [];
+
+  const emitCombined = () => {
+    if (disposed) return;
+    const resolved = resolveStudentPublishedSeating({
+      viewerRole: params.viewerRole,
+      studentNationalId: cleanNationalId,
+      plans: currentPlans,
+      assignments: currentStudentAssignments,
+    });
+    params.onData(resolved);
+  };
+
+  const unsubPlans = subscribeToExamSeatingPlans(
+    (plans) => {
+      currentPlans = plans;
+      emitCombined();
+    },
+    { publishedOnly: true }
+  );
+
+  const fetchStudentOwnAssignments = async () => {
+    if (disposed || isClientOffline() || !auth.currentUser) {
+      // If locally cached on the same device (offline or test mode), also resolve from global offline store if strictly matching student's own published record
+      const fallbackAll = loadOfflineExamSeatAssignments();
+      if (Array.isArray(fallbackAll)) {
+        const own = fallbackAll.filter(
+          (a) =>
+            String(a?.studentNationalId || '').trim() === cleanNationalId &&
+            a.planStatus === 'published'
+        );
+        if (own.length > 0) {
+          currentStudentAssignments = own;
+          saveOfflineStudentExamSeatAssignments(cleanNationalId, own);
+        }
+      }
+      emitCombined();
+      return;
+    }
+
+    try {
+      const q = query(
+        collection(db, 'exam_seat_assignments'),
+        where('studentNationalId', '==', cleanNationalId),
+        where('planStatus', '==', 'published')
+      );
+      const snap = await resilientGetDocs(q);
+      if (disposed || !snap) return;
+      const list: ExamSeatAssignment[] = [];
+      snap.forEach((d) => {
+        list.push(d.data() as ExamSeatAssignment);
+      });
+      currentStudentAssignments = list;
+      saveOfflineStudentExamSeatAssignments(cleanNationalId, list);
+      emitCombined();
+    } catch {
+      // Fallback safely to student's local cache
+      emitCombined();
+    }
+  };
+
+  void fetchStudentOwnAssignments();
+  const unsubMeta = subscribeToSyncMeta(() => {
+    void fetchStudentOwnAssignments();
+  });
+
+  const onLocalChanged = () => {
+    void fetchStudentOwnAssignments();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener(SEATING_ASSIGNMENTS_EVENT, onLocalChanged);
+    window.addEventListener(SEATING_PLANS_EVENT, onLocalChanged);
+  }
+
+  return () => {
+    disposed = true;
+    unsubPlans();
+    unsubMeta();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(SEATING_ASSIGNMENTS_EVENT, onLocalChanged);
+      window.removeEventListener(SEATING_PLANS_EVENT, onLocalChanged);
+    }
+  };
+}
+
+// ============================================================================
+// ADMIN MUTATIONS (TEMPLATES, PLANS, ASSIGNMENTS, PUBLISHING)
+// ============================================================================
+
+export async function saveExamHallTemplate(
+  hall: ExamHallTemplate,
+  actor: Pick<AdminUser, 'username'>
+): Promise<ExamHallTemplate> {
+  const nowIso = new Date().toISOString();
+  const normalized: ExamHallTemplate = {
+    ...cloneHallTemplate(hall),
+    createdBy: hall.createdBy || actor.username,
+    createdAt: hall.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+  if (!normalized.examKind) {
+    delete normalized.examKind;
+  }
+
+  removeDeletedId(DELETED_HALLS_KEY, normalized.id);
+  const prev = loadOfflineExamHallTemplates() ?? [];
+  const next = mergeDeltaRecords({
+    localItems: prev,
+    deltaItems: [normalized],
+    getId: (h) => h.id,
+    sortFn: (a, b) => a.name.localeCompare(b.name, 'ar'),
+  });
+  saveOfflineExamHallTemplates(next);
+  dispatchSeatingEvent(SEATING_HALLS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(
+        setDoc(doc(db, 'exam_hall_templates', normalized.id), normalized)
+      );
+      await bumpSyncMetaSection('exam_seating');
+    } catch (err) {
+      if (!isFirestoreOfflineError(err) && isPermissionError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `exam_hall_templates/${normalized.id}`);
+      }
+    }
+  }
+  return normalized;
+}
+
+export async function deleteExamHallTemplate(hallId: string): Promise<void> {
+  addDeletedIds(DELETED_HALLS_KEY, [hallId]);
+  const prev = loadOfflineExamHallTemplates() ?? [];
+  saveOfflineExamHallTemplates(prev.filter((h) => h.id !== hallId));
+  dispatchSeatingEvent(SEATING_HALLS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(
+        deleteDoc(doc(db, 'exam_hall_templates', hallId))
+      );
+      await bumpSyncMetaSection('exam_seating', [hallId]);
+    } catch (err) {
+      if (!isFirestoreOfflineError(err) && isPermissionError(err)) {
+        handleFirestoreError(err, OperationType.DELETE, `exam_hall_templates/${hallId}`);
+      }
+    }
+  }
+}
+
+export function buildExamSeatingPlanId(
+  academicYearId: number,
+  examKind: ExamSeatingExamKind
+): string {
+  return `plan_y${academicYearId}_${examKind}`;
+}
+
+export function createInitialExamSeatingPlan(params: {
+  academicYearId: number;
+  examKind: ExamSeatingExamKind;
+  examId?: number | null;
+  examTitle?: string;
+  classes: SchoolClass[];
+  halls: ExamHallTemplate[];
+  actor: Pick<AdminUser, 'username'>;
+}): ExamSeatingPlan {
+  const nowIso = new Date().toISOString();
+  const eligible = filterEligibleClassesForExamSeating(params.classes, params.examKind);
+  const matchingHalls = filterHallsForDesignerExam(params.halls, params.examKind);
+  const hallSnapshots: Record<string, ExamHallTemplate> = {};
+  const participatingHallIds: string[] = [];
+  for (const h of matchingHalls) {
+    participatingHallIds.push(h.id);
+    hallSnapshots[h.id] = cloneHallTemplate(h);
+  }
+  return {
+    id: buildExamSeatingPlanId(params.academicYearId, params.examKind),
+    academicYearId: params.academicYearId,
+    examKind: params.examKind,
+    examId: params.examId ?? null,
+    examTitle:
+      params.examTitle ||
+      (params.examKind === 'midyear' ? 'امتحان نصف السنة' : 'الامتحان النهائي'),
+    eligibleClassIds: eligible.map((c) => c.id),
+    participatingHallIds,
+    hallSnapshots,
+    occupiedSlotKeysByHall: {},
+    seatNumberConfig: { ...DEFAULT_SEAT_NUMBER_CONFIG },
+    status: 'draft',
+    publishedAt: null,
+    publishedBy: null,
+    updatedBy: params.actor.username,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function saveExamSeatingPlan(
+  plan: ExamSeatingPlan,
+  actor: Pick<AdminUser, 'username'>
+): Promise<ExamSeatingPlan> {
+  const nowIso = new Date().toISOString();
+  const next: ExamSeatingPlan = {
+    ...plan,
+    updatedBy: actor.username,
+    updatedAt: nowIso,
+  };
+
+  removeDeletedId(DELETED_PLANS_KEY, next.id);
+  const prev = loadOfflineExamSeatingPlans() ?? [];
+  saveOfflineExamSeatingPlans(
+    mergeDeltaRecords({
+      localItems: prev,
+      deltaItems: [next],
+      getId: (p) => p.id,
+      sortFn: (a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+    })
+  );
+  dispatchSeatingEvent(SEATING_PLANS_EVENT);
+
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(
+        setDoc(doc(db, 'exam_seating_plans', next.id), next)
+      );
+      await bumpSyncMetaSection('exam_seating');
+    } catch (err) {
+      if (!isFirestoreOfflineError(err) && isPermissionError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `exam_seating_plans/${next.id}`);
+      }
+    }
+  }
+  return next;
+}
+
+/**
+ * Atomically saves the plan (including updated occupiedSlotKeysByHall) and syncs
+ * all changed/removed seat assignments for this plan across IndexedDB & Firestore.
+ */
+export async function commitPlanAndAssignments(params: {
+  plan: ExamSeatingPlan;
+  nextAssignments: ExamSeatAssignment[];
+  previousAssignments: ExamSeatAssignment[];
+  actor: Pick<AdminUser, 'username'>;
+}): Promise<{ plan: ExamSeatingPlan; assignments: ExamSeatAssignment[] }> {
+  const nowIso = new Date().toISOString();
+  const normalizedAssignments = params.nextAssignments.map((a) => ({
+    ...a,
+    planId: params.plan.id,
+    planStatus: params.plan.status,
+    examTitle: params.plan.examTitle,
+    updatedAt: a.updatedAt || nowIso,
+  }));
+
+  const nextIds = new Set(normalizedAssignments.map((a) => a.id));
+  const deletedIds = params.previousAssignments
+    .filter((a) => a.planId === params.plan.id && !nextIds.has(a.id))
+    .map((a) => a.id);
+
+  const nextPlan: ExamSeatingPlan = {
+    ...params.plan,
+    occupiedSlotKeysByHall: buildOccupiedSlotKeysByHall(normalizedAssignments),
+    updatedBy: params.actor.username,
+    updatedAt: nowIso,
+  };
+
+  // 1. Update local IndexedDB state cleanly
+  removeDeletedId(DELETED_PLANS_KEY, nextPlan.id);
+  for (const nid of nextIds) removeDeletedId(DELETED_ASSIGNMENTS_KEY, nid);
+  if (deletedIds.length > 0) addDeletedIds(DELETED_ASSIGNMENTS_KEY, deletedIds);
+
+  const prevPlans = loadOfflineExamSeatingPlans() ?? [];
+  saveOfflineExamSeatingPlans(
+    mergeDeltaRecords({
+      localItems: prevPlans,
+      deltaItems: [nextPlan],
+      getId: (p) => p.id,
+    })
+  );
+
+  const prevAllAssignments = loadOfflineExamSeatAssignments() ?? [];
+  const otherPlanAssignments = prevAllAssignments.filter((a) => a.planId !== nextPlan.id);
+  saveOfflineExamSeatAssignments([...otherPlanAssignments, ...normalizedAssignments]);
+
+  dispatchSeatingEvent(SEATING_PLANS_EVENT);
+  dispatchSeatingEvent(SEATING_ASSIGNMENTS_EVENT);
+
+  // 2. Persist to Firestore in batched chunks (<= 420 ops per batch)
+  if (auth.currentUser) {
+    try {
+      await firestoreCommitOfflineSafe(
+        setDoc(doc(db, 'exam_seating_plans', nextPlan.id), nextPlan)
+      );
+
+      type BatchOp =
+        | { kind: 'set'; item: ExamSeatAssignment }
+        | { kind: 'del'; id: string };
+      const ops: BatchOp[] = [
+        ...normalizedAssignments.map((item) => ({ kind: 'set' as const, item })),
+        ...deletedIds.map((id) => ({ kind: 'del' as const, id })),
+      ];
+
+      for (let i = 0; i < ops.length; i += 420) {
+        const chunk = ops.slice(i, i + 420);
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          const ref = doc(db, 'exam_seat_assignments', op.kind === 'set' ? op.item.id : op.id);
+          if (op.kind === 'set') {
+            batch.set(ref, op.item);
+          } else {
+            batch.delete(ref);
+          }
+        }
+        await firestoreCommitOfflineSafe(batch.commit());
+      }
+
+      await bumpSyncMetaSection('exam_seating', deletedIds);
+    } catch (err) {
+      if (!isFirestoreOfflineError(err) && isPermissionError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `exam_seating_plans/${nextPlan.id}`);
+      }
+    }
+  }
+
+  return { plan: nextPlan, assignments: normalizedAssignments };
+}
+
+export async function setExamSeatingPlanPublishStatus(params: {
+  plan: ExamSeatingPlan;
+  assignments: ExamSeatAssignment[];
+  nextStatus: ExamSeatingPlanStatus;
+  actor: Pick<AdminUser, 'username' | 'fullName'>;
+}): Promise<{ plan: ExamSeatingPlan; assignments: ExamSeatAssignment[] }> {
+  const nowIso = new Date().toISOString();
+  const updatedPlan: ExamSeatingPlan = {
+    ...params.plan,
+    status: params.nextStatus,
+    publishedAt: params.nextStatus === 'published' ? nowIso : null,
+    publishedBy:
+      params.nextStatus === 'published'
+        ? params.actor.fullName || params.actor.username
+        : null,
+    updatedBy: params.actor.username,
+    updatedAt: nowIso,
+  };
+
+  const updatedAssignments = params.assignments.map((a) => ({
+    ...a,
+    planStatus: params.nextStatus,
+    updatedAt: nowIso,
+  }));
+
+  return commitPlanAndAssignments({
+    plan: updatedPlan,
+    nextAssignments: updatedAssignments,
+    previousAssignments: params.assignments,
+    actor: params.actor,
+  });
+}

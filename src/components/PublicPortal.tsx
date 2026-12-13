@@ -6,13 +6,14 @@ import {
   CalendarX2,
   CheckCircle2,
   ChevronDown,
+  ClipboardCheck,
   Clock,
   Eye,
   EyeOff,
   GraduationCap,
-  KeyRound,
   Link2,
   Lock,
+  LogOut,
   MessageSquareWarning,
   Search,
   Send,
@@ -37,6 +38,19 @@ import {
   fetchGradesForStudentFromFirestore,
   getStudentFromFirestore,
 } from '../lib/firestoreService.ts';
+import {
+  clearAllLocalRoleCaches,
+  clearStoredParentSession,
+  getSectionSyncCursor,
+  getStoredParentSession,
+  saveStoredParentSession,
+  setSectionSyncCursor,
+} from '../lib/localDbCache.ts';
+import {
+  isClientOffline as isPortalOffline,
+} from '../lib/firebase.ts';
+import { shouldSyncSection } from '../lib/smartSyncEngine.ts';
+import { fetchSyncMetaFromFirestore, resetInMemorySyncMeta } from '../lib/syncMetaService.ts';
 import {
   loadOfflineStudentAttendance,
   loadOfflineStudentResults,
@@ -70,6 +84,7 @@ import { AccountChangeRequestModal } from './AccountChangeRequestModal.tsx';
 import { AttendanceReportCard } from './AttendanceReportCard.tsx';
 import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 import { SchoolInquiryBot } from './SchoolInquiryBot.tsx';
+import { StudentDailyEvaluationPanel } from './StudentDailyEvaluationPanel.tsx';
 import { BackgroundPickerButton } from './BackgroundPickerButton.tsx';
 import { useAppearance } from '../lib/appearanceContext.tsx';
 import {
@@ -143,8 +158,6 @@ export function PublicPortal({
     uid: string;
     idToken: string;
   } | null>(null);
-  const [requiresStaffRebindCode, setRequiresStaffRebindCode] = useState(false);
-  const [staffRebindCode, setStaffRebindCode] = useState('');
   const [firstTimeGoogleStep, setFirstTimeGoogleStep] = useState<{
     username: string;
     fullName: string;
@@ -156,6 +169,7 @@ export function PublicPortal({
 
   // Parent Direct Inquiry state (no account/Google needed)
   const [inquiryMode, setInquiryMode] = useState<'grades' | 'attendance'>('grades');
+  const [parentGradesSubTab, setParentGradesSubTab] = useState<'official' | 'daily_evaluation'>('official');
   const [inquiryCode, setInquiryCode] = useState('');
   const [examId, setExamId] = useState<string>('all');
   const [specificExamId, setSpecificExamId] = useState<string>(() =>
@@ -179,6 +193,7 @@ export function PublicPortal({
   } | null>(null);
   const [objectionNotices, setObjectionNotices] = useState<PublicObjectionNoticeItem[]>([]);
   const [resultYearId, setResultYearId] = useState<number | null>(null);
+  const [parentSessionActive, setParentSessionActive] = useState<boolean>(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [syncCategoryFilter] = useState<SyncEventCategory | 'all'>('all');
 
@@ -251,8 +266,7 @@ export function PublicPortal({
   };
 
   const completeStaffPasswordAndGoogleLogin = async (
-    gAuth: { email: string; uid: string; idToken: string },
-    secretCode?: string
+    gAuth: { email: string; uid: string; idToken: string }
   ) => {
     const data = await apiFetch<{ ok?: boolean; admin?: AdminUser; sessionToken?: string }>(
       '/api/admin/login',
@@ -264,7 +278,6 @@ export function PublicPortal({
           googleIdToken: gAuth.idToken,
           googleEmail: gAuth.email,
           googleUid: gAuth.uid,
-          ...(secretCode?.trim() ? { securityCode: secretCode.trim() } : {}),
         }),
       }
     );
@@ -294,13 +307,8 @@ export function PublicPortal({
       const gRes = await googleAdminGateSignIn();
       const chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
       setPendingStaffGoogle(chosen);
-      setRequiresStaffRebindCode(false);
-      setStaffRebindCode('');
       await completeStaffPasswordAndGoogleLogin(chosen);
     } catch (err: any) {
-      if (err instanceof ApiError && err.data?.requiresSecretCode) {
-        setRequiresStaffRebindCode(true);
-      }
       const msg = String(err?.message || '');
       if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
         setStaffNotice(
@@ -320,32 +328,6 @@ export function PublicPortal({
     setStaffNotice(null);
     setStaffBusy(true);
     try {
-      if (requiresStaffRebindCode) {
-        if (pendingStaffGoogle) {
-          await completeStaffPasswordAndGoogleLogin(pendingStaffGoogle, staffRebindCode);
-          return;
-        }
-        const activeEmail = getCurrentFirebaseGoogleEmail();
-        if (activeEmail) {
-          await apiFetch<{ ok?: boolean; admin?: AdminUser; sessionToken?: string }>(
-            '/api/admin/login',
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                username: staffUsername.trim(),
-                password: staffPassword,
-                activeGoogleEmail: activeEmail,
-                securityCode: staffRebindCode.trim(),
-              }),
-            }
-          ).then((data) => {
-            if (data.sessionToken) setAdminSessionToken(data.sessionToken);
-            if (data.admin) onAdminLogin?.(data.admin);
-          });
-          return;
-        }
-      }
-
       const activeGoogleEmail = getCurrentFirebaseGoogleEmail();
       const preCheck = await apiFetch<{
         ok?: boolean;
@@ -401,9 +383,6 @@ export function PublicPortal({
       }
     } catch (err: any) {
       setStaffNotice(null);
-      if (err instanceof ApiError && err.data?.requiresSecretCode) {
-        setRequiresStaffRebindCode(true);
-      }
       const msg = String(err?.message || '');
       if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
         setStaffNotice(
@@ -415,10 +394,6 @@ export function PublicPortal({
     } finally {
       setStaffBusy(false);
     }
-  };
-
-  const handlePickDifferentStaffGoogle = async () => {
-    await runGoogleSelectAndCompleteStaffLogin();
   };
 
   const handleStaffGoogleDirectLogin = async () => {
@@ -551,7 +526,23 @@ export function PublicPortal({
 
       if (data.mode === 'all' && data.allReport) {
         setAllReport(data.allReport);
-        saveOfflineStudentResults(code, selectedYearId, targetExamValue, data);
+        saveOfflineStudentResults(code, data.yearId ?? selectedYearId, targetExamValue, data);
+        saveStoredParentSession({
+          inquiryCode: code,
+          studentName: data.allReport.student.fullName,
+          className: data.allReport.student.className,
+          sectionName: data.allReport.student.sectionName,
+          mode: 'grades',
+          examId: 'all',
+          yearId: data.yearId ?? selectedYearId ?? null,
+          savedAt: new Date().toISOString(),
+          persistent: true,
+        });
+        void fetchSyncMetaFromFirestore().then((meta) => {
+          const ts = meta.sections.grades || meta.updatedAt || new Date().toISOString();
+          setSectionSyncCursor('grades', ts, `parent:${code}`);
+        });
+        setParentSessionActive(true);
       } else if (data.mode === 'registered_no_grades' && data.student) {
         setRegisteredStudentInfo({
           fullName: data.student.fullName,
@@ -563,10 +554,39 @@ export function PublicPortal({
             data.message ||
             'تم التحقق من تسجيل الطالب في Cloud Firestore، ولم تُنشر درجات لهذا الامتحان بعد.',
         });
+        saveStoredParentSession({
+          inquiryCode: code,
+          studentName: data.student.fullName,
+          className: data.student.className,
+          sectionName: data.student.sectionName,
+          mode: 'grades',
+          examId: isAll ? 'all' : targetExamValue,
+          yearId: data.yearId ?? selectedYearId ?? null,
+          savedAt: new Date().toISOString(),
+          persistent: true,
+        });
+        setParentSessionActive(true);
       } else if (data.report) {
+        const resolvedExamId = data.examId ?? (isAll ? null : Number(targetExamValue));
         setReport(data.report);
-        setReportExamId(data.examId ?? (isAll ? null : Number(targetExamValue)));
-        saveOfflineStudentResults(code, selectedYearId, targetExamValue, data);
+        setReportExamId(resolvedExamId);
+        saveOfflineStudentResults(code, data.yearId ?? selectedYearId, targetExamValue, data);
+        saveStoredParentSession({
+          inquiryCode: code,
+          studentName: data.report.student.fullName,
+          className: data.report.student.className,
+          sectionName: data.report.student.sectionName,
+          mode: 'grades',
+          examId: isAll ? 'all' : targetExamValue,
+          yearId: data.yearId ?? selectedYearId ?? null,
+          savedAt: new Date().toISOString(),
+          persistent: true,
+        });
+        void fetchSyncMetaFromFirestore().then((meta) => {
+          const ts = meta.sections.grades || meta.updatedAt || new Date().toISOString();
+          setSectionSyncCursor('grades', ts, `parent:${code}`);
+        });
+        setParentSessionActive(true);
       } else {
         setError('لا توجد نتائج منشورة مطابقة للبيانات المدخلة.');
       }
@@ -576,12 +596,14 @@ export function PublicPortal({
         setObjectionNotices(cached.objectionNotices || []);
         if (cached.mode === 'all' && cached.allReport) {
           setAllReport(cached.allReport);
+          setParentSessionActive(true);
           setLoading(false);
           return;
         }
         if (cached.report) {
           setReport(cached.report);
           setReportExamId(cached.examId ?? (isAll ? null : Number(targetExamValue)));
+          setParentSessionActive(true);
           setLoading(false);
           return;
         }
@@ -601,7 +623,7 @@ export function PublicPortal({
               const avg = Number((totalScore / examGrades.length).toFixed(2));
               const scoreRating = (val: number) =>
                 val >= 90 ? 'امتياز' : val >= 80 ? 'جيد جداً' : val >= 70 ? 'جيد' : val >= 60 ? 'متوسط' : val >= 50 ? 'مقبول' : 'راسب';
-              setReport({
+              const fallbackReport: PublicReportCard = {
                 schoolName: settings.schoolName,
                 republicHeader: settings.republicHeader,
                 ministryHeader: settings.ministryHeader,
@@ -641,8 +663,26 @@ export function PublicPortal({
                   average: avg,
                   overallRating: scoreRating(avg),
                 },
-              });
+              };
+              setReport(fallbackReport);
               setReportExamId(targetExId);
+              saveOfflineStudentResults(code, selectedYearId, targetExamValue, {
+                mode: 'single',
+                examId: targetExId,
+                report: fallbackReport,
+              });
+              saveStoredParentSession({
+                inquiryCode: code,
+                studentName: fsStudent.fullName,
+                className: fsStudent.className || '',
+                sectionName: fsStudent.sectionName || '',
+                mode: 'grades',
+                examId: targetExamValue,
+                yearId: selectedYearId ?? null,
+                savedAt: new Date().toISOString(),
+                persistent: true,
+              });
+              setParentSessionActive(true);
               return;
             }
           }
@@ -695,12 +735,28 @@ export function PublicPortal({
       });
       setAttendanceReport(data.report);
       setResultYearId(data.yearId ?? selectedYearId ?? null);
-      saveOfflineStudentAttendance(code, selectedYearId, data.report);
+      saveOfflineStudentAttendance(code, data.yearId ?? selectedYearId, data.report);
+      saveStoredParentSession({
+        inquiryCode: code,
+        studentName: data.report.student.fullName,
+        className: data.report.student.className,
+        sectionName: data.report.student.sectionName,
+        mode: 'attendance',
+        yearId: data.yearId ?? selectedYearId ?? null,
+        savedAt: new Date().toISOString(),
+        persistent: true,
+      });
+      void fetchSyncMetaFromFirestore().then((meta) => {
+        const ts = meta.sections.attendance || meta.updatedAt || new Date().toISOString();
+        setSectionSyncCursor('attendance', ts, `parent:${code}`);
+      });
+      setParentSessionActive(true);
     } catch (err: any) {
       const cachedAtt = loadOfflineStudentAttendance(code, selectedYearId);
       if (cachedAtt) {
         setAttendanceReport(cachedAtt);
         setResultYearId(selectedYearId ?? null);
+        setParentSessionActive(true);
         setLoading(false);
         return;
       }
@@ -714,7 +770,7 @@ export function PublicPortal({
           if (directDays > 0 || directLessons > 0 || publishedDaily.length > 0) {
             const convertedDays = Math.floor(directLessons / 4);
             const remainingLessons = directLessons % 4;
-            setAttendanceReport({
+            const fallbackAtt: PublicAttendanceReport = {
               schoolName: settings.schoolName,
               republicHeader: settings.republicHeader,
               ministryHeader: settings.ministryHeader,
@@ -767,7 +823,20 @@ export function PublicPortal({
                 draftDaysCount: 0,
                 days: [],
               },
+            };
+            setAttendanceReport(fallbackAtt);
+            saveOfflineStudentAttendance(code, selectedYearId, fallbackAtt);
+            saveStoredParentSession({
+              inquiryCode: code,
+              studentName: fsStudent.fullName,
+              className: fsStudent.className || '',
+              sectionName: fsStudent.sectionName || '',
+              mode: 'attendance',
+              yearId: selectedYearId ?? null,
+              savedAt: new Date().toISOString(),
+              persistent: true,
             });
+            setParentSessionActive(true);
             return;
           }
           setRegisteredStudentInfo({
@@ -787,6 +856,109 @@ export function PublicPortal({
     } finally {
       setLoading(false);
     }
+  };
+
+  const parentBootRestoredRef = useRef(false);
+  useEffect(() => {
+    if (parentBootRestoredRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('pub') || params.get('n')) return;
+    const savedParent = getStoredParentSession();
+    if (!savedParent || !savedParent.inquiryCode) return;
+    parentBootRestoredRef.current = true;
+
+    setEntryRole('parent');
+    setInquiryCode(savedParent.inquiryCode);
+    setInquiryMode(savedParent.mode || 'grades');
+    const restoredExam = savedParent.examId || 'all';
+    setExamId(restoredExam);
+    if (restoredExam !== 'all') {
+      setSpecificExamId(restoredExam);
+    }
+    setParentSessionActive(true);
+    if (savedParent.yearId && onSelectYear && savedParent.yearId !== selectedYearId) {
+      onSelectYear(savedParent.yearId);
+    }
+
+    if (savedParent.mode === 'attendance') {
+      const cachedAtt =
+        loadOfflineStudentAttendance(
+          savedParent.inquiryCode,
+          savedParent.yearId ?? selectedYearId
+        ) ??
+        loadOfflineStudentAttendance(savedParent.inquiryCode, savedParent.yearId) ??
+        loadOfflineStudentAttendance(savedParent.inquiryCode, null);
+      if (cachedAtt) {
+        setAttendanceReport(cachedAtt);
+        setResultYearId(savedParent.yearId ?? selectedYearId ?? null);
+      }
+      if (isPortalOffline() && cachedAtt) return;
+      void fetchSyncMetaFromFirestore().then((meta) => {
+        const localCur = getSectionSyncCursor('attendance', `parent:${savedParent.inquiryCode}`);
+        const hasLocal = Boolean(cachedAtt);
+        const changed =
+          !hasLocal ||
+          !localCur ||
+          shouldSyncSection({ remoteUpdatedAt: meta.sections.attendance, localCursor: localCur, hasLocalData: hasLocal }) ||
+          shouldSyncSection({ remoteUpdatedAt: meta.sections.students, localCursor: localCur, hasLocalData: hasLocal });
+        if (changed) {
+          void runAttendanceInquiry(savedParent.inquiryCode);
+        }
+      });
+    } else {
+      const cachedRes =
+        loadOfflineStudentResults(
+          savedParent.inquiryCode,
+          savedParent.yearId ?? selectedYearId,
+          restoredExam
+        ) ??
+        loadOfflineStudentResults(savedParent.inquiryCode, savedParent.yearId, restoredExam) ??
+        loadOfflineStudentResults(savedParent.inquiryCode, null, restoredExam);
+      if (cachedRes) {
+        setObjectionNotices(cachedRes.objectionNotices || []);
+        setResultYearId(savedParent.yearId ?? selectedYearId ?? null);
+        if (cachedRes.mode === 'all' && cachedRes.allReport) {
+          setAllReport(cachedRes.allReport);
+        } else if (cachedRes.report) {
+          setReport(cachedRes.report);
+          setReportExamId(cachedRes.examId ?? (restoredExam === 'all' ? null : Number(restoredExam)));
+        }
+      }
+      if (isPortalOffline() && cachedRes) return;
+      void fetchSyncMetaFromFirestore().then((meta) => {
+        const localCur = getSectionSyncCursor('grades', `parent:${savedParent.inquiryCode}`);
+        const hasLocal = Boolean(cachedRes);
+        const changed =
+          !hasLocal ||
+          !localCur ||
+          shouldSyncSection({ remoteUpdatedAt: meta.sections.grades, localCursor: localCur, hasLocalData: hasLocal }) ||
+          shouldSyncSection({ remoteUpdatedAt: meta.sections.students, localCursor: localCur, hasLocalData: hasLocal }) ||
+          shouldSyncSection({ remoteUpdatedAt: meta.sections.structure, localCursor: localCur, hasLocalData: hasLocal }) ||
+          shouldSyncSection({ remoteUpdatedAt: meta.sections.settings, localCursor: localCur, hasLocalData: hasLocal });
+        if (changed) {
+          void runInquiry(savedParent.inquiryCode, restoredExam);
+        }
+      });
+    }
+  }, [onSelectYear, selectedYearId]);
+
+  const handleParentLogout = async () => {
+    clearStoredParentSession();
+    setParentSessionActive(false);
+    setInquiryCode('');
+    setReport(null);
+    setReportExamId(null);
+    setAllReport(null);
+    setAttendanceReport(null);
+    setRegisteredStudentInfo(null);
+    setParentGradesSubTab('official');
+    setObjectionNotices([]);
+    setShowObjectionForm(false);
+    setSyncNotice(null);
+    setError(null);
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    resetInMemorySyncMeta();
+    await clearAllLocalRoleCaches();
   };
 
   const silentRefreshActiveInquiry = useCallback(async () => {
@@ -1028,7 +1200,14 @@ export function PublicPortal({
   };
 
   const hasResultPanel = Boolean(
-    report || allReport || attendanceReport || registeredStudentInfo || error
+    report ||
+      allReport ||
+      attendanceReport ||
+      registeredStudentInfo ||
+      error ||
+      (inquiryMode === 'grades' &&
+        parentGradesSubTab === 'daily_evaluation' &&
+        inquiryCode.trim().length > 0)
   );
 
   return (
@@ -1045,8 +1224,8 @@ export function PublicPortal({
     >
       {/* Compact Institutional Header & Unified 4-Role Login Portal */}
       <section
-        className={`no-print relative bg-[#0B1F3A] text-white border-b-4 border-[#C59B27] ${
-          hasResultPanel ? '' : 'flex-1 flex flex-col justify-center pb-24 sm:pb-14'
+        className={`no-print relative bg-[#0B1F3A] text-white border-b border-[#C59B27]/50 ${
+          hasResultPanel ? '' : 'flex-1 flex flex-col justify-center pb-28 sm:pb-14'
         }`}
       >
         <div className="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-5">
@@ -1087,9 +1266,9 @@ export function PublicPortal({
 
           {/* Focal Unified 4-Role Entry Card */}
           <div id="results-portal" className="max-w-2xl mx-auto w-full">
-            <div className="w-full bg-white text-[#0F172A] rounded-2xl border border-slate-200 shadow-lg p-5 sm:p-6 space-y-4">
+            <div className="w-full bg-white dark:bg-slate-900 text-[#0F172A] dark:text-slate-100 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-lg p-5 sm:p-6 space-y-4">
               {/* 4-Role Selector */}
-              <div className="space-y-2 border-b border-slate-100 pb-3.5">
+              <div className="space-y-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
                 <div
                   role="tablist"
                   aria-label="تحديد صفة المستخدم"
@@ -1118,19 +1297,17 @@ export function PublicPortal({
                           setStaffError(null);
                           setStaffNotice(null);
                           setFirstTimeGoogleStep(null);
-                          setRequiresStaffRebindCode(false);
                           setPendingStaffGoogle(null);
-                          setStaffRebindCode('');
                         }}
-                        className={`min-h-[44px] flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold transition-all cursor-pointer ${
+                        className={`min-h-[44px] flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
                           isActive
                             ? 'bg-[#0B1F3A] text-white border-[#C59B27] shadow-sm'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                         }`}
                       >
                         <Icon
                           className={`w-4 h-4 shrink-0 ${
-                            isActive ? 'text-[#C59B27]' : 'text-[#1E4E8C]'
+                            isActive ? 'text-[#C59B27]' : 'text-[#1E4E8C] dark:text-[#C59B27]'
                           }`}
                         />
                         <span>{item.label}</span>
@@ -1143,7 +1320,7 @@ export function PublicPortal({
               {/* ROLE 1: STUDENT (National ID + Single Google Account Binding + Persistent Session) */}
               {entryRole === 'student' && (
                 <div className="space-y-4">
-                  <h2 className="font-display text-lg font-extrabold text-[#0B1F3A]">
+                  <h2 className="font-display text-lg font-extrabold text-[#0B1F3A] dark:text-white">
                     دخول الطالب
                   </h2>
 
@@ -1206,11 +1383,23 @@ export function PublicPortal({
                 {entryRole === 'parent' && (
                   <div className="space-y-4">
                     <div className="space-y-2.5">
-                      <h2 className="font-display text-lg font-extrabold text-[#0B1F3A]">
-                        {inquiryMode === 'attendance'
-                          ? 'استعلام ولي الأمر: الغيابات والإنذارات'
-                          : 'استعلام ولي الأمر'}
-                      </h2>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="font-display text-lg font-extrabold text-[#0B1F3A]">
+                          {inquiryMode === 'attendance'
+                            ? 'استعلام ولي الأمر: الغيابات والإنذارات'
+                            : 'استعلام ولي الأمر'}
+                        </h2>
+                        {(parentSessionActive || report || allReport || attendanceReport || registeredStudentInfo) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleParentLogout()}
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-extrabold transition-colors cursor-pointer"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>تسجيل الخروج</span>
+                          </button>
+                        )}
+                      </div>
                       <div
                         role="tablist"
                         aria-label="نوع الاستعلام"
@@ -1382,6 +1571,7 @@ export function PublicPortal({
                               disabled={loading}
                               onClick={() => {
                                 setSyncNotice(null);
+                                setParentGradesSubTab('official');
                                 setExamId('all');
                                 void runInquiry(inquiryCode, 'all');
                               }}
@@ -1396,6 +1586,7 @@ export function PublicPortal({
                               disabled={loading || !specificExamId}
                               onClick={() => {
                                 setSyncNotice(null);
+                                setParentGradesSubTab('official');
                                 const target = specificExamId || (exams[0] ? String(exams[0].id) : '');
                                 if (target) {
                                   setExamId(target);
@@ -1410,6 +1601,24 @@ export function PublicPortal({
                               </span>
                             </button>
                           </div>
+
+                          <button
+                            type="button"
+                            disabled={!inquiryCode.trim()}
+                            onClick={() => {
+                              setError(null);
+                              setParentGradesSubTab('daily_evaluation');
+                              window.requestAnimationFrame(() => {
+                                document
+                                  .getElementById('parent-grades-section')
+                                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              });
+                            }}
+                            className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[#0B1F3A] font-extrabold text-xs sm:text-sm rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
+                            <span>عرض التقييم اليومي للطالب</span>
+                          </button>
                         </div>
                       ) : (
                         <button
@@ -1459,10 +1668,8 @@ export function PublicPortal({
                             value={staffUsername}
                             onChange={(e) => {
                               setStaffUsername(e.target.value);
-                              setRequiresStaffRebindCode(false);
                               setFirstTimeGoogleStep(null);
                               setPendingStaffGoogle(null);
-                              setStaffRebindCode('');
                             }}
                             placeholder="username"
                             className="w-full min-h-[44px] px-4 py-2 pr-10 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] bg-white"
@@ -1510,23 +1717,23 @@ export function PublicPortal({
                         </div>
                       </div>
 
-                      {firstTimeGoogleStep && !requiresStaffRebindCode && (
-                        <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 space-y-2.5">
+                      {firstTimeGoogleStep && (
+                        <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 space-y-2.5">
                           <div className="space-y-1">
-                            <p className="text-xs font-extrabold text-[#0B1F3A]">
+                            <p className="text-xs font-extrabold text-[#0B1F3A] dark:text-white">
                               ربط حساب Google (مطلوب عند أول تسجيل دخول فقط)
                             </p>
-                            <p className="text-[11px] text-slate-600 leading-relaxed">
-                              مرحباً <strong className="text-[#0B1F3A]">{firstTimeGoogleStep.fullName}</strong>، لإتمام تسجيل الدخول لأول مرة يرجى اختيار حساب Google الخاص بك للمتابعة والربط الدائم.
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                              مرحباً <strong className="text-[#0B1F3A] dark:text-white">{firstTimeGoogleStep.fullName}</strong>، لإتمام تسجيل الدخول لأول مرة يرجى اختيار حساب Google الخاص بك للمتابعة والربط الدائم.
                             </p>
                           </div>
                           <button
                             type="button"
                             disabled={staffBusy}
                             onClick={() => void runGoogleSelectAndCompleteStaffLogin()}
-                            className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white font-bold text-xs sm:text-sm rounded-xl cursor-pointer disabled:opacity-50"
+                            className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white font-bold text-xs sm:text-sm rounded-xl whitespace-nowrap cursor-pointer disabled:opacity-50"
                           >
-                            <svg className="w-4 h-4 shrink-0 bg-white rounded-full p-0.5" viewBox="0 0 48 48" aria-hidden="true">
+                            <svg className="w-4 h-4 shrink-0 bg-white rounded-md p-0.5" viewBox="0 0 48 48" aria-hidden="true">
                               <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
                               <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
                               <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
@@ -1534,50 +1741,6 @@ export function PublicPortal({
                             </svg>
                             <span>عرض حسابات Google والمتابعة بالربط</span>
                           </button>
-                        </div>
-                      )}
-
-                      {requiresStaffRebindCode && (
-                        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5">
-                          {pendingStaffGoogle && (
-                            <div className="flex items-center justify-between gap-2 text-xs text-amber-950">
-                              <span>
-                                الحساب المختار:{' '}
-                                <strong dir="ltr" className="font-mono">
-                                  {pendingStaffGoogle.email}
-                                </strong>
-                              </span>
-                              <button
-                                type="button"
-                                disabled={staffBusy}
-                                onClick={() => void handlePickDifferentStaffGoogle()}
-                                className="font-extrabold text-[#1E4E8C] hover:underline cursor-pointer"
-                              >
-                                اختيار حساب آخر
-                              </button>
-                            </div>
-                          )}
-                          <div className="space-y-1">
-                            <label
-                              htmlFor="portal-staff-rebind-code"
-                              className="block text-xs font-extrabold text-[#0B1F3A]"
-                            >
-                              رمز الدخول الخاص لتغيير الحساب المرتبط
-                            </label>
-                            <div className="relative">
-                              <input
-                                id="portal-staff-rebind-code"
-                                type="password"
-                                dir="ltr"
-                                value={staffRebindCode}
-                                onChange={(e) => setStaffRebindCode(e.target.value)}
-                                placeholder="أدخل رمز الدخول الخاص"
-                                className="w-full min-h-[42px] px-3 py-2 pr-9 text-sm font-mono rounded-lg border border-amber-400 bg-white focus:border-[#0B1F3A]"
-                                required
-                              />
-                              <KeyRound className="w-4 h-4 text-amber-700 absolute right-3 top-3 pointer-events-none" />
-                            </div>
-                          </div>
                         </div>
                       )}
 
@@ -1600,11 +1763,7 @@ export function PublicPortal({
                       >
                         <Lock className="w-4 h-4 text-[#C59B27]" />
                         <span>
-                          {staffBusy
-                            ? 'جاري التحقق...'
-                            : requiresStaffRebindCode
-                              ? 'تأكيد الرمز وتغيير الربط والدخول'
-                              : 'تسجيل الدخول'}
+                          {staffBusy ? 'جاري التحقق...' : 'تسجيل الدخول'}
                         </span>
                       </button>
                       <p className="text-[11px] text-slate-500 text-center">
@@ -1705,8 +1864,72 @@ export function PublicPortal({
         </section>
       )}
 
+      {/* Parent Grades Sub-tab Switcher (Official Results vs Daily Evaluation) */}
+      {inquiryMode === 'grades' &&
+        inquiryCode.trim().length > 0 &&
+        (report || allReport || registeredStudentInfo || parentGradesSubTab === 'daily_evaluation') && (
+          <section
+            id="parent-grades-section"
+            aria-label="أقسام درجات ولي الأمر"
+            className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-6 scroll-mt-20"
+          >
+            <div className="bg-white border border-slate-200 rounded-2xl p-1.5 inline-flex flex-wrap items-center gap-1.5 shadow-xs">
+              <button
+                type="button"
+                onClick={() => setParentGradesSubTab('official')}
+                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
+                  parentGradesSubTab === 'official'
+                    ? 'bg-[#0B1F3A] text-white shadow-xs'
+                    : 'text-[#0B1F3A] hover:bg-slate-100'
+                }`}
+              >
+                <BookOpen className="w-4 h-4 text-[#C59B27]" />
+                <span>كشف الدرجات الرسمي</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setParentGradesSubTab('daily_evaluation')}
+                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
+                  parentGradesSubTab === 'daily_evaluation'
+                    ? 'bg-[#0B1F3A] text-white shadow-xs'
+                    : 'text-[#0B1F3A] hover:bg-slate-100'
+                }`}
+              >
+                <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
+                <span>التقييم اليومي</span>
+              </button>
+            </div>
+          </section>
+        )}
+
+      {/* Parent Daily Evaluation View */}
+      {inquiryMode === 'grades' &&
+        parentGradesSubTab === 'daily_evaluation' &&
+        inquiryCode.trim().length > 0 && (
+          <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6">
+            <StudentDailyEvaluationPanel
+              studentNationalId={inquiryCode.trim()}
+              studentName={
+                report?.student.fullName ||
+                allReport?.student.fullName ||
+                registeredStudentInfo?.fullName
+              }
+              academicYearId={resultYearId ?? selectedYearId}
+              academicYearLabel={
+                academicYears.find((y) => y.id === (resultYearId ?? selectedYearId))?.name ??
+                settings.academicYear
+              }
+              viewerMode="parent"
+            />
+          </section>
+        )}
+
       {/* Registered Student Verification Card (no published grades yet) */}
-      {registeredStudentInfo && !report && !allReport && !attendanceReport && (
+      {parentGradesSubTab === 'official' &&
+        registeredStudentInfo &&
+        !report &&
+        !allReport &&
+        !attendanceReport && (
         <section
           aria-label="بطاقة التحقق من تسجيل الطالب"
           className="no-print max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8"
@@ -1745,7 +1968,7 @@ export function PublicPortal({
       )}
 
       {/* Rendered Individual Report Card */}
-      {report && (
+      {parentGradesSubTab === 'official' && report && (
         <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8 print:p-0 print:m-0 print:max-w-none">
           <ReportCard
             report={report}
@@ -1770,7 +1993,7 @@ export function PublicPortal({
         </section>
       )}
 
-      {allReport && (
+      {parentGradesSubTab === 'official' && allReport && (
         <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8 print:p-0 print:m-0 print:max-w-none">
           <AllResultsReportCard
             allReport={allReport}

@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   HOME_POST_CATEGORIES,
+  OTHER_HOME_CATEGORY,
   SCHOOL_SIGNATURE,
   canManageHomePost,
   canViewerSeeHomePost,
   getAllowedTeacherScopes,
+  getHomePostCategoryMeta,
   normalizeHomePostCategory,
   resolveAuthorSignature,
   validateAndNormalizeHomeAudience,
@@ -27,9 +29,31 @@ const sections = [
 
 test('categories, optional custom title, and flexible text/file/voice combinations validate accurately', () => {
   assert.deepEqual(HOME_POST_CATEGORIES, ['مهم', 'تنبيه', 'تنويه', 'عاجل', 'إعلان', 'عطلة رسمية']);
+  assert.equal(OTHER_HOME_CATEGORY, 'أخرى');
   assert.equal(normalizeHomePostCategory('عاجل'), 'عاجل');
   assert.equal(normalizeHomePostCategory('urgent'), 'عاجل');
   assert.equal(normalizeHomePostCategory('holiday'), 'إعلان');
+  assert.equal(normalizeHomePostCategory('تعليمات خاصة'), 'تعليمات خاصة');
+
+  // Empty "أخرى" custom category rejected
+  const missingCustomCat = validateHomePostInput({
+    category: 'أخرى',
+    customCategory: '   ',
+    body: 'يرجى الانتباه',
+  });
+  assert.equal(missingCustomCat.valid, false);
+
+  // Valid "أخرى" custom category preserved as category + fallback title
+  const validCustomCat = validateHomePostInput({
+    category: 'أخرى',
+    customCategory: 'تعليمات خاصة',
+    customTitle: '',
+    body: 'إحضار الهوية المدرسية',
+  });
+  assert.equal(validCustomCat.valid, true);
+  assert.equal(validCustomCat.category, 'تعليمات خاصة');
+  assert.equal(validCustomCat.resolvedTitle, 'تعليمات خاصة');
+  assert.equal(getHomePostCategoryMeta('تعليمات خاصة').label, 'تعليمات خاصة');
 
   // Empty post rejected
   const emptyCheck = validateHomePostInput({ category: 'تنبيه', customTitle: '', body: '' });

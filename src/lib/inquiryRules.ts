@@ -533,3 +533,95 @@ export function validateStaffDirectMessageInput(params: {
   return { valid: true, cleanTitle, cleanText };
 }
 
+export interface StaffClassOption {
+  classId: number;
+  className: string;
+  studentCount: number;
+}
+
+export interface StaffSectionOption {
+  sectionId: number;
+  sectionName: string;
+  studentCount: number;
+}
+
+export function getStaffStudentClassOptions(
+  eligibleStudents: StaffEligibleStudentItem[],
+  classes?: Array<Pick<SchoolClass, 'id' | 'name' | 'displayOrder'>>
+): StaffClassOption[] {
+  const orderMap = new Map(
+    (classes || []).map((c) => [Number(c.id), Number(c.displayOrder || c.id)])
+  );
+  const byClass = new Map<number, StaffClassOption>();
+
+  for (const st of eligibleStudents) {
+    const cid = Number(st.classId);
+    const existing = byClass.get(cid);
+    if (existing) {
+      existing.studentCount += 1;
+    } else {
+      byClass.set(cid, {
+        classId: cid,
+        className: st.className,
+        studentCount: 1,
+      });
+    }
+  }
+
+  return Array.from(byClass.values()).sort((a, b) => {
+    const oa = orderMap.get(a.classId) ?? a.classId;
+    const ob = orderMap.get(b.classId) ?? b.classId;
+    if (oa !== ob) return oa - ob;
+    return a.className.localeCompare(b.className, 'ar');
+  });
+}
+
+export function getStaffStudentSectionOptions(
+  eligibleStudents: StaffEligibleStudentItem[],
+  selectedClassId: number | string | null | undefined
+): StaffSectionOption[] {
+  const cid = Number(selectedClassId);
+  if (!cid) return [];
+
+  const bySection = new Map<number, StaffSectionOption>();
+  for (const st of eligibleStudents) {
+    if (Number(st.classId) !== cid) continue;
+    const sid = Number(st.sectionId);
+    const existing = bySection.get(sid);
+    if (existing) {
+      existing.studentCount += 1;
+    } else {
+      bySection.set(sid, {
+        sectionId: sid,
+        sectionName: st.sectionName,
+        studentCount: 1,
+      });
+    }
+  }
+
+  return Array.from(bySection.values()).sort(
+    (a, b) => a.sectionName.localeCompare(b.sectionName, 'ar') || a.sectionId - b.sectionId
+  );
+}
+
+export function getStudentsForSelectedClassAndSection(params: {
+  eligibleStudents: StaffEligibleStudentItem[];
+  classId: number | string | null | undefined;
+  sectionId: number | string | null | undefined;
+  searchQuery?: string;
+}): StaffEligibleStudentItem[] {
+  const cid = Number(params.classId);
+  const sid = Number(params.sectionId);
+  if (!cid || !sid) return [];
+
+  const q = String(params.searchQuery || '').trim().toLowerCase();
+  return params.eligibleStudents
+    .filter((st) => {
+      if (Number(st.classId) !== cid || Number(st.sectionId) !== sid) return false;
+      if (!q) return true;
+      const hay = `${st.studentFullName} ${st.studentNationalId} ${st.linkedGoogleEmail || ''}`.toLowerCase();
+      return hay.includes(q);
+    })
+    .sort((a, b) => a.studentFullName.localeCompare(b.studentFullName, 'ar'));
+}
+

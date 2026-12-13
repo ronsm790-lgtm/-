@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminDashboard } from './components/AdminDashboard.tsx';
 import { AdminLogin } from './components/AdminLogin.tsx';
 import { AppearanceSidebarDrawer } from './components/AppearanceSidebarDrawer.tsx';
@@ -26,6 +26,11 @@ import {
   testFirestoreConnection,
 } from './lib/firebase.ts';
 import { fetchPublicBootstrapFromFirestore } from './lib/firestoreService.ts';
+import {
+  clearAllLocalRoleCaches,
+  hydrateLocalDbCache,
+} from './lib/localDbCache.ts';
+import { resetInMemorySyncMeta } from './lib/syncMetaService.ts';
 import {
   clearOfflineAdminSession,
   loadOfflineAdminSession,
@@ -150,49 +155,54 @@ function AppShell() {
     const unsubToken = initFirebaseIdTokenSync();
 
     (async () => {
-      const currentToken = getAdminSessionToken();
-      if (isClientOffline()) {
-        const cachedAdmin = loadOfflineAdminSession(currentToken);
-        if (cachedAdmin) {
-          setAdmin(cachedAdmin);
-          if (window.location.pathname.startsWith('/admin')) {
-            setView('admin');
-          }
-        }
+      await hydrateLocalDbCache();
+
+      const restoredStudent = getStoredStudentSession();
+      if (restoredStudent) {
+        setStudentSession(restoredStudent);
       }
-      await loadPublicBootstrap();
-      try {
-        const me = await apiFetch<{ authenticated: boolean; admin: AdminUser }>(
-          '/api/admin/me'
-        );
-        if (me.authenticated && me.admin) {
-          setAdmin(me.admin);
-          saveOfflineAdminSession(me.admin, currentToken);
-          if (window.location.pathname.startsWith('/admin')) {
-            setView('admin');
-          }
-        } else if (isClientOffline()) {
-          const cachedAdmin = loadOfflineAdminSession(currentToken);
-          if (cachedAdmin) {
-            setAdmin(cachedAdmin);
-            if (window.location.pathname.startsWith('/admin')) {
-              setView('admin');
-            }
-          }
+
+      const currentToken = getAdminSessionToken();
+      const cachedAdmin = currentToken ? loadOfflineAdminSession(currentToken) : null;
+      const searchParams = new URLSearchParams(window.location.search);
+      const hasSharedPubParam = searchParams.has('pub') || searchParams.has('n');
+
+      if (cachedAdmin) {
+        setAdmin(cachedAdmin);
+        if (!hasSharedPubParam) {
+          setView('admin');
         }
-      } catch {
-        const cachedAdmin = isClientOffline() ? loadOfflineAdminSession(currentToken) : null;
-        if (cachedAdmin) {
-          setAdmin(cachedAdmin);
-          if (window.location.pathname.startsWith('/admin')) {
-            setView('admin');
-          }
-        } else {
-          setAdmin(null);
-        }
-      } finally {
+        setBootLoading(false);
+      } else if (restoredStudent) {
         setBootLoading(false);
       }
+
+      await loadPublicBootstrap();
+
+      if (!isClientOffline()) {
+        try {
+          const me = await apiFetch<{ authenticated: boolean; admin: AdminUser }>(
+            '/api/admin/me'
+          );
+          if (me.authenticated && me.admin) {
+            setAdmin(me.admin);
+            saveOfflineAdminSession(me.admin, currentToken || 'persistent_session');
+            if (!hasSharedPubParam) {
+              setView('admin');
+            }
+          } else if (me.authenticated === false && currentToken && !isClientOffline()) {
+            clearOfflineAdminSession();
+            setAdminSessionToken(null);
+            setAdmin(null);
+            if (window.location.pathname.startsWith('/admin')) {
+              setView('login');
+            }
+          }
+        } catch {
+          // Transient error: preserve persistent cached admin session
+        }
+      }
+      setBootLoading(false);
     })();
 
     return () => {
@@ -221,11 +231,15 @@ function AppShell() {
           '/api/admin/refresh-session',
           { method: 'POST' }
         );
+        const token = res.sessionToken || getAdminSessionToken();
         if (res.sessionToken) {
           setAdminSessionToken(res.sessionToken);
         }
+        if (res.admin) {
+          saveOfflineAdminSession(res.admin, token);
+        }
       } catch {
-        // handled by next authenticated API call if expired
+        // persistent local session remains valid
       }
     }, 1000 * 60 * 30);
     return () => window.clearInterval(refreshTimer);
@@ -239,8 +253,22 @@ function AppShell() {
     [loadPublicBootstrap]
   );
 
-  const handleNavigate = (nextView: 'public' | 'login' | 'admin', sectionId?: string) => {
-    if (nextView === 'admin' && !admin) {
+  const selectedYearIdRef = useRef(selectedYearId);
+  selectedYearIdRef.current = selectedYearId;
+  const adminRef = useRef(admin);
+  adminRef.current = admin;
+
+  const handlePublicDataChanged = useCallback(() => {
+    void loadPublicBootstrap(selectedYearIdRef.current);
+  }, [loadPublicBootstrap]);
+
+  const handleAdminUpdated = useCallback((next: AdminUser) => {
+    saveOfflineAdminSession(next, getAdminSessionToken());
+    setAdmin(next);
+  }, []);
+
+  const handleNavigate = useCallback((nextView: 'public' | 'login' | 'admin', sectionId?: string) => {
+    if (nextView === 'admin' && !adminRef.current) {
       setView('login');
     } else {
       setView(nextView);
@@ -259,21 +287,33 @@ function AppShell() {
         window.history.pushState(null, '', '/admin');
       }
     }
-  };
+  }, []);
 
-  const handleLogout = async () => {
-    try {
-      await apiFetch('/api/admin/logout', { method: 'POST' });
-    } catch {
-      // ignore
-    }
+  const handleViewPublic = useCallback(() => {
+    handleNavigate('public');
+  }, [handleNavigate]);
+
+  const handleLogout = useCallback(async () => {
     clearOfflineAdminSession();
     setAdminSessionToken(null);
     setFirebaseIdToken(null);
     setAdmin(null);
     setView('public');
     window.history.replaceState(null, '', '/');
-  };
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    resetInMemorySyncMeta();
+    await clearAllLocalRoleCaches();
+    try {
+      await apiFetch('/api/admin/logout', { method: 'POST' });
+    } catch {
+      // ignore offline logout
+    }
+    try {
+      await googleWorkspaceSignOut();
+    } catch {
+      // ignore sign-out failure when offline
+    }
+  }, []);
 
   const handleStudentLogin = (session: StudentPersistentSession) => {
     saveStoredStudentSession(session);
@@ -284,16 +324,19 @@ function AppShell() {
     }
   };
 
-  const handleStudentLogout = async () => {
+  const handleStudentLogout = useCallback(async () => {
     clearStoredStudentSession();
     setStudentSession(null);
+    setView('public');
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    resetInMemorySyncMeta();
+    await clearAllLocalRoleCaches();
     try {
       await googleWorkspaceSignOut();
     } catch {
       // ignore sign-out failure when offline
     }
-    setView('public');
-  };
+  }, []);
 
   const isStudentSuperAppActive = Boolean(studentSession) && view === 'public';
   const homeBgStyle = resolveBackgroundStyle(
@@ -345,14 +388,11 @@ function AppShell() {
           <AdminDashboard
             admin={admin}
             settings={settings}
-            onAdminUpdated={(next) => {
-              saveOfflineAdminSession(next, getAdminSessionToken());
-              setAdmin(next);
-            }}
+            onAdminUpdated={handleAdminUpdated}
             onSettingsUpdated={setSettings}
-            onPublicDataChanged={() => loadPublicBootstrap(selectedYearId)}
+            onPublicDataChanged={handlePublicDataChanged}
             onLogout={handleLogout}
-            onViewPublic={() => handleNavigate('public')}
+            onViewPublic={handleViewPublic}
           />
         ) : isStudentSuperAppActive && studentSession ? (
           <StudentDashboard

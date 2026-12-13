@@ -25,9 +25,31 @@ import {
 } from './firestoreCrypto.ts';
 import { sortStudentsAlphabetically } from './gradeRules.ts';
 import {
-  DEFAULT_STAFF_GOOGLE_REBIND_SECRET,
-  validateNewRebindSecretCode,
-} from './staffAuthRules.ts';
+  getLocalBucketSync,
+  getLocalCacheEpoch,
+  getLocalKvSync,
+  getSectionSyncCursor,
+  hasAnyStoredRoleSession,
+  setLocalBucket,
+  setLocalKv,
+  setSectionSyncCursor,
+} from './localDbCache.ts';
+import {
+  loadOfflineAdminSession,
+  loadOfflineScopedData,
+  saveOfflineScopedData,
+} from './offlineCache.ts';
+import {
+  collectDeletedIdsSince,
+  mergeDeltaRecords,
+  shouldSyncSection,
+} from './smartSyncEngine.ts';
+import {
+  bumpSyncMetaSection,
+  bumpSyncMetaSections,
+  fetchSyncMetaFromFirestore,
+  syncCollectionWithDelta,
+} from './syncMetaService.ts';
 import type {
   AcademicYear,
   AdminNote,
@@ -447,15 +469,38 @@ function serializeStructureForFirestore(structure: StoredStructure): string {
 let structureInitPromise: Promise<StoredStructure> | null = null;
 
 export async function loadSchoolStructure(): Promise<StoredStructure> {
-  const snap = await resilientGetDoc(doc(db, 'school_state', 'structure')).catch(() => null);
-  if (snap?.exists()) {
-    const rawJson = String((snap.data() as Record<string, unknown>)?.payloadJson || '');
-    if (rawJson) {
-      const parsed = normalizeStructurePayload(rawJson);
-      if (parsed && parsed.years.length > 0 && parsed.classes.length > 0) {
-        return parsed;
+  const cached = getLocalKvSync<StoredStructure>('school_structure_v1');
+  const localCursor = getSectionSyncCursor('structure');
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.structure || '';
+    const needsSync = shouldSyncSection({
+      remoteUpdatedAt,
+      localCursor,
+      hasLocalData: Boolean(cached && cached.years?.length > 0 && cached.classes?.length > 0),
+    });
+
+    if (!needsSync && cached) {
+      return cached;
+    }
+
+    const snap = await resilientGetDoc(doc(db, 'school_state', 'structure')).catch(() => null);
+    if (snap?.exists()) {
+      const rawJson = String((snap.data() as Record<string, unknown>)?.payloadJson || '');
+      if (rawJson) {
+        const parsed = normalizeStructurePayload(rawJson);
+        if (parsed && parsed.years.length > 0 && parsed.classes.length > 0) {
+          setLocalKv('school_structure_v1', parsed);
+          setSectionSyncCursor('structure', remoteUpdatedAt || new Date().toISOString());
+          return parsed;
+        }
       }
     }
+  }
+
+  if (cached && cached.years?.length > 0 && cached.classes?.length > 0) {
+    return cached;
   }
 
   if (isClientOffline()) {
@@ -475,14 +520,18 @@ export async function loadSchoolStructure(): Promise<StoredStructure> {
 }
 
 export async function saveSchoolStructure(structure: StoredStructure): Promise<void> {
+  const now = new Date().toISOString();
+  setLocalKv('school_structure_v1', structure);
   await setDoc(
     doc(db, 'school_state', 'structure'),
     {
       payloadJson: serializeStructureForFirestore(structure),
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     },
     { merge: true }
   );
+  const nextMeta = await bumpSyncMetaSection('structure').catch(() => null);
+  setSectionSyncCursor('structure', nextMeta?.sections?.structure || now);
 }
 
 export function resolveYearFromStructure(
@@ -502,20 +551,41 @@ export function resolveYearFromStructure(
 // ============================================================================
 
 export async function loadSchoolSettings(): Promise<SchoolSettings> {
-  const snap = await resilientGetDoc(doc(db, 'school_state', 'settings')).catch(() => null);
-  if (!snap?.exists()) {
-    if (!isClientOffline()) {
+  const cached = getLocalKvSync<SchoolSettings>('school_settings_v1');
+  const localCursor = getSectionSyncCursor('settings');
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.settings || '';
+    const needsSync = shouldSyncSection({
+      remoteUpdatedAt,
+      localCursor,
+      hasLocalData: Boolean(cached),
+    });
+
+    if (!needsSync && cached) {
+      return { ...DEFAULT_SCHOOL_SETTINGS, ...cached };
+    }
+
+    const snap = await resilientGetDoc(doc(db, 'school_state', 'settings')).catch(() => null);
+    if (snap?.exists()) {
+      const merged = {
+        ...DEFAULT_SCHOOL_SETTINGS,
+        ...(snap.data() as Partial<SchoolSettings>),
+      };
+      setLocalKv('school_settings_v1', merged);
+      setSectionSyncCursor('settings', remoteUpdatedAt || new Date().toISOString());
+      return merged;
+    }
+
+    if (!cached) {
       await setDoc(doc(db, 'school_state', 'settings'), DEFAULT_SCHOOL_SETTINGS, { merge: true }).catch(
         () => {}
       );
     }
-    return { ...DEFAULT_SCHOOL_SETTINGS };
   }
-  const raw = snap.data() as Partial<SchoolSettings>;
-  return {
-    ...DEFAULT_SCHOOL_SETTINGS,
-    ...raw,
-  };
+
+  return cached ? { ...DEFAULT_SCHOOL_SETTINGS, ...cached } : { ...DEFAULT_SCHOOL_SETTINGS };
 }
 
 export async function saveSchoolSettings(next: SchoolSettings): Promise<SchoolSettings> {
@@ -523,10 +593,14 @@ export async function saveSchoolSettings(next: SchoolSettings): Promise<SchoolSe
     ...DEFAULT_SCHOOL_SETTINGS,
     ...next,
   };
+  const now = new Date().toISOString();
+  setLocalKv('school_settings_v1', clean);
   await setDoc(doc(db, 'school_state', 'settings'), {
     ...clean,
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
   });
+  const nextMeta = await bumpSyncMetaSection('settings').catch(() => null);
+  setSectionSyncCursor('settings', nextMeta?.sections?.settings || now);
   return clean;
 }
 
@@ -597,6 +671,7 @@ export async function listSyncEventsFromFirestore(options?: {
   limitCount?: number;
   publishedOnly?: boolean;
 }): Promise<SyncEvent[]> {
+  const epoch = getLocalCacheEpoch();
   const snap = await resilientGetDocs(collection(db, 'sync_events')).catch(() => null);
   if (!snap) return [];
   const all: SyncEvent[] = [];
@@ -634,7 +709,13 @@ export async function listSyncEventsFromFirestore(options?: {
   });
 
   filtered.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id - a.id);
-  return filtered.slice(0, options?.limitCount ?? 50);
+  if (epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
+    setLocalBucket('sync_events_v1', filtered, epoch);
+  }
+  if (options?.limitCount && Number.isFinite(options.limitCount)) {
+    return filtered.slice(0, options.limitCount);
+  }
+  return filtered;
 }
 
 export async function appendAuditLogToFirestore(params: {
@@ -657,9 +738,10 @@ export async function appendAuditLogToFirestore(params: {
   await setDoc(doc(db, 'audit_logs', String(id)), entry).catch(() => {});
 }
 
-export async function listAuditLogsFromFirestore(limitCount = 100): Promise<AuditLog[]> {
+export async function listAuditLogsFromFirestore(limitCount = Number.POSITIVE_INFINITY): Promise<AuditLog[]> {
+  const epoch = getLocalCacheEpoch();
   const snap = await resilientGetDocs(collection(db, 'audit_logs')).catch(() => null);
-  if (!snap) return [];
+  if (!snap) return getLocalBucketSync<AuditLog>('audit_logs_v1') ?? [];
   const logs: AuditLog[] = [];
   snap.forEach((d) => {
     const data = d.data() as Partial<AuditLog>;
@@ -675,7 +757,10 @@ export async function listAuditLogsFromFirestore(limitCount = 100): Promise<Audi
     });
   });
   logs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id - a.id);
-  return logs.slice(0, limitCount);
+  if (epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
+    setLocalBucket('audit_logs_v1', logs, epoch);
+  }
+  return Number.isFinite(limitCount) ? logs.slice(0, limitCount) : logs;
 }
 
 // ============================================================================
@@ -793,24 +878,51 @@ export function hydrateAdminForUi(
 }
 
 export async function listStoredAdmins(): Promise<StoredAdminRecord[]> {
-  await ensureInitialOwnerExists();
-  const snap = await resilientGetDocs(collection(db, 'school_admins')).catch(() => null);
-  const list: StoredAdminRecord[] = [];
-  if (!snap) return list;
-  snap.forEach((d) => {
-    list.push(normalizeAdminRecord(d.data() as Record<string, unknown>, d.id));
-  });
-  list.sort((a, b) => {
-    const order = (r: AdminRole) => (r === 'owner' ? 0 : r === 'supervisor' ? 1 : 2);
-    return order(a.role) - order(b.role) || a.id - b.id;
-  });
-  return list;
+  const epoch = getLocalCacheEpoch();
+  const cached = getLocalBucketSync<StoredAdminRecord>('school_admins_v1');
+  const localCursor = getSectionSyncCursor('admins');
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.admins || '';
+    if (
+      !shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: Boolean(cached && cached.length > 0),
+      }) &&
+      cached
+    ) {
+      return cached;
+    }
+    await ensureInitialOwnerExists();
+    const snap = await resilientGetDocs(collection(db, 'school_admins')).catch(() => null);
+    if (snap) {
+      const list: StoredAdminRecord[] = [];
+      snap.forEach((d) => {
+        list.push(normalizeAdminRecord(d.data() as Record<string, unknown>, d.id));
+      });
+      list.sort((a, b) => {
+        const order = (r: AdminRole) => (r === 'owner' ? 0 : r === 'supervisor' ? 1 : 2);
+        return order(a.role) - order(b.role) || a.id - b.id;
+      });
+      if (epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
+        setLocalBucket('school_admins_v1', list, epoch);
+        setSectionSyncCursor('admins', remoteUpdatedAt || new Date().toISOString(), 'global', epoch);
+      }
+      return list;
+    }
+  }
+  return cached ?? [];
 }
 
 export async function findStoredAdminByUsername(username: string): Promise<StoredAdminRecord | null> {
   await ensureInitialOwnerExists();
   const clean = username.trim().toLowerCase();
   if (!clean) return null;
+  const cachedList = getLocalBucketSync<StoredAdminRecord>('school_admins_v1');
+  if (isClientOffline() && cachedList) {
+    return cachedList.find((a) => a.username.toLowerCase() === clean) ?? null;
+  }
   const direct = await resilientGetDoc(doc(db, 'school_admins', clean)).catch(() => null);
   if (direct?.exists()) {
     return normalizeAdminRecord(direct.data() as Record<string, unknown>, direct.id);
@@ -854,6 +966,13 @@ export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> 
     },
     { merge: true }
   ).catch(() => {});
+
+  const prevAdmins = getLocalBucketSync<StoredAdminRecord>('school_admins_v1') ?? [];
+  const nextAdmins = prevAdmins
+    .filter((a) => a.username.toLowerCase() !== key)
+    .concat({ ...record, googleEmail: normalizedGoogleEmail });
+  setLocalBucket('school_admins_v1', nextAdmins);
+  void bumpSyncMetaSection('admins').catch(() => {});
 }
 
 export async function verifyAdminLogin(
@@ -869,32 +988,47 @@ export async function verifyAdminLogin(
 
 export async function createFirestoreSession(admin: StoredAdminRecord): Promise<string> {
   const token = `fsess_${generateRandomHex(24)}`;
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + 1000 * 60 * 60 * 24 * 7).toISOString();
+  const now = new Date().toISOString();
   await setDoc(doc(db, 'school_sessions', token), {
     token,
     username: admin.username,
     adminId: admin.id,
     role: admin.role,
-    createdAt: now.toISOString(),
-    expiresAt,
+    persistent: true,
+    createdAt: now,
+    expiresAt: '9999-12-31T23:59:59.000Z',
   });
-  await saveStoredAdmin({ ...admin, lastLoginAt: now.toISOString() });
+  await saveStoredAdmin({ ...admin, lastLoginAt: now });
   return token;
 }
 
 export async function resolveFirestoreSession(token: string | null): Promise<StoredAdminRecord | null> {
   if (!token) return null;
-  const snap = await resilientGetDoc(doc(db, 'school_sessions', token)).catch(() => null);
-  if (!snap?.exists()) return null;
-  const data = snap.data() as { username?: string; expiresAt?: string };
-  if (!data?.username) return null;
-  if (data.expiresAt && Date.parse(data.expiresAt) < Date.now()) {
-    if (!isClientOffline()) {
-      await deleteDoc(doc(db, 'school_sessions', token)).catch(() => {});
-    }
-    return null;
+  const offlineAdmin = loadOfflineAdminSession(token);
+  if (isClientOffline()) {
+    return offlineAdmin
+      ? {
+          ...offlineAdmin,
+          passwordSalt: '',
+          passwordHash: '',
+        }
+      : null;
   }
+
+  const snap = await resilientGetDoc(doc(db, 'school_sessions', token)).catch(() => null);
+  if (snap === null) {
+    // Transient network error: preserve persistent login cleanly from local cache
+    return offlineAdmin
+      ? {
+          ...offlineAdmin,
+          passwordSalt: '',
+          passwordHash: '',
+        }
+      : null;
+  }
+  if (!snap.exists()) return null;
+  const data = snap.data() as { username?: string };
+  if (!data?.username) return null;
   const admin = await findStoredAdminByUsername(data.username);
   if (!admin || !admin.isActive) return null;
   return admin;
@@ -1003,26 +1137,64 @@ export function normalizeStudentDoc(
 export async function listAllStudentsFromFirestore(
   structure?: StoredStructure
 ): Promise<Student[]> {
+  const epoch = getLocalCacheEpoch();
   const stStruct = structure || (await loadSchoolStructure());
+  const cached = getLocalBucketSync<Student>('all_students_v1');
+  const localCursor = getSectionSyncCursor('students');
+
+  if (isClientOffline()) {
+    return cached ?? [];
+  }
+
+  const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+  const remoteUpdatedAt = meta?.sections?.students || '';
+  const needsSync = shouldSyncSection({
+    remoteUpdatedAt,
+    localCursor,
+    hasLocalData: Boolean(cached),
+  });
+
+  if (!needsSync && cached) {
+    return cached;
+  }
+
+  const isDelta = Boolean(cached && localCursor);
   const studentMap = new Map<string, Student>();
+  const deletedCodes = isDelta
+    ? collectDeletedIdsSince(meta?.tombstones?.students, localCursor)
+    : new Set<string>();
+
+  if (cached && isDelta) {
+    for (const s of cached) {
+      if (!deletedCodes.has(s.inquiryCode)) {
+        studentMap.set(s.inquiryCode, s);
+      }
+    }
+  }
 
   try {
     const [studentsSnap, usersSnap] = await Promise.all([
-      resilientGetDocs(collection(db, 'students')).catch((err) => {
+      resilientGetDocs(
+        isDelta
+          ? query(collection(db, 'students'), where('updatedAt', '>', localCursor))
+          : collection(db, 'students')
+      ).catch((err) => {
         console.error('[StudentsQuery] Failed to fetch students collection:', err);
         return null;
       }),
-      resilientGetDocs(collection(db, 'users')).catch((err) => {
-        console.error('[StudentsQuery] Failed to fetch users collection:', err);
-        return null;
-      }),
+      isDelta
+        ? Promise.resolve(null)
+        : resilientGetDocs(collection(db, 'users')).catch((err) => {
+            console.error('[StudentsQuery] Failed to fetch users collection:', err);
+            return null;
+          }),
     ]);
 
     if (studentsSnap) {
       studentsSnap.forEach((d) => {
         const data = d.data() as Record<string, unknown>;
         const student = normalizeStudentDoc(d.id, data, stStruct);
-        if (student.inquiryCode) {
+        if (student.inquiryCode && !deletedCodes.has(student.inquiryCode)) {
           studentMap.set(student.inquiryCode, student);
         }
       });
@@ -1045,8 +1217,12 @@ export async function listAllStudentsFromFirestore(
     console.error('[StudentsQuery] General error listing all students from Firestore:', err);
   }
 
-  const list = Array.from(studentMap.values());
-  return sortStudentsAlphabetically(list);
+  const list = sortStudentsAlphabetically(Array.from(studentMap.values()));
+  if (epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
+    setLocalBucket('all_students_v1', list, epoch);
+    setSectionSyncCursor('students', remoteUpdatedAt || new Date().toISOString(), 'global', epoch);
+  }
+  return list;
 }
 
 export async function listYearStudentsFromFirestore(
@@ -1057,12 +1233,82 @@ export async function listYearStudentsFromFirestore(
   return all.filter((s) => s.academicYearId === yearId);
 }
 
+/**
+ * Fetches strictly a SINGLE student record by inquiryCode/nationalId without reading
+ * any other student's records (enforced for student & parent privacy).
+ */
+export async function getSingleStudentFromFirestore(
+  inquiryCode: string,
+  yearId?: number | null,
+  structure?: StoredStructure
+): Promise<Student | null> {
+  const code = String(inquiryCode || '').trim();
+  if (!code) return null;
+  const stStruct = structure || (await loadSchoolStructure());
+  const bucketKey = `scoped_student:${code}`;
+  const cached = getLocalKvSync<Student>(bucketKey);
+  const localCursor = getSectionSyncCursor('students', `student_${code}`);
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.students || '';
+    const deleted = collectDeletedIdsSince(meta?.tombstones?.students, localCursor);
+    if (deleted.has(code)) {
+      return null;
+    }
+
+    const needsSync = shouldSyncSection({
+      remoteUpdatedAt,
+      localCursor,
+      hasLocalData: Boolean(cached),
+    });
+
+    if (!needsSync && cached) {
+      if (!yearId || cached.academicYearId === yearId) return cached;
+      return cached;
+    }
+
+    const directSnap = await resilientGetDoc(doc(db, 'students', code)).catch(() => null);
+    if (directSnap?.exists()) {
+      const stu = normalizeStudentDoc(directSnap.id, directSnap.data() as Record<string, unknown>, stStruct);
+      setLocalKv(bucketKey, stu);
+      setSectionSyncCursor('students', remoteUpdatedAt || new Date().toISOString(), `student_${code}`);
+      return stu;
+    }
+
+    const qSnap = await resilientGetDocs(
+      query(collection(db, 'students'), where('inquiryCode', '==', code))
+    ).catch(() => null);
+    if (qSnap && !qSnap.empty) {
+      const d = qSnap.docs[0];
+      const stu = normalizeStudentDoc(d.id, d.data() as Record<string, unknown>, stStruct);
+      setLocalKv(bucketKey, stu);
+      setSectionSyncCursor('students', remoteUpdatedAt || new Date().toISOString(), `student_${code}`);
+      return stu;
+    }
+
+    const userSnap = await resilientGetDoc(doc(db, 'users', `student_${code}`)).catch(() => null);
+    if (userSnap?.exists()) {
+      const stu = normalizeStudentDoc(userSnap.id, userSnap.data() as Record<string, unknown>, stStruct);
+      setLocalKv(bucketKey, stu);
+      setSectionSyncCursor('students', remoteUpdatedAt || new Date().toISOString(), `student_${code}`);
+      return stu;
+    }
+  }
+
+  return cached ?? null;
+}
+
 export async function findStudentByInquiryCodeOrId(
   queryCodeOrId: string | number,
   yearId?: number | null,
   structure?: StoredStructure
 ): Promise<Student | null> {
   const stStruct = structure || (await loadSchoolStructure());
+  if (typeof queryCodeOrId === 'string' && queryCodeOrId.trim()) {
+    const single = await getSingleStudentFromFirestore(queryCodeOrId.trim(), yearId, stStruct);
+    if (single && (!yearId || single.academicYearId === yearId)) return single;
+  }
   const all = await listAllStudentsFromFirestore(stStruct);
   const candidates = yearId ? all.filter((s) => s.academicYearId === yearId) : all;
 
@@ -1200,7 +1446,20 @@ export async function upsertStudentDocInFirestore(params: {
     { merge: true }
   ).catch(() => {});
 
-  return normalizeStudentDoc(code, docPayload, stStruct);
+  const normalized = normalizeStudentDoc(code, docPayload, stStruct);
+  const cachedStudents = getLocalBucketSync<Student>('all_students_v1');
+  if (cachedStudents) {
+    const filtered = cachedStudents.filter(
+      (s) => s.inquiryCode !== code && (!prevCode || s.inquiryCode !== prevCode)
+    );
+    setLocalBucket('all_students_v1', sortStudentsAlphabetically([...filtered, normalized]));
+  }
+  await bumpSyncMetaSection(
+    'students',
+    prevCode && prevCode !== code ? [prevCode] : undefined
+  ).catch(() => {});
+
+  return normalized;
 }
 
 export async function deleteStudentCascadeFromFirestore(
@@ -1217,15 +1476,21 @@ export async function deleteStudentCascadeFromFirestore(
     resilientGetDocs(query(collection(db, 'objections'), where('inquiryCode', '==', code))),
   ]);
 
+  const deletedGradeIds = gradesSnap ? gradesSnap.docs.map((d) => String(deriveDeterministicStudentId(d.id))) : [];
+  const deletedDailyIds = dailySnap ? dailySnap.docs.map((d) => String(deriveDeterministicStudentId(d.id))) : [];
+
   const docsToDelete = [
     ...(gradesSnap ? gradesSnap.docs.map((d) => d.ref) : []),
     ...(dailySnap ? dailySnap.docs.map((d) => d.ref) : []),
     ...(objSnap ? objSnap.docs.map((d) => d.ref) : []),
   ];
+  const deletedDirectIds = [String(deriveDeterministicStudentId(code))];
   docsToDelete.push(doc(db, 'attendance_direct', code));
   if (academicYearId) {
     if (academicYearId > 1) {
-      docsToDelete.push(doc(db, 'attendance_direct', `y${academicYearId}_${code}`));
+      const yKey = `y${academicYearId}_${code}`;
+      docsToDelete.push(doc(db, 'attendance_direct', yKey));
+      deletedDirectIds.push(String(deriveDeterministicStudentId(yKey)));
     }
     docsToDelete.push(doc(db, 'grade6_qualifications', `${academicYearId}_${code}`));
   }
@@ -1235,6 +1500,19 @@ export async function deleteStudentCascadeFromFirestore(
     docsToDelete.slice(i, i + 400).forEach((ref) => batch.delete(ref));
     await batch.commit();
   }
+
+  const cachedStudents = getLocalBucketSync<Student>('all_students_v1');
+  if (cachedStudents) {
+    setLocalBucket(
+      'all_students_v1',
+      cachedStudents.filter((s) => s.inquiryCode !== code)
+    );
+  }
+  await bumpSyncMetaSections(['students', 'grades', 'attendance'], {
+    students: [code],
+    grades: deletedGradeIds,
+    attendance: [...deletedDailyIds, ...deletedDirectIds],
+  }).catch(() => {});
 }
 
 // ============================================================================
@@ -1245,61 +1523,107 @@ export async function listYearGradesFromFirestore(
   yearId: number,
   studentsByCode?: Map<string, Student>
 ): Promise<GradeRecord[]> {
-  let snap = null;
-  try {
-    snap = await resilientGetDocs(collection(db, 'grades'));
-  } catch (err) {
-    console.error('[GradesIntegration] Failed to fetch grades from Firestore:', err);
-    return [];
-  }
-  if (!snap) return [];
-
   const stuList = studentsByCode ? null : await listYearStudentsFromFirestore(yearId);
   const codeMap =
     studentsByCode || new Map((stuList || []).map((s) => [s.inquiryCode, s]));
 
-  const grades: GradeRecord[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as Record<string, unknown>;
-    const docYearId = Number(data.academicYearId) || 1;
-    if (docYearId !== yearId) return;
-
-    const code = String(data.inquiryCode || '').trim();
-    if (!code) {
-      console.warn(`[GradesIntegration] Warning: Grade document ${d.id} is missing inquiryCode:`, data);
-      return;
-    }
-
-    const stu = codeMap.get(code);
-    const studentId = stu?.id || (Number(data.studentId) || deriveDeterministicStudentId(code));
-    if (!studentId) return;
-
-    const subjectId = Number(data.subjectId);
-    const examId = Number(data.examId);
-    if (!Number.isInteger(subjectId) || !Number.isInteger(examId)) {
-      console.warn(`[GradesIntegration] Warning: Grade document ${d.id} has invalid subjectId or examId:`, data);
-      return;
-    }
-
-    grades.push({
-      id: deriveDeterministicStudentId(d.id),
-      academicYearId: docYearId,
-      studentId,
-      subjectId,
-      examId,
-      score:
-        data.score !== null && data.score !== undefined && data.score !== ''
-          ? Number(data.score)
-          : null,
-      status: (data.status as GradeStatus) || 'draft',
-      notes: String(data.notes || ''),
-      updatedBy: String(data.updatedBy || 'admin'),
-      updatedAt: String(data.updatedAt || new Date().toISOString()),
-      publishedAt: data.publishedAt ? String(data.publishedAt) : null,
-    });
+  const allGrades = await syncCollectionWithDelta<GradeRecord>({
+    section: 'grades',
+    bucketKey: 'all_grades_v1',
+    collectionName: 'grades',
+    getId: (docId) => String(deriveDeterministicStudentId(docId)),
+    itemId: (item) => item.id,
+    normalize: (docId, data) => {
+      const docYearId = Number(data.academicYearId) || 1;
+      const code = String(data.inquiryCode || '').trim();
+      if (!code) return null;
+      const stu = codeMap.get(code);
+      const studentId = stu?.id || (Number(data.studentId) || deriveDeterministicStudentId(code));
+      if (!studentId) return null;
+      const subjectId = Number(data.subjectId);
+      const examId = Number(data.examId);
+      if (!Number.isInteger(subjectId) || !Number.isInteger(examId)) return null;
+      return {
+        id: deriveDeterministicStudentId(docId),
+        academicYearId: docYearId,
+        studentId,
+        subjectId,
+        examId,
+        score:
+          data.score !== null && data.score !== undefined && data.score !== ''
+            ? Number(data.score)
+            : null,
+        status: (data.status as GradeStatus) || 'draft',
+        notes: String(data.notes || ''),
+        updatedBy: String(data.updatedBy || 'admin'),
+        updatedAt: String(data.updatedAt || new Date().toISOString()),
+        publishedAt: data.publishedAt ? String(data.publishedAt) : null,
+      };
+    },
   });
 
-  return grades;
+  return allGrades.filter((g) => g.academicYearId === yearId);
+}
+
+/**
+ * Student/Parent scoped grades query: reads ONLY this student's own grade docs
+ * when remote `grades` timestamp changed; serves 100% from IndexedDB otherwise.
+ */
+export async function listSingleStudentGradesFromFirestore(
+  yearId: number,
+  student: Student
+): Promise<GradeRecord[]> {
+  const code = student.inquiryCode.trim();
+  const bucketKey = `scoped_grades:${code}`;
+  const scopeSuffix = `student_${code}`;
+  const localItems = getLocalBucketSync<GradeRecord>(bucketKey);
+  const localCursor = getSectionSyncCursor('grades', scopeSuffix);
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.grades || '';
+    const needsSync = shouldSyncSection({
+      remoteUpdatedAt,
+      localCursor,
+      hasLocalData: Array.isArray(localItems),
+    });
+
+    if (needsSync) {
+      const snap = await resilientGetDocs(
+        query(collection(db, 'grades'), where('inquiryCode', '==', code))
+      ).catch(() => null);
+      if (snap) {
+        const list: GradeRecord[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const subjectId = Number(data.subjectId);
+          const examId = Number(data.examId);
+          if (!Number.isInteger(subjectId) || !Number.isInteger(examId)) return;
+          list.push({
+            id: deriveDeterministicStudentId(d.id),
+            academicYearId: Number(data.academicYearId) || 1,
+            studentId: student.id,
+            subjectId,
+            examId,
+            score:
+              data.score !== null && data.score !== undefined && data.score !== ''
+                ? Number(data.score)
+                : null,
+            status: (data.status as GradeStatus) || 'draft',
+            notes: String(data.notes || ''),
+            updatedBy: String(data.updatedBy || 'admin'),
+            updatedAt: String(data.updatedAt || new Date().toISOString()),
+            publishedAt: data.publishedAt ? String(data.publishedAt) : null,
+          });
+        });
+        setLocalBucket(bucketKey, list);
+        setSectionSyncCursor('grades', remoteUpdatedAt || new Date().toISOString(), scopeSuffix);
+        return list.filter((g) => g.academicYearId === yearId);
+      }
+    }
+  }
+
+  return (localItems ?? []).filter((g) => g.academicYearId === yearId);
 }
 
 export async function saveGradesBatchToFirestore(params: {
@@ -1319,6 +1643,7 @@ export async function saveGradesBatchToFirestore(params: {
   if (params.entries.length === 0) return { savedCount: 0 };
   const yearPrefix = params.academicYearId > 1 ? `y${params.academicYearId}_` : '';
   const now = new Date().toISOString();
+  const upsertedRecords: GradeRecord[] = [];
 
   for (let i = 0; i < params.entries.length; i += 400) {
     const chunk = params.entries.slice(i, i + 400);
@@ -1347,9 +1672,35 @@ export async function saveGradesBatchToFirestore(params: {
         },
         { merge: true }
       );
+      upsertedRecords.push({
+        id: deriveDeterministicStudentId(docId),
+        academicYearId: params.academicYearId,
+        studentId: entry.student.id,
+        subjectId: params.subjectId,
+        examId: params.examId,
+        score: entry.score,
+        status: entry.status,
+        notes: entry.notes,
+        updatedBy: params.updatedBy,
+        updatedAt: now,
+        publishedAt: entry.status === 'published' ? now : null,
+      });
     }
     await batch.commit();
   }
+
+  const cachedAll = getLocalBucketSync<GradeRecord>('all_grades_v1');
+  if (cachedAll && upsertedRecords.length > 0) {
+    setLocalBucket(
+      'all_grades_v1',
+      mergeDeltaRecords({
+        localItems: cachedAll,
+        deltaItems: upsertedRecords,
+        getId: (item) => item.id ?? `${item.academicYearId}_${item.studentId}`,
+      })
+    );
+  }
+  await bumpSyncMetaSection('grades').catch(() => {});
 
   return { savedCount: params.entries.length };
 }
@@ -1362,34 +1713,119 @@ export async function listGrade6QualificationsFromFirestore(yearId: number): Pro
   subjectQualifications: Grade6SubjectQualification[];
   overallQualifications: Grade6OverallQualification[];
 }> {
-  const snap = await resilientGetDocs(collection(db, 'grade6_qualifications')).catch(() => null);
+  type QualDoc = {
+    id: string;
+    academicYearId: number;
+    studentId: number;
+    overallQualification?: Grade6OverallQualification;
+    subjectQualifications?: Grade6SubjectQualification[];
+  };
+
+  const docs = await syncCollectionWithDelta<QualDoc>({
+    section: 'grades',
+    bucketKey: 'all_quals_v1',
+    collectionName: 'grade6_qualifications',
+    scopeSuffix: 'quals_global',
+    getId: (id) => id,
+    itemId: (it) => it.id,
+    normalize: (docId, data) => {
+      const docYearId = Number(data.academicYearId || 1);
+      const studentId = Number(
+        data.studentId || deriveDeterministicStudentId(String(data.inquiryCode || docId))
+      );
+      return {
+        id: docId,
+        academicYearId: docYearId,
+        studentId,
+        overallQualification: data.overallQualification as Grade6OverallQualification | undefined,
+        subjectQualifications: Array.isArray(data.subjectQualifications)
+          ? (data.subjectQualifications as Grade6SubjectQualification[])
+          : undefined,
+      };
+    },
+  });
+
   const subjectQualifications: Grade6SubjectQualification[] = [];
   const overallQualifications: Grade6OverallQualification[] = [];
-  if (!snap) return { subjectQualifications, overallQualifications };
-
-  snap.forEach((d) => {
-    const data = d.data() as Record<string, any>;
-    if (Number(data.academicYearId || 1) !== yearId) return;
-    const studentId = Number(data.studentId || deriveDeterministicStudentId(String(data.inquiryCode || d.id)));
-    if (data.overallQualification) {
+  for (const d of docs) {
+    if (d.academicYearId !== yearId) continue;
+    if (d.overallQualification) {
       overallQualifications.push({
-        ...(data.overallQualification as Grade6OverallQualification),
+        ...d.overallQualification,
         academicYearId: yearId,
-        studentId,
+        studentId: d.studentId,
       });
     }
-    if (Array.isArray(data.subjectQualifications)) {
-      for (const sq of data.subjectQualifications) {
+    if (d.subjectQualifications) {
+      for (const sq of d.subjectQualifications) {
         subjectQualifications.push({
-          ...(sq as Grade6SubjectQualification),
+          ...sq,
           academicYearId: yearId,
-          studentId,
+          studentId: d.studentId,
         });
       }
     }
-  });
-
+  }
   return { subjectQualifications, overallQualifications };
+}
+
+export async function listSingleStudentGrade6QualificationFromFirestore(
+  yearId: number,
+  student: Student
+): Promise<{
+  subjectQualifications: Grade6SubjectQualification[];
+  overallQualification: Grade6OverallQualification | null;
+}> {
+  const code = student.inquiryCode.trim();
+  const docId = `${yearId}_${code}`;
+  const bucketKey = `scoped_qual:${docId}`;
+  const cached = getLocalKvSync<{
+    subjectQualifications: Grade6SubjectQualification[];
+    overallQualification: Grade6OverallQualification | null;
+  }>(bucketKey);
+  const localCursor = getSectionSyncCursor('grades', `qual_${docId}`);
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.grades || '';
+    if (
+      shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: Boolean(cached),
+      })
+    ) {
+      const snap = await resilientGetDoc(doc(db, 'grade6_qualifications', docId)).catch(() => null);
+      const result = {
+        subjectQualifications: [] as Grade6SubjectQualification[],
+        overallQualification: null as Grade6OverallQualification | null,
+      };
+      if (snap?.exists()) {
+        const data = snap.data() as Record<string, any>;
+        if (data.overallQualification) {
+          result.overallQualification = {
+            ...(data.overallQualification as Grade6OverallQualification),
+            academicYearId: yearId,
+            studentId: student.id,
+          };
+        }
+        if (Array.isArray(data.subjectQualifications)) {
+          result.subjectQualifications = data.subjectQualifications.map(
+            (sq: Grade6SubjectQualification) => ({
+              ...sq,
+              academicYearId: yearId,
+              studentId: student.id,
+            })
+          );
+        }
+      }
+      setLocalKv(bucketKey, result);
+      setSectionSyncCursor('grades', remoteUpdatedAt || new Date().toISOString(), `qual_${docId}`);
+      return result;
+    }
+  }
+
+  return cached ?? { subjectQualifications: [], overallQualification: null };
 }
 
 export async function saveGrade6QualificationsToFirestore(
@@ -1425,6 +1861,7 @@ export async function saveGrade6QualificationsToFirestore(
     }
     await batch.commit();
   }
+  await bumpSyncMetaSection('grades').catch(() => {});
 }
 
 export async function listExemptionsFromFirestore(
@@ -1434,35 +1871,120 @@ export async function listExemptionsFromFirestore(
   subjectExemptions: SubjectExemption[];
   overallExemptions: OverallExemption[];
 }> {
-  const snap = await resilientGetDocs(collection(db, 'exemptions')).catch(() => null);
+  type ExDoc = {
+    id: string;
+    academicYearId: number;
+    classId: number;
+    studentId: number;
+    overallExemption?: OverallExemption;
+    subjectExemptions?: SubjectExemption[];
+  };
+
+  const docs = await syncCollectionWithDelta<ExDoc>({
+    section: 'grades',
+    bucketKey: 'all_exemptions_v1',
+    collectionName: 'exemptions',
+    scopeSuffix: 'exemptions_global',
+    getId: (id) => id,
+    itemId: (it) => it.id,
+    normalize: (docId, data) => {
+      const docYearId = Number(data.academicYearId || 1);
+      const studentId = Number(
+        data.studentId || deriveDeterministicStudentId(String(data.inquiryCode || docId))
+      );
+      return {
+        id: docId,
+        academicYearId: docYearId,
+        classId: Number(data.classId || 0),
+        studentId,
+        overallExemption: data.overallExemption as OverallExemption | undefined,
+        subjectExemptions: Array.isArray(data.subjectExemptions)
+          ? (data.subjectExemptions as SubjectExemption[])
+          : undefined,
+      };
+    },
+  });
+
   const subjectExemptions: SubjectExemption[] = [];
   const overallExemptions: OverallExemption[] = [];
-  if (!snap) return { subjectExemptions, overallExemptions };
-
-  snap.forEach((d) => {
-    const data = d.data() as Record<string, any>;
-    if (Number(data.academicYearId || 1) !== yearId) return;
-    if (classId && Number(data.classId) !== classId) return;
-    const studentId = Number(data.studentId || deriveDeterministicStudentId(String(data.inquiryCode || d.id)));
-    if (data.overallExemption) {
+  for (const d of docs) {
+    if (d.academicYearId !== yearId) continue;
+    if (classId && d.classId !== classId) continue;
+    if (d.overallExemption) {
       overallExemptions.push({
-        ...(data.overallExemption as OverallExemption),
+        ...d.overallExemption,
         academicYearId: yearId,
-        studentId,
+        studentId: d.studentId,
       });
     }
-    if (Array.isArray(data.subjectExemptions)) {
-      for (const se of data.subjectExemptions) {
+    if (d.subjectExemptions) {
+      for (const se of d.subjectExemptions) {
         subjectExemptions.push({
-          ...(se as SubjectExemption),
+          ...se,
           academicYearId: yearId,
-          studentId,
+          studentId: d.studentId,
         });
       }
     }
-  });
-
+  }
   return { subjectExemptions, overallExemptions };
+}
+
+export async function listSingleStudentExemptionsFromFirestore(
+  yearId: number,
+  student: Student
+): Promise<{
+  subjectExemptions: SubjectExemption[];
+  overallExemption: OverallExemption | null;
+}> {
+  const code = student.inquiryCode.trim();
+  const docId = `${yearId}_${student.classId}_${code}`;
+  const bucketKey = `scoped_exemptions:${docId}`;
+  const cached = getLocalKvSync<{
+    subjectExemptions: SubjectExemption[];
+    overallExemption: OverallExemption | null;
+  }>(bucketKey);
+  const localCursor = getSectionSyncCursor('grades', `ex_${docId}`);
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.grades || '';
+    if (
+      shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: Boolean(cached),
+      })
+    ) {
+      const snap = await resilientGetDoc(doc(db, 'exemptions', docId)).catch(() => null);
+      const result = {
+        subjectExemptions: [] as SubjectExemption[],
+        overallExemption: null as OverallExemption | null,
+      };
+      if (snap?.exists()) {
+        const data = snap.data() as Record<string, any>;
+        if (data.overallExemption) {
+          result.overallExemption = {
+            ...(data.overallExemption as OverallExemption),
+            academicYearId: yearId,
+            studentId: student.id,
+          };
+        }
+        if (Array.isArray(data.subjectExemptions)) {
+          result.subjectExemptions = data.subjectExemptions.map((se: SubjectExemption) => ({
+            ...se,
+            academicYearId: yearId,
+            studentId: student.id,
+          }));
+        }
+      }
+      setLocalKv(bucketKey, result);
+      setSectionSyncCursor('grades', remoteUpdatedAt || new Date().toISOString(), `ex_${docId}`);
+      return result;
+    }
+  }
+
+  return cached ?? { subjectExemptions: [], overallExemption: null };
 }
 
 export async function saveExemptionsToFirestore(
@@ -1500,6 +2022,7 @@ export async function saveExemptionsToFirestore(
     }
     await batch.commit();
   }
+  await bumpSyncMetaSection('grades').catch(() => {});
 }
 
 // ============================================================================
@@ -1510,41 +2033,99 @@ export async function listYearDailyAttendanceFromFirestore(
   yearId: number,
   studentsByCode?: Map<string, Student>
 ): Promise<AttendanceRawRow[]> {
-  const snap = await resilientGetDocs(collection(db, 'attendance')).catch(() => null);
-  if (!snap) return [];
   const codeMap =
     studentsByCode ||
     new Map((await listYearStudentsFromFirestore(yearId)).map((s) => [s.inquiryCode, s]));
 
-  const rows: AttendanceRawRow[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as Record<string, unknown>;
-    const docYearId = Number(data.academicYearId) || 1;
-    if (docYearId !== yearId) return;
-    const code = String(data.inquiryCode || '').trim();
-    const stu = codeMap.get(code);
-    const studentId = stu?.id || Number(data.studentId) || deriveDeterministicStudentId(code);
-    const date = String(data.date || '').trim();
-    const lessonNumber = Number(data.lessonNumber);
-    if (!date || !Number.isInteger(lessonNumber)) return;
-
-    rows.push({
-      id: deriveDeterministicStudentId(d.id),
-      academicYearId: docYearId,
-      studentId,
-      date,
-      lessonNumber,
-      status: data.status === 'leave' ? 'leave' : 'absent',
-      reason: String(data.reason || ''),
-      notes: String(data.notes || ''),
-      publishStatus: data.publishStatus === 'published' ? 'published' : 'draft',
-      updatedBy: String(data.updatedBy || 'admin'),
-      updatedAt: String(data.updatedAt || ''),
-      publishedAt: data.publishedAt ? String(data.publishedAt) : null,
-    });
+  const rows = await syncCollectionWithDelta<AttendanceRawRow>({
+    section: 'attendance',
+    bucketKey: 'all_attendance_daily_v1',
+    collectionName: 'attendance',
+    scopeSuffix: 'att_daily_global',
+    getId: (docId) => String(deriveDeterministicStudentId(docId)),
+    itemId: (it) =>
+      it.id ?? `${it.academicYearId}_${it.studentId}_${it.date}_${it.lessonNumber}`,
+    normalize: (docId, data) => {
+      const docYearId = Number(data.academicYearId) || 1;
+      const code = String(data.inquiryCode || '').trim();
+      const stu = codeMap.get(code);
+      const studentId = stu?.id || Number(data.studentId) || deriveDeterministicStudentId(code);
+      const date = String(data.date || '').trim();
+      const lessonNumber = Number(data.lessonNumber);
+      if (!date || !Number.isInteger(lessonNumber)) return null;
+      return {
+        id: deriveDeterministicStudentId(docId),
+        academicYearId: docYearId,
+        studentId,
+        date,
+        lessonNumber,
+        status: data.status === 'leave' ? 'leave' : 'absent',
+        reason: String(data.reason || ''),
+        notes: String(data.notes || ''),
+        publishStatus: data.publishStatus === 'published' ? 'published' : 'draft',
+        updatedBy: String(data.updatedBy || 'admin'),
+        updatedAt: String(data.updatedAt || ''),
+        publishedAt: data.publishedAt ? String(data.publishedAt) : null,
+      };
+    },
   });
 
-  return rows;
+  return rows.filter((r) => r.academicYearId === yearId);
+}
+
+export async function listSingleStudentDailyAttendanceFromFirestore(
+  yearId: number,
+  student: Student
+): Promise<AttendanceRawRow[]> {
+  const code = student.inquiryCode.trim();
+  const bucketKey = `scoped_att_daily:${code}`;
+  const scopeSuffix = `att_daily_${code}`;
+  const localItems = getLocalBucketSync<AttendanceRawRow>(bucketKey);
+  const localCursor = getSectionSyncCursor('attendance', scopeSuffix);
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.attendance || '';
+    if (
+      shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: Array.isArray(localItems),
+      })
+    ) {
+      const snap = await resilientGetDocs(
+        query(collection(db, 'attendance'), where('inquiryCode', '==', code))
+      ).catch(() => null);
+      if (snap) {
+        const list: AttendanceRawRow[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const date = String(data.date || '').trim();
+          const lessonNumber = Number(data.lessonNumber);
+          if (!date || !Number.isInteger(lessonNumber)) return;
+          list.push({
+            id: deriveDeterministicStudentId(d.id),
+            academicYearId: Number(data.academicYearId) || 1,
+            studentId: student.id,
+            date,
+            lessonNumber,
+            status: data.status === 'leave' ? 'leave' : 'absent',
+            reason: String(data.reason || ''),
+            notes: String(data.notes || ''),
+            publishStatus: data.publishStatus === 'published' ? 'published' : 'draft',
+            updatedBy: String(data.updatedBy || 'admin'),
+            updatedAt: String(data.updatedAt || ''),
+            publishedAt: data.publishedAt ? String(data.publishedAt) : null,
+          });
+        });
+        setLocalBucket(bucketKey, list);
+        setSectionSyncCursor('attendance', remoteUpdatedAt || new Date().toISOString(), scopeSuffix);
+        return list.filter((r) => r.academicYearId === yearId);
+      }
+    }
+  }
+
+  return (localItems ?? []).filter((r) => r.academicYearId === yearId);
 }
 
 export async function saveDailyAttendanceBatchToFirestore(params: {
@@ -1563,6 +2144,8 @@ export async function saveDailyAttendanceBatchToFirestore(params: {
   const publishStatus = params.publishNow ? 'published' : 'draft';
   let updatedExceptions = 0;
   let clearedToPresent = 0;
+  const deletedRowIds: string[] = [];
+  const upsertedRows: AttendanceRawRow[] = [];
 
   const ops: Array<
     | { type: 'set'; docId: string; payload: Record<string, unknown> }
@@ -1577,29 +2160,43 @@ export async function saveDailyAttendanceBatchToFirestore(params: {
       if (l.status === 'present') {
         clearedToPresent++;
         ops.push({ type: 'delete', docId });
+        deletedRowIds.push(String(deriveDeterministicStudentId(docId)));
         if (yearPrefix) {
-          ops.push({ type: 'delete', docId: `${code}_${params.date}_${l.lessonNumber}` });
+          const legacyId = `${code}_${params.date}_${l.lessonNumber}`;
+          ops.push({ type: 'delete', docId: legacyId });
+          deletedRowIds.push(String(deriveDeterministicStudentId(legacyId)));
         }
       } else {
         updatedExceptions++;
-        ops.push({
-          type: 'set',
-          docId,
-          payload: {
-            inquiryCode: code,
-            studentId: entry.student.id,
-            studentName: entry.student.fullName,
-            academicYearId: params.academicYearId,
-            date: params.date,
-            lessonNumber: l.lessonNumber,
-            status: l.status,
-            reason: (l.reason || '').trim(),
-            notes: (entry.notes || '').trim(),
-            publishStatus,
-            updatedBy: params.actorUsername,
-            updatedAt: now,
-            publishedAt: params.publishNow ? now : null,
-          },
+        const payload = {
+          inquiryCode: code,
+          studentId: entry.student.id,
+          studentName: entry.student.fullName,
+          academicYearId: params.academicYearId,
+          date: params.date,
+          lessonNumber: l.lessonNumber,
+          status: l.status,
+          reason: (l.reason || '').trim(),
+          notes: (entry.notes || '').trim(),
+          publishStatus,
+          updatedBy: params.actorUsername,
+          updatedAt: now,
+          publishedAt: params.publishNow ? now : null,
+        };
+        ops.push({ type: 'set', docId, payload });
+        upsertedRows.push({
+          id: deriveDeterministicStudentId(docId),
+          academicYearId: params.academicYearId,
+          studentId: entry.student.id,
+          date: params.date,
+          lessonNumber: l.lessonNumber,
+          status: l.status,
+          reason: payload.reason,
+          notes: payload.notes,
+          publishStatus,
+          updatedBy: params.actorUsername,
+          updatedAt: now,
+          publishedAt: params.publishNow ? now : null,
         });
       }
     }
@@ -1618,6 +2215,21 @@ export async function saveDailyAttendanceBatchToFirestore(params: {
     await batch.commit();
   }
 
+  const cachedAll = getLocalBucketSync<AttendanceRawRow>('all_attendance_daily_v1');
+  if (cachedAll) {
+    setLocalBucket(
+      'all_attendance_daily_v1',
+      mergeDeltaRecords({
+        localItems: cachedAll,
+        deltaItems: upsertedRows,
+        deletedIds: deletedRowIds,
+        getId: (item) =>
+          item.id ?? `${item.academicYearId}_${item.studentId}_${item.date}_${item.lessonNumber}`,
+      })
+    );
+  }
+  await bumpSyncMetaSection('attendance', deletedRowIds).catch(() => {});
+
   return { updatedExceptions, clearedToPresent };
 }
 
@@ -1625,37 +2237,93 @@ export async function listYearDirectAttendanceFromFirestore(
   yearId: number,
   studentsByCode?: Map<string, Student>
 ): Promise<AttendanceDirectRow[]> {
-  const snap = await resilientGetDocs(collection(db, 'attendance_direct')).catch(() => null);
-  if (!snap) return [];
   const codeMap =
     studentsByCode ||
     new Map((await listYearStudentsFromFirestore(yearId)).map((s) => [s.inquiryCode, s]));
 
-  const rows: AttendanceDirectRow[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as Record<string, unknown>;
-    const docYearId = Number(data.academicYearId) || 1;
-    if (docYearId !== yearId) return;
-    const code = String(data.inquiryCode || d.id).trim();
-    const stu = codeMap.get(code);
-    const studentId = stu?.id || Number(data.studentId) || deriveDeterministicStudentId(code);
-
-    rows.push({
-      id: deriveDeterministicStudentId(d.id),
-      academicYearId: docYearId,
-      studentId,
-      fullAbsentDays: Number(data.fullAbsentDays || 0),
-      absentLessons: Number(data.absentLessons || 0),
-      leaveDays: Number(data.leaveDays || 0),
-      notes: String(data.notes || ''),
-      publishStatus: data.publishStatus === 'published' ? 'published' : 'draft',
-      updatedBy: String(data.updatedBy || 'admin'),
-      updatedAt: String(data.updatedAt || ''),
-      publishedAt: data.publishedAt ? String(data.publishedAt) : null,
-    });
+  const rows = await syncCollectionWithDelta<AttendanceDirectRow>({
+    section: 'attendance',
+    bucketKey: 'all_attendance_direct_v1',
+    collectionName: 'attendance_direct',
+    scopeSuffix: 'att_direct_global',
+    getId: (docId) => String(deriveDeterministicStudentId(docId)),
+    itemId: (it) => it.id ?? `${it.academicYearId}_${it.studentId}`,
+    normalize: (docId, data) => {
+      const docYearId = Number(data.academicYearId) || 1;
+      const code = String(data.inquiryCode || docId).trim();
+      const stu = codeMap.get(code);
+      const studentId = stu?.id || Number(data.studentId) || deriveDeterministicStudentId(code);
+      return {
+        id: deriveDeterministicStudentId(docId),
+        academicYearId: docYearId,
+        studentId,
+        fullAbsentDays: Number(data.fullAbsentDays || 0),
+        absentLessons: Number(data.absentLessons || 0),
+        leaveDays: Number(data.leaveDays || 0),
+        notes: String(data.notes || ''),
+        publishStatus: data.publishStatus === 'published' ? 'published' : 'draft',
+        updatedBy: String(data.updatedBy || 'admin'),
+        updatedAt: String(data.updatedAt || ''),
+        publishedAt: data.publishedAt ? String(data.publishedAt) : null,
+      };
+    },
   });
 
-  return rows;
+  return rows.filter((r) => r.academicYearId === yearId);
+}
+
+export async function listSingleStudentDirectAttendanceFromFirestore(
+  yearId: number,
+  student: Student
+): Promise<AttendanceDirectRow | null> {
+  const code = student.inquiryCode.trim();
+  const yearPrefix = yearId > 1 ? `y${yearId}_` : '';
+  const docId = `${yearPrefix}${code}`;
+  const bucketKey = `scoped_att_direct:${docId}`;
+  const cached = getLocalKvSync<{ row: AttendanceDirectRow | null }>(bucketKey);
+  const localCursor = getSectionSyncCursor('attendance', `att_direct_${docId}`);
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.attendance || '';
+    if (
+      shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: Boolean(cached),
+      })
+    ) {
+      let snap = await resilientGetDoc(doc(db, 'attendance_direct', docId)).catch(() => null);
+      if ((!snap || !snap.exists()) && yearPrefix) {
+        snap = await resilientGetDoc(doc(db, 'attendance_direct', code)).catch(() => null);
+      }
+      let row: AttendanceDirectRow | null = null;
+      if (snap?.exists()) {
+        const data = snap.data() as Record<string, unknown>;
+        const docYearId = Number(data.academicYearId) || 1;
+        if (docYearId === yearId) {
+          row = {
+            id: deriveDeterministicStudentId(snap.id),
+            academicYearId: docYearId,
+            studentId: student.id,
+            fullAbsentDays: Number(data.fullAbsentDays || 0),
+            absentLessons: Number(data.absentLessons || 0),
+            leaveDays: Number(data.leaveDays || 0),
+            notes: String(data.notes || ''),
+            publishStatus: data.publishStatus === 'published' ? 'published' : 'draft',
+            updatedBy: String(data.updatedBy || 'admin'),
+            updatedAt: String(data.updatedAt || ''),
+            publishedAt: data.publishedAt ? String(data.publishedAt) : null,
+          };
+        }
+      }
+      setLocalKv(bucketKey, { row });
+      setSectionSyncCursor('attendance', remoteUpdatedAt || new Date().toISOString(), `att_direct_${docId}`);
+      return row;
+    }
+  }
+
+  return cached?.row ?? null;
 }
 
 export async function saveDirectAttendanceToFirestoreStore(params: {
@@ -1675,6 +2343,8 @@ export async function saveDirectAttendanceToFirestoreStore(params: {
   const publishStatus = params.publishNow ? 'published' : 'draft';
   let upsertedCount = 0;
   let clearedCount = 0;
+  const deletedIds: string[] = [];
+  const upsertedRows: AttendanceDirectRow[] = [];
 
   for (let i = 0; i < params.entries.length; i += 400) {
     const batch = writeBatch(db);
@@ -1691,6 +2361,7 @@ export async function saveDirectAttendanceToFirestoreStore(params: {
       ) {
         clearedCount++;
         batch.delete(ref);
+        deletedIds.push(String(deriveDeterministicStudentId(docId)));
       } else {
         upsertedCount++;
         batch.set(
@@ -1711,10 +2382,37 @@ export async function saveDirectAttendanceToFirestoreStore(params: {
           },
           { merge: true }
         );
+        upsertedRows.push({
+          id: deriveDeterministicStudentId(docId),
+          academicYearId: params.academicYearId,
+          studentId: entry.student.id,
+          fullAbsentDays: entry.fullAbsentDays,
+          absentLessons: entry.absentLessons,
+          leaveDays: entry.leaveDays,
+          notes: entry.notes.trim(),
+          publishStatus,
+          updatedBy: params.actorUsername,
+          updatedAt: now,
+          publishedAt: params.publishNow ? now : null,
+        });
       }
     }
     await batch.commit();
   }
+
+  const cachedAll = getLocalBucketSync<AttendanceDirectRow>('all_attendance_direct_v1');
+  if (cachedAll) {
+    setLocalBucket(
+      'all_attendance_direct_v1',
+      mergeDeltaRecords({
+        localItems: cachedAll,
+        deltaItems: upsertedRows,
+        deletedIds,
+        getId: (item) => item.id ?? '',
+      })
+    );
+  }
+  await bumpSyncMetaSection('attendance', deletedIds).catch(() => {});
 
   return { upsertedCount, clearedCount };
 }
@@ -1724,101 +2422,145 @@ export async function saveDirectAttendanceToFirestoreStore(params: {
 // ============================================================================
 
 export async function listAnnouncementsFromFirestore(onlyPublished = false): Promise<Announcement[]> {
-  const snap = await resilientGetDocs(collection(db, 'announcements')).catch(() => null);
-  if (!snap) return [];
-  const list: Announcement[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as Record<string, unknown>;
-    const status = (data.status as Announcement['status']) || 'published';
-    if (onlyPublished && status !== 'published') return;
-    const attachments = Array.isArray(data.attachments)
-      ? (data.attachments as Announcement['attachments'])
-      : [];
-    const voiceNote =
-      data.voiceNote && typeof data.voiceNote === 'object'
-        ? (data.voiceNote as Announcement['voiceNote'])
-        : null;
-    const audienceTargets = Array.isArray(data.audienceTargets)
-      ? (data.audienceTargets as Announcement['audienceTargets'])
-      : [];
-    const audienceTargetKeys = Array.isArray(data.audienceTargetKeys)
-      ? (data.audienceTargetKeys as string[])
-      : ['all'];
-    list.push({
-      id: Number(data.id || d.id) || deriveDeterministicStudentId(d.id),
-      title: String(data.title || '').trim(),
-      customTitle: data.customTitle ? String(data.customTitle).trim() : null,
-      body: String(data.body || '').trim(),
-      publishDate: String(data.publishDate || ''),
-      status,
-      category: (data.category ? String(data.category) : 'إعلان') as Announcement['category'],
-      attachments,
-      voiceNote,
-      authorRole: (data.authorRole ? String(data.authorRole) : 'owner') as Announcement['authorRole'],
-      authorUsername: data.authorUsername ? String(data.authorUsername) : String(data.createdBy || 'admin'),
-      authorFullName: data.authorFullName ? String(data.authorFullName) : undefined,
-      authorSignature: data.authorSignature ? String(data.authorSignature) : 'إعدادية المنتظر',
-      audienceMode: (data.audienceMode ? String(data.audienceMode) : 'all') as Announcement['audienceMode'],
-      audienceTargets,
-      audienceTargetKeys: audienceTargetKeys.length > 0 ? audienceTargetKeys : ['all'],
-      audienceSummary: data.audienceSummary ? String(data.audienceSummary) : 'الجميع',
-      createdBy: String(data.createdBy || 'admin'),
-      createdAt: String(data.createdAt || ''),
-      updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,
-    });
-  });
-  list.sort(
-    (a, b) =>
+  const list = await syncCollectionWithDelta<Announcement>({
+    section: 'announcements',
+    bucketKey: 'all_announcements_v1',
+    collectionName: 'announcements',
+    scopeSuffix: 'announcements_global',
+    getId: (docId, data) => String(data.id || docId),
+    itemId: (it) => it.id,
+    normalize: (docId, data) => {
+      const status = (data.status as Announcement['status']) || 'published';
+      const attachments = Array.isArray(data.attachments)
+        ? (data.attachments as Announcement['attachments'])
+        : [];
+      const voiceNote =
+        data.voiceNote && typeof data.voiceNote === 'object'
+          ? (data.voiceNote as Announcement['voiceNote'])
+          : null;
+      const audienceTargets = Array.isArray(data.audienceTargets)
+        ? (data.audienceTargets as Announcement['audienceTargets'])
+        : [];
+      const audienceTargetKeys = Array.isArray(data.audienceTargetKeys)
+        ? (data.audienceTargetKeys as string[])
+        : ['all'];
+      return {
+        id: Number(data.id || docId) || deriveDeterministicStudentId(docId),
+        title: String(data.title || '').trim(),
+        customTitle: data.customTitle ? String(data.customTitle).trim() : null,
+        body: String(data.body || '').trim(),
+        publishDate: String(data.publishDate || ''),
+        status,
+        category: (data.category ? String(data.category) : 'إعلان') as Announcement['category'],
+        attachments,
+        voiceNote,
+        authorRole: (data.authorRole ? String(data.authorRole) : 'owner') as Announcement['authorRole'],
+        authorUsername: data.authorUsername ? String(data.authorUsername) : String(data.createdBy || 'admin'),
+        authorFullName: data.authorFullName ? String(data.authorFullName) : undefined,
+        authorSignature: data.authorSignature ? String(data.authorSignature) : 'إعدادية المنتظر',
+        audienceMode: (data.audienceMode ? String(data.audienceMode) : 'all') as Announcement['audienceMode'],
+        audienceTargets,
+        audienceTargetKeys: audienceTargetKeys.length > 0 ? audienceTargetKeys : ['all'],
+        audienceSummary: data.audienceSummary ? String(data.audienceSummary) : 'الجميع',
+        createdBy: String(data.createdBy || 'admin'),
+        createdAt: String(data.createdAt || ''),
+        updatedAt: data.updatedAt ? String(data.updatedAt) : undefined,
+      };
+    },
+    sortFn: (a, b) =>
       String(b.createdAt || b.publishDate || '').localeCompare(String(a.createdAt || a.publishDate || '')) ||
-      b.id - a.id
-  );
-  return list;
+      b.id - a.id,
+  });
+
+  return onlyPublished ? list.filter((a) => a.status === 'published') : list;
 }
 
 export async function listPublishLinksFromFirestore(yearId?: number | null): Promise<PublishLink[]> {
-  const snap = await resilientGetDocs(collection(db, 'publish_links')).catch(() => null);
-  if (!snap) return [];
-  const links: PublishLink[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as PublishLink;
-    if (yearId && data.academicYearId && data.academicYearId !== yearId) return;
-    links.push(data);
+  const links = await syncCollectionWithDelta<PublishLink>({
+    section: 'announcements',
+    bucketKey: 'all_publish_links_v1',
+    collectionName: 'publish_links',
+    scopeSuffix: 'publish_links_global',
+    getId: (docId, data) => String(data.slug || data.id || docId),
+    itemId: (it) => it.slug || it.id,
+    normalize: (_docId, data) => data as unknown as PublishLink,
+    sortFn: (a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id - a.id,
   });
-  links.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id - a.id);
-  return links;
+  return yearId ? links.filter((l) => !l.academicYearId || l.academicYearId === yearId) : links;
 }
 
 export async function listObjectionsFromFirestore(yearId?: number | null): Promise<GradeObjection[]> {
-  const snap = await resilientGetDocs(collection(db, 'objections')).catch(() => null);
-  if (!snap) return [];
-  const list: GradeObjection[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as GradeObjection;
-    if (yearId && data.academicYearId && data.academicYearId !== yearId) return;
-    list.push(data);
+  const list = await syncCollectionWithDelta<GradeObjection>({
+    section: 'grades',
+    bucketKey: 'all_objections_v1',
+    collectionName: 'objections',
+    scopeSuffix: 'objections_global',
+    getId: (docId, data) => String(data.id || docId),
+    itemId: (it) => it.id,
+    normalize: (_docId, data) => data as unknown as GradeObjection,
+    sortFn: (a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id - a.id,
   });
-  list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id - a.id);
-  return list;
+  return yearId ? list.filter((o) => !o.academicYearId || o.academicYearId === yearId) : list;
+}
+
+export async function listSingleStudentObjectionsFromFirestore(
+  yearId: number,
+  student: Student
+): Promise<GradeObjection[]> {
+  const code = student.inquiryCode.trim();
+  const bucketKey = `scoped_objections:${code}`;
+  const scopeSuffix = `obj_${code}`;
+  const localItems = getLocalBucketSync<GradeObjection>(bucketKey);
+  const localCursor = getSectionSyncCursor('grades', scopeSuffix);
+
+  if (!isClientOffline()) {
+    const meta = await fetchSyncMetaFromFirestore().catch(() => null);
+    const remoteUpdatedAt = meta?.sections?.grades || '';
+    if (
+      shouldSyncSection({
+        remoteUpdatedAt,
+        localCursor,
+        hasLocalData: Array.isArray(localItems),
+      })
+    ) {
+      const snap = await resilientGetDocs(
+        query(collection(db, 'objections'), where('inquiryCode', '==', code))
+      ).catch(() => null);
+      if (snap) {
+        const list: GradeObjection[] = [];
+        snap.forEach((d) => {
+          list.push(d.data() as GradeObjection);
+        });
+        list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id - a.id);
+        setLocalBucket(bucketKey, list);
+        setSectionSyncCursor('grades', remoteUpdatedAt || new Date().toISOString(), scopeSuffix);
+        return list.filter((o) => !o.academicYearId || o.academicYearId === yearId);
+      }
+    }
+  }
+
+  return (localItems ?? []).filter((o) => !o.academicYearId || o.academicYearId === yearId);
 }
 
 export async function listAdminNotesFromFirestore(): Promise<AdminNote[]> {
-  const snap = await resilientGetDocs(collection(db, 'admin_notes')).catch(() => null);
-  if (!snap) return [];
-  const list: AdminNote[] = [];
-  snap.forEach((d) => {
-    const data = d.data() as AdminNote;
-    list.push({
-      id: Number(data.id || d.id) || deriveDeterministicStudentId(d.id),
+  return syncCollectionWithDelta<AdminNote>({
+    section: 'settings',
+    bucketKey: 'all_admin_notes_v1',
+    collectionName: 'admin_notes',
+    scopeSuffix: 'admin_notes_global',
+    getId: (docId, data) => String(data.id || docId),
+    itemId: (it) => it.id,
+    normalize: (docId, data) => ({
+      id: Number(data.id || docId) || deriveDeterministicStudentId(docId),
       title: String(data.title || ''),
       content: String(data.content || ''),
       color: String(data.color || 'gold'),
       pinned: Boolean(data.pinned),
       updatedBy: String(data.updatedBy || 'admin'),
       updatedAt: String(data.updatedAt || ''),
-    });
+    }),
+    sortFn: (a, b) => Number(b.pinned) - Number(a.pinned) || (b.updatedAt || '').localeCompare(a.updatedAt || ''),
   });
-  list.sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-  return list;
 }
 
 // ============================================================================
@@ -1829,22 +2571,11 @@ const LOCAL_OVERRIDES_STORAGE_KEY = 'al_muntadhar_validation_overrides_v1';
 const LOCAL_IMPORT_HISTORY_STORAGE_KEY = 'al_muntadhar_import_file_history_v1';
 
 function readLocalCache<T>(key: string): T[] {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
-  }
+  return loadOfflineScopedData<T[]>(key) ?? [];
 }
 
 function writeLocalCache<T>(key: string, items: T[]): void {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(items.slice(0, 300)));
-  } catch {
-    // ignore storage quota errors
-  }
+  saveOfflineScopedData(key, items);
 }
 
 export async function recordValidationOverridesToFirestore(
@@ -1883,7 +2614,7 @@ export async function recordValidationOverridesToFirestore(
 
 export async function listValidationOverridesFromFirestore(
   yearId?: number | null,
-  limitCount = 200
+  limitCount = Number.POSITIVE_INFINITY
 ): Promise<ValidationOverrideRecord[]> {
   const byId = new Map<string, ValidationOverrideRecord>();
   for (const localItem of readLocalCache<ValidationOverrideRecord>(LOCAL_OVERRIDES_STORAGE_KEY)) {
@@ -1918,7 +2649,7 @@ export async function listValidationOverridesFromFirestore(
   const all = Array.from(byId.values())
     .filter((r) => !yearId || r.academicYearId === yearId)
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  return all.slice(0, limitCount);
+  return Number.isFinite(limitCount) ? all.slice(0, limitCount) : all;
 }
 
 export async function recordImportedFileHistoryToFirestore(
@@ -1991,64 +2722,7 @@ export async function listImportedFileHistoryFromFirestore(
 // OWNER CONFIGURABLE REBIND SECRET & STAFF GOOGLE CHANGE REQUESTS
 // ============================================================================
 
-const LOCAL_STAFF_REBIND_SECRET_KEY = 'al_muntadhar_staff_rebind_secret_v1';
 const LOCAL_STAFF_GOOGLE_REQUESTS_KEY = 'al_muntadhar_staff_google_requests_v1';
-
-export async function loadStaffGoogleRebindSecret(): Promise<string> {
-  let localFallback = '';
-  try {
-    if (typeof window !== 'undefined') {
-      localFallback = String(window.localStorage.getItem(LOCAL_STAFF_REBIND_SECRET_KEY) || '').trim();
-    }
-  } catch {
-    localFallback = '';
-  }
-
-  const snap = await resilientGetDoc(doc(db, 'school_state', 'staff_security')).catch(() => null);
-  if (snap?.exists()) {
-    const rawSecret = String((snap.data() as Record<string, unknown>)?.rebindSecretCode || '').trim();
-    if (rawSecret) {
-      try {
-        if (typeof window !== 'undefined') {
-          window.localStorage.setItem(LOCAL_STAFF_REBIND_SECRET_KEY, rawSecret);
-        }
-      } catch {
-        // ignore storage error
-      }
-      return rawSecret;
-    }
-  }
-
-  return localFallback || DEFAULT_STAFF_GOOGLE_REBIND_SECRET;
-}
-
-export async function saveStaffGoogleRebindSecret(
-  rawSecret: string,
-  updatedBy = 'admin2026'
-): Promise<string> {
-  const validation = validateNewRebindSecretCode(rawSecret);
-  if (!validation.valid) {
-    throw new Error(validation.error || 'الرمز السري غير صالح.');
-  }
-  const secret = validation.clean;
-  try {
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(LOCAL_STAFF_REBIND_SECRET_KEY, secret);
-    }
-  } catch {
-    // ignore storage error
-  }
-  await setDoc(
-    doc(db, 'school_state', 'staff_security'),
-    {
-      rebindSecretCode: secret,
-      updatedBy: String(updatedBy || 'owner').slice(0, 80),
-      updatedAt: new Date().toISOString(),
-    },
-    { merge: true }
-  ).catch(() => {});
-  return secret;
-}
 
 export async function listStaffGoogleChangeRequests(): Promise<StaffGoogleChangeRequest[]> {
   const byId = new Map<string, StaffGoogleChangeRequest>();

@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  Armchair,
   Bell,
   BookOpen,
   CalendarRange,
   CalendarX2,
   CheckCircle2,
   ChevronDown,
+  ClipboardCheck,
   Home,
   LogOut,
+  MapPin,
   MessageSquare,
   MessageSquareWarning,
   Phone,
@@ -42,10 +45,12 @@ import {
   subscribeToWeeklySchedules,
 } from '../lib/schedulesService.ts';
 import { filterExamScheduleForStudent } from '../lib/scheduleRules.ts';
+import { subscribeToSyncMeta } from '../lib/syncMetaService.ts';
 import {
   saveStoredStudentSession,
   updateStudentParentWhatsapp,
 } from '../lib/superAppService.ts';
+import { subscribeToStudentPublishedSeating } from '../lib/examSeatingService.ts';
 import type {
   AcademicYear,
   AllPublishedReportCard,
@@ -53,6 +58,8 @@ import type {
   AppNotification,
   AppNotificationNavigationTarget,
   Exam,
+  ExamSeatAssignment,
+  ExamSeatingPlan,
   ExamScheduleEntry,
   PublicAttendanceReport,
   PublicObjectionNoticeItem,
@@ -66,7 +73,7 @@ import { HomeFeedSection } from './HomeFeedSection.tsx';
 import { NotificationsCenterDrawer } from './NotificationsCenterDrawer.tsx';
 import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 import { PrivateInquiryCenter } from './PrivateInquiryCenter.tsx';
-import { NazirAssistant } from './NazirAssistant.tsx';
+import { StudentDailyEvaluationPanel } from './StudentDailyEvaluationPanel.tsx';
 import { StudentSchedulesFullView } from './StudentSchedulesPanel.tsx';
 import { BackgroundPickerButton } from './BackgroundPickerButton.tsx';
 import { useAppearance } from '../lib/appearanceContext.tsx';
@@ -108,6 +115,12 @@ export function StudentDashboard({
     prefs.themeMode
   );
   const [activeTab, setActiveTab] = useState<StudentTabKey>('home');
+  const [gradesSubTab, setGradesSubTab] = useState<'official' | 'daily_evaluation'>('official');
+  const [schedulesSubTab, setSchedulesSubTab] = useState<'weekly' | 'exams' | 'seating'>('weekly');
+  const [publishedSeatingBanner, setPublishedSeatingBanner] = useState<{
+    plan: ExamSeatingPlan;
+    assignment: ExamSeatAssignment;
+  } | null>(null);
   const [selectedExamId, setSelectedExamId] = useState<string>('all');
   const [specificExamChoice, setSpecificExamChoice] = useState<string>(() =>
     exams[0] ? String(exams[0].id) : ''
@@ -146,6 +159,22 @@ export function StudentDashboard({
   const [weeklySchedules, setWeeklySchedules] = useState<WeeklyScheduleEntry[]>([]);
   const [examSchedules, setExamSchedules] = useState<ExamScheduleEntry[]>([]);
 
+  useEffect(() => {
+    const unsubSeating = subscribeToStudentPublishedSeating({
+      viewerRole: 'student',
+      studentNationalId: session.nationalId,
+      onData: (rows) => {
+        const filtered = selectedYearId
+          ? rows.filter((r) => r.plan.academicYearId === selectedYearId)
+          : rows;
+        setPublishedSeatingBanner(
+          filtered[0] ? { plan: filtered[0].plan, assignment: filtered[0].assignment } : null
+        );
+      },
+    });
+    return () => unsubSeating();
+  }, [selectedYearId, session.nationalId]);
+
   const studentTargetKeys = useMemo(
     () => [
       `student:${session.nationalId}`,
@@ -159,6 +188,27 @@ export function StudentDashboard({
   const unreadNotificationsCount = useMemo(
     () => countUnreadNotifications(notifications),
     [notifications]
+  );
+
+  const studentHomeActor = useMemo(
+    () => ({
+      kind: 'student' as const,
+      role: 'student' as const,
+      nationalId: session.nationalId,
+      fullName: session.fullName,
+      classId: session.classId,
+      className: session.className,
+      sectionId: session.sectionId,
+      sectionName: session.sectionName,
+    }),
+    [
+      session.classId,
+      session.className,
+      session.fullName,
+      session.nationalId,
+      session.sectionId,
+      session.sectionName,
+    ]
   );
 
   const upcomingExamsCount = useMemo(
@@ -194,7 +244,14 @@ export function StudentDashboard({
         .catch(() => {});
     };
     refreshUnreadInquiries();
-    const inqTimer = window.setInterval(refreshUnreadInquiries, 10000);
+    let lastInqTs = '';
+    const unsubMetaInq = subscribeToSyncMeta((meta) => {
+      const nextTs = meta.sections?.inquiries || '';
+      if (nextTs && nextTs !== lastInqTs) {
+        lastInqTs = nextTs;
+        refreshUnreadInquiries();
+      }
+    });
     window.addEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
 
     void syncPushNotificationsIfPermitted({
@@ -223,7 +280,7 @@ export function StudentDashboard({
     return () => {
       unsubNotifs();
       unsubForegroundPush();
-      window.clearInterval(inqTimer);
+      unsubMetaInq();
       window.removeEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
       unsubWeekly();
       unsubExams();
@@ -362,6 +419,10 @@ export function StudentDashboard({
             if (builtAll) {
               setAllReport(builtAll);
               setReport(null);
+              saveOfflineStudentResults(session.nationalId, selectedYearId, targetExamId, {
+                mode: 'all',
+                allReport: builtAll,
+              });
               return;
             }
           } else if (published.length > 0) {
@@ -383,7 +444,7 @@ export function StudentDashboard({
                         : val >= 50
                           ? 'مقبول'
                           : 'راسب';
-              setReport({
+              const fallbackReport: PublicReportCard = {
                 schoolName: settings.schoolName,
                 republicHeader: settings.republicHeader,
                 ministryHeader: settings.ministryHeader,
@@ -423,8 +484,14 @@ export function StudentDashboard({
                   average: avg,
                   overallRating: scoreRating(avg),
                 },
-              });
+              };
+              setReport(fallbackReport);
               setReportExamId(targetExId);
+              saveOfflineStudentResults(session.nationalId, selectedYearId, targetExamId, {
+                mode: 'single',
+                examId: targetExId,
+                report: fallbackReport,
+              });
               return;
             }
           }
@@ -539,6 +606,24 @@ export function StudentDashboard({
   useEffect(() => {
     void loadGrades();
     void loadAttendance();
+    let prevGradesTs = '';
+    let prevAttTs = '';
+    return subscribeToSyncMeta((meta) => {
+      const nextGradesTs = meta.sections?.grades || '';
+      const nextAttTs = meta.sections?.attendance || '';
+      if (nextGradesTs && nextGradesTs !== prevGradesTs) {
+        if (prevGradesTs) {
+          void loadGrades();
+        }
+        prevGradesTs = nextGradesTs;
+      }
+      if (nextAttTs && nextAttTs !== prevAttTs) {
+        if (prevAttTs) {
+          void loadAttendance();
+        }
+        prevAttTs = nextAttTs;
+      }
+    });
   }, [loadGrades, loadAttendance]);
 
   const handleSaveWhatsapp = async (e: FormEvent) => {
@@ -629,7 +714,7 @@ export function StudentDashboard({
       }`}
     >
       {/* Student Identity Hero Header (Real Name Only — Never shows a username) */}
-      <section className="no-print bg-[#0B1F3A] text-white border-b-4 border-[#C59B27]">
+      <section className="no-print bg-[#0B1F3A] text-white border-b border-[#C59B27]/50">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3.5 sm:py-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -671,15 +756,14 @@ export function StudentDashboard({
 
               <button
                 type="button"
-                data-nazir-target="student-notifications-btn"
                 onClick={() => setNotificationsOpen(true)}
                 aria-label="إشعارات الطالب"
-                className="relative min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#132F56] hover:bg-[#1E4E8C] border border-[#C59B27]/50 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                className="relative min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#132F56] hover:bg-[#1E4E8C] border border-[#C59B27]/50 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Bell className="w-5 h-5 text-[#C59B27]" />
                 <span>الإشعارات</span>
                 {unreadNotificationsCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[10px] font-extrabold tabular-nums">
                     {unreadNotificationsCount}
                   </span>
                 )}
@@ -714,44 +798,95 @@ export function StudentDashboard({
         <div className="min-w-0 space-y-5">
         {/* TAB 1: GRADES */}
         {activeTab === 'grades' && (
-          <div className="space-y-5" data-nazir-target="student-grades-summary">
-            <div className="no-print bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={loadingReport}
-                  onClick={() => {
-                    setSelectedExamId('all');
-                    void loadGrades('all');
-                  }}
-                  className={`min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-extrabold rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
-                    selectedExamId === 'all'
-                      ? 'bg-[#0B1F3A] text-white border-[#C59B27]'
-                      : 'bg-slate-50 hover:bg-slate-100 text-[#0B1F3A] border-slate-300'
-                  }`}
-                >
-                  <BookOpen className="w-4 h-4 text-[#C59B27]" />
-                  <span>عرض كل النتائج</span>
-                </button>
+          <div className="space-y-5">
+            {/* Grades Subsection Toggle: Official Results vs Daily Evaluation */}
+            <div
+              role="tablist"
+              aria-label="أقسام الدرجات"
+              className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 inline-flex flex-wrap items-center gap-1.5 shadow-xs"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={gradesSubTab === 'official'}
+                onClick={() => setGradesSubTab('official')}
+                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
+                  gradesSubTab === 'official'
+                    ? 'bg-[#0B1F3A] text-white shadow-xs'
+                    : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <BookOpen className="w-4 h-4 text-[#C59B27]" />
+                <span>الدرجات والنتائج الرسمية</span>
+              </button>
 
-                <button
-                  type="button"
-                  disabled={loadingReport || exams.length === 0}
-                  onClick={() => {
-                    const target = specificExamChoice || (exams[0] ? String(exams[0].id) : '');
-                    if (!target) return;
-                    setSelectedExamId(target);
-                    void loadGrades(target);
-                  }}
-                  className={`min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-extrabold rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
-                    selectedExamId !== 'all'
-                      ? 'bg-[#0B1F3A] text-white border-[#C59B27]'
-                      : 'bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] border-[#C59B27]'
-                  }`}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>عرض نتيجة امتحان محدد</span>
-                </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={gradesSubTab === 'daily_evaluation'}
+                onClick={() => setGradesSubTab('daily_evaluation')}
+                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
+                  gradesSubTab === 'daily_evaluation'
+                    ? 'bg-[#0B1F3A] text-white shadow-xs'
+                    : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
+                <span>التقييم اليومي</span>
+              </button>
+            </div>
+
+            {gradesSubTab === 'daily_evaluation' ? (
+              <StudentDailyEvaluationPanel
+                studentNationalId={session.nationalId}
+                studentName={session.fullName}
+                academicYearId={selectedYearId}
+                academicYearLabel={
+                  academicYears.find((y) => y.id === selectedYearId)?.name ?? settings.academicYear
+                }
+                viewerMode="student"
+              />
+            ) : (
+              <>
+            <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-1">
+                  <button
+                    type="button"
+                    disabled={loadingReport}
+                    onClick={() => {
+                      setSelectedExamId('all');
+                      void loadGrades('all');
+                    }}
+                    className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-extrabold rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                      selectedExamId === 'all'
+                        ? 'bg-[#0B1F3A] text-white shadow-xs'
+                        : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <BookOpen className="w-4 h-4 text-[#C59B27]" />
+                    <span>كل النتائج</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={loadingReport || exams.length === 0}
+                    onClick={() => {
+                      const target = specificExamChoice || (exams[0] ? String(exams[0].id) : '');
+                      if (!target) return;
+                      setSelectedExamId(target);
+                      void loadGrades(target);
+                    }}
+                    className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs sm:text-sm font-extrabold rounded-lg transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                      selectedExamId !== 'all'
+                        ? 'bg-[#0B1F3A] text-white shadow-xs'
+                        : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-[#C59B27]" />
+                    <span>امتحان محدد</span>
+                  </button>
+                </div>
 
                 <select
                   id="student-exam-filter"
@@ -763,7 +898,7 @@ export function StudentDashboard({
                     setSelectedExamId(val);
                     void loadGrades(val);
                   }}
-                  className="min-h-[42px] px-3 py-2 text-xs sm:text-sm font-bold rounded-xl border border-slate-300 bg-white cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 text-xs sm:text-sm font-bold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
                 >
                   {exams.map((ex) => (
                     <option key={ex.id} value={ex.id}>
@@ -777,9 +912,9 @@ export function StudentDashboard({
                 type="button"
                 disabled={loadingReport}
                 onClick={() => void loadGrades()}
-                className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-[#0B1F3A] text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-100 text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60 whitespace-nowrap"
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-[#1E4E8C] ${loadingReport ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 text-[#1E4E8C] dark:text-[#C59B27] ${loadingReport ? 'animate-spin' : ''}`} />
                 <span>تحديث</span>
               </button>
             </div>
@@ -935,6 +1070,8 @@ export function StudentDashboard({
                 )}
               </div>
             )}
+              </>
+            )}
           </div>
         )}
 
@@ -961,17 +1098,49 @@ export function StudentDashboard({
         {/* TAB 3: HOME FEED (الصفحة الرئيسية — التبليغات والمنشورات فقط) */}
         {activeTab === 'home' && (
           <div className="space-y-6">
+            {publishedSeatingBanner && (
+              <section className="no-print bg-[#0B1F3A] text-white rounded-2xl p-4 border border-[#C59B27]/60 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#C59B27] text-[#0B1F3A] flex items-center justify-center shrink-0">
+                    <Armchair className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-[#C59B27]">
+                      مكان جلوسك في {publishedSeatingBanner.assignment.examTitle}
+                    </p>
+                    <p className="text-xs sm:text-sm font-bold text-white truncate">
+                      {publishedSeatingBanner.assignment.hallName} —{' '}
+                      {publishedSeatingBanner.assignment.sectorName} —{' '}
+                      {publishedSeatingBanner.assignment.columnName} (رحلة{' '}
+                      <span className="tabular-nums">
+                        {publishedSeatingBanner.assignment.benchNumber}
+                      </span>{' '}
+                      / مقعد{' '}
+                      <span className="tabular-nums">
+                        {publishedSeatingBanner.assignment.seatIndex}
+                      </span>
+                      )
+                      {publishedSeatingBanner.assignment.examSeatNumber
+                        ? ` · رقم الجلوس: ${publishedSeatingBanner.assignment.examSeatNumber}`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSchedulesSubTab('seating');
+                    setActiveTab('schedules');
+                  }}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] text-xs font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>عرض مكاني على الخريطة</span>
+                </button>
+              </section>
+            )}
             <HomeFeedSection
-              actor={{
-                kind: 'student',
-                role: 'student',
-                nationalId: session.nationalId,
-                fullName: session.fullName,
-                classId: session.classId,
-                className: session.className,
-                sectionId: session.sectionId,
-                sectionName: session.sectionName,
-              }}
+              actor={studentHomeActor}
               settings={settings}
               weeklySchedules={weeklySchedules}
               initialAnnouncements={announcements}
@@ -1002,6 +1171,7 @@ export function StudentDashboard({
             settings={settings}
             weeklySchedules={weeklySchedules}
             examSchedules={examSchedules}
+            initialSubTab={schedulesSubTab}
             onBackHome={() => setActiveTab('home')}
           />
         )}
@@ -1128,77 +1298,12 @@ export function StudentDashboard({
         }}
       />
 
-      <NazirAssistant
-        mobileAboveNav={true}
-        alwaysAboveBottomBar={true}
-        role="student"
-        identityKey={session.nationalId}
-        schoolName={settings.schoolName}
-        academicYear={
-          academicYears.find((y) => y.id === selectedYearId)?.name || settings.academicYear
-        }
-        activeTab={activeTab}
-        subTab={undefined}
-        contextPayload={{
-          role: 'student',
-          schoolName: settings.schoolName,
-          academicYear:
-            academicYears.find((y) => y.id === selectedYearId)?.name || settings.academicYear,
-          currentPage: activeTab,
-          studentData: {
-            fullName: session.fullName,
-            className: session.className,
-            sectionName: session.sectionName,
-            publishedExamsCount: allReport ? allReport.exams.length : report ? 1 : 0,
-            latestStanding: allReport?.iraqiSummary?.standing,
-            effectiveAbsentDays: attendanceReport?.summary.effectiveAbsentDays,
-            warningLabel: attendanceReport?.summary.warningLabel,
-            unreadNotificationsCount,
-            upcomingExamsCount,
-            iraqiRows: allReport?.iraqiRows || [],
-            isMinisterial: Boolean(allReport?.isMinisterial),
-            upcomingScheduleItems: filterExamScheduleForStudent(examSchedules, {
-              classId: session.classId,
-              sectionId: session.sectionId,
-            })
-              .filter((e) => e.status === 'scheduled' || e.status === 'postponed')
-              .slice(0, 8)
-              .map((e) => ({
-                examName: e.examTitle,
-                subjectName: e.subjectName,
-                examDate: e.examDate,
-                dayName: e.newExamDate || e.examDate,
-                status: e.status,
-              })),
-          },
-        }}
-        quickActions={[
-          { label: 'الصفحة الرئيسية', target: 'home' },
-          { label: 'الاستفسارات', target: 'inquiries' },
-          { label: 'الدرجات والإعفاء', target: 'grades' },
-          { label: 'الجداول والامتحانات', target: 'schedules' },
-          { label: 'الغيابات والإنذارات', target: 'attendance' },
-        ]}
-        onNavigate={(target) => {
-          if (
-            target === 'home' ||
-            target === 'inquiries' ||
-            target === 'grades' ||
-            target === 'schedules' ||
-            target === 'attendance' ||
-            target === 'profile'
-          ) {
-            setActiveTab(target);
-          }
-        }}
-      />
-
-      {/* Sole Fixed Bottom Navigation Bar — Exact 6 Student Items */}
+      {/* Sole Fixed Bottom Navigation Bar — Modern Global App Dock */}
       <nav
         aria-label="التنقل السفلي الثابت للطالب"
-        className="no-print fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] inset-x-0 z-40 bg-white dark:bg-[#071224] border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.06)]"
+        className="no-print fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] inset-x-0 z-40 bg-white/95 dark:bg-[#071224]/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.06)]"
       >
-        <div className="max-w-2xl mx-auto px-1 py-1.5 grid grid-cols-6 gap-0.5">
+        <div className="max-w-2xl mx-auto px-1.5 py-1.5 grid grid-cols-6 gap-1">
           {navTabs.map((t) => {
             const Icon = t.icon;
             const isActive = activeTab === t.key;
@@ -1212,36 +1317,36 @@ export function StudentDashboard({
               <button
                 key={t.key}
                 type="button"
-                data-nazir-target={`student-tab-${t.key}`}
                 onClick={() => setActiveTab(t.key)}
-                className={`relative min-w-0 flex flex-col items-center justify-center min-h-[52px] py-1 px-0.5 rounded-xl transition-all duration-200 cursor-pointer ${
+                className={`relative min-w-0 flex flex-col items-center justify-center min-h-[50px] py-1 px-0.5 rounded-xl transition-colors cursor-pointer ${
                   isActive
-                    ? 'text-[#0B1F3A]'
-                    : 'text-slate-500 hover:text-[#0B1F3A] hover:bg-slate-50'
+                    ? 'bg-[#0B1F3A]/6 dark:bg-white/8 text-[#0B1F3A] dark:text-white'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-[#0B1F3A] dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/50'
                 }`}
               >
                 <div
-                  className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center transition-all duration-200 ${
+                  className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
                     isActive
-                      ? 'bg-[#0B1F3A] text-[#C59B27] shadow-md shadow-slate-900/20 scale-105 ring-2 ring-[#C59B27]/40'
-                      : 'bg-slate-100 text-slate-600'
+                      ? 'bg-[#0B1F3A] text-[#C59B27] shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  <Icon className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
+                  <Icon className="w-4.5 h-4.5" />
                   {badgeCount > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center shadow-sm tabular-nums">
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-md bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center shadow-xs tabular-nums">
                       {badgeCount}
                     </span>
                   )}
                 </div>
                 <span
                   className={`text-[10px] sm:text-xs mt-1 truncate max-w-full transition-colors ${
-                    isActive ? 'font-bold text-[#0B1F3A]' : 'font-medium text-slate-600'
+                    isActive
+                      ? 'font-extrabold text-[#0B1F3A] dark:text-[#F6E29D]'
+                      : 'font-semibold text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   {t.label}
                 </span>
-                {isActive && <span className="w-4 h-0.5 rounded-full bg-[#C59B27] mt-0.5" />}
               </button>
             );
           })}

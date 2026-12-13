@@ -708,33 +708,37 @@ export function StudentsTab({
   return (
     <div className="space-y-4 print:space-y-0">
       {/* Sub-Tabs Header: Students List vs Voice Input vs Google Account Change Requests */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="أقسام إدارة الطلاب">
+      <div
+        className="no-print inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700"
+        role="tablist"
+        aria-label="أقسام إدارة الطلاب"
+      >
         <button
           type="button"
           role="tab"
           aria-selected={studentsSubTab === 'list'}
           onClick={() => setStudentsSubTab('list')}
-          className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+          className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
             studentsSubTab === 'list'
-              ? 'bg-[#0B1F3A] text-white'
-              : 'text-slate-700 hover:bg-slate-100'
+              ? 'bg-[#0B1F3A] text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
           }`}
         >
-          <UsersRound className={`w-4 h-4 sm:w-5 sm:h-5 ${studentsSubTab === 'list' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'}`} />
-          <span>سجل الطلبة والبيانات ({students.length})</span>
+          <UsersRound className={`w-4 h-4 shrink-0 ${studentsSubTab === 'list' ? 'text-[#C59B27]' : 'text-[#1E4E8C] dark:text-slate-400'}`} />
+          <span>سجل الطلبة ({students.length})</span>
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={studentsSubTab === 'voice'}
           onClick={() => setStudentsSubTab('voice')}
-          className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+          className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
             studentsSubTab === 'voice'
-              ? 'bg-[#0B1F3A] text-white'
-              : 'text-slate-700 hover:bg-slate-100'
+              ? 'bg-[#0B1F3A] text-white shadow-sm'
+              : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
           }`}
         >
-          <Mic className={`w-4 h-4 sm:w-5 sm:h-5 ${studentsSubTab === 'voice' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'}`} />
+          <Mic className={`w-4 h-4 shrink-0 ${studentsSubTab === 'voice' ? 'text-[#C59B27]' : 'text-[#1E4E8C] dark:text-slate-400'}`} />
           <span>الإدخال الصوتي</span>
         </button>
         {currentAdmin && (currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor') && (
@@ -743,16 +747,16 @@ export function StudentsTab({
             role="tab"
             aria-selected={studentsSubTab === 'requests'}
             onClick={() => setStudentsSubTab('requests')}
-            className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+            className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
               studentsSubTab === 'requests'
-                ? 'bg-[#0B1F3A] text-white'
-                : 'text-slate-700 hover:bg-slate-100'
+                ? 'bg-[#0B1F3A] text-white shadow-sm'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
             }`}
           >
-            <UserCog className={`w-4 h-4 sm:w-5 sm:h-5 ${studentsSubTab === 'requests' ? 'text-[#C59B27]' : 'text-[#1E4E8C]'}`} />
+            <UserCog className={`w-4 h-4 shrink-0 ${studentsSubTab === 'requests' ? 'text-[#C59B27]' : 'text-[#1E4E8C] dark:text-slate-400'}`} />
             <span>طلبات تغيير الحسابات</span>
             {pendingAccountRequestsCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold tabular-nums">
+              <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-bold tabular-nums">
                 {pendingAccountRequestsCount}
               </span>
             )}
@@ -788,20 +792,15 @@ export function StudentsTab({
       ) : (
         <>
       {/* Toolbar */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
           <div className="flex items-center gap-2.5">
             <SectionIconBadge icon={UsersRound} tone="indigo" size="sm" />
-            <div>
-              <h3 className="font-display text-sm sm:text-base font-bold text-[#0B1F3A]">
-                دليل وسجلات الطلبة
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                بحث فوري، تصفية حسب الصف والشعبة وحالة ربط Google، واستيراد وتصدير قوائم الطلبة.
-              </p>
-            </div>
+            <h3 className="font-display text-sm sm:text-base font-bold text-[#0B1F3A] dark:text-white">
+              دليل وسجلات الطلبة
+            </h3>
           </div>
-          <span className="text-xs font-bold text-[#1E4E8C] tabular-nums">
+          <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/50 text-xs font-bold text-[#1E4E8C] dark:text-blue-300 tabular-nums">
             المطابقون: {filtered.length}
           </span>
         </div>
@@ -1122,14 +1121,14 @@ export function StudentsTab({
               </div>
 
               <div className="max-h-60 overflow-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-xs border-collapse">
+                <table className="w-full text-xs text-center border-collapse">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
-                      <th className="px-2.5 py-2 text-right">الصف</th>
-                      <th className="px-2.5 py-2 text-right">الحالة</th>
-                      <th className="px-2.5 py-2 text-right">اسم الطالب</th>
-                      <th className="px-2.5 py-2 text-right">رقم الهوية</th>
-                      <th className="px-2.5 py-2 text-right">الملاحظات والتحذيرات</th>
+                      <th className="px-2.5 py-2 text-center">الصف</th>
+                      <th className="px-2.5 py-2 text-center">الحالة</th>
+                      <th className="px-2.5 py-2 text-center">اسم الطالب</th>
+                      <th className="px-2.5 py-2 text-center">رقم الهوية</th>
+                      <th className="px-2.5 py-2 text-center">الملاحظات والتحذيرات</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1396,16 +1395,16 @@ export function StudentsTab({
               </div>
 
               <div className="hidden sm:block overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
+                <table className="w-full text-xs text-center border-collapse">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600">
-                    <th className="px-2.5 py-2 text-center w-10">ت</th>
-                    <th className="px-3 py-2 text-right">اسم الطالب (ترتيب أ ← ي)</th>
-                    <th className="px-2.5 py-2 text-center">رقم الهوية الوطنية</th>
-                    <th className="px-2.5 py-2 text-right">الصف والشعبة</th>
-                    <th className="px-2.5 py-2 text-right">ربط حساب Google</th>
-                    <th className="px-2.5 py-2 text-center">الحالة</th>
-                    <th className="px-2.5 py-2 text-left">الإجراءات</th>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                    <th className="px-2.5 py-2.5 text-center w-10">ت</th>
+                    <th className="px-3 py-2.5 text-center">اسم الطالب (ترتيب أ ← ي)</th>
+                    <th className="px-2.5 py-2.5 text-center">رقم الهوية الوطنية</th>
+                    <th className="px-2.5 py-2.5 text-center">الصف والشعبة</th>
+                    <th className="px-2.5 py-2.5 text-center">ربط حساب Google</th>
+                    <th className="px-2.5 py-2.5 text-center">الحالة</th>
+                    <th className="px-2.5 py-2.5 text-center">الإجراءات</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/70">
@@ -1414,21 +1413,21 @@ export function StudentsTab({
                     const linkedEmail = portalAccountsMap[st.inquiryCode]?.linkedGoogleEmail || null;
                     return (
                       <tr key={st.id} className={`${theme.rowBg} ${theme.rowHoverBg} transition-colors`}>
-                        <td className="px-2.5 py-1.5 text-center tabular-nums text-[11px] text-slate-500 font-semibold">
+                        <td className="px-2.5 py-2 text-center tabular-nums text-xs text-slate-500 font-semibold">
                           {idx + 1}
                         </td>
-                        <td className="px-3 py-1.5 font-bold text-[#0B1F3A] whitespace-nowrap">
+                        <td className="px-3 py-2 text-center font-bold text-[#0B1F3A] text-xs sm:text-sm whitespace-nowrap">
                           {st.fullName}
                         </td>
-                        <td className="px-2.5 py-1.5 text-center font-mono text-[11px] font-semibold text-[#1E4E8C] tabular-nums">
+                        <td className="px-2.5 py-2 text-center font-mono text-xs font-semibold text-[#1E4E8C] tabular-nums">
                           {st.inquiryCode}
                         </td>
-                        <td className="px-2.5 py-1.5 whitespace-nowrap text-[11px] font-bold text-[#0B1F3A]">
+                        <td className="px-2.5 py-2 text-center whitespace-nowrap text-xs font-bold text-[#0B1F3A]">
                           {st.className} · شعبة {st.sectionName}
                         </td>
-                        <td className="px-2.5 py-1.5 text-[11px]">
+                        <td className="px-2.5 py-2 text-center text-xs">
                           {linkedEmail ? (
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center justify-center gap-1.5">
                               <span dir="ltr" className="font-mono text-emerald-700 font-semibold truncate max-w-[160px]" title={linkedEmail}>
                                 {linkedEmail}
                               </span>
@@ -1465,12 +1464,12 @@ export function StudentsTab({
                             <span className="text-slate-400">غير مرتبط</span>
                           )}
                         </td>
-                        <td className="px-2.5 py-1.5 text-center text-[11px] font-bold">
+                        <td className="px-2.5 py-2 text-center text-xs font-bold">
                           <span className={st.isActive ? 'text-emerald-700' : 'text-slate-400'}>
                             {st.isActive ? 'نشط' : 'معطل'}
                           </span>
                         </td>
-                        <td className="px-2.5 py-1.5 text-left">
+                        <td className="px-2.5 py-2 text-center">
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
@@ -1587,24 +1586,24 @@ export function StudentsTab({
             <p className="no-print text-sm text-slate-500">لا توجد درجات مسجلة لهذا الطالب بعد.</p>
           ) : (
             <div className="no-print overflow-x-auto">
-              <table className="w-full text-xs border-collapse">
+              <table className="w-full text-xs text-center border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600">
-                    <th className="px-3 py-2 text-right">الامتحان</th>
-                    <th className="px-3 py-2 text-right">المادة</th>
+                    <th className="px-3 py-2 text-center">الامتحان</th>
+                    <th className="px-3 py-2 text-center">المادة</th>
                     <th className="px-3 py-2 text-center">الدرجة</th>
                     <th className="px-3 py-2 text-center">النهاية العظمى</th>
-                    <th className="px-3 py-2 text-right">الحالة</th>
+                    <th className="px-3 py-2 text-center">الحالة</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {academicRows.map((r) => (
                     <tr key={r.id}>
-                      <td className="px-3 py-2 font-semibold">{r.examName}</td>
-                      <td className="px-3 py-2">{r.subjectName}</td>
-                      <td className="px-3 py-2 text-center font-bold tabular-nums">{r.score ?? '—'}</td>
+                      <td className="px-3 py-2 text-center font-semibold">{r.examName}</td>
+                      <td className="px-3 py-2 text-center">{r.subjectName}</td>
+                      <td className="px-3 py-2 text-center text-base font-extrabold tabular-nums">{r.score ?? '—'}</td>
                       <td className="px-3 py-2 text-center tabular-nums">{r.maxScore}</td>
-                      <td className="px-3 py-2">{GRADE_STATUS_LABELS[r.status]}</td>
+                      <td className="px-3 py-2 text-center">{GRADE_STATUS_LABELS[r.status]}</td>
                     </tr>
                   ))}
                 </tbody>

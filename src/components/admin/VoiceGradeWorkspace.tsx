@@ -29,7 +29,11 @@ import {
   evaluateValidationGate,
   validateGradeEntryAndConsistency,
 } from '../../lib/validationRules.ts';
-import { parseVoiceGradeCommand } from '../../lib/voiceGradeParser.ts';
+import {
+  detectVoiceGradeConflicts,
+  parseVoiceGradeCommand,
+  validateVoiceEntryScope,
+} from '../../lib/voiceGradeParser.ts';
 import type {
   AdminUser,
   Exam,
@@ -63,6 +67,7 @@ interface VoiceGradeReviewRow {
   cleanedStudentQuery: string;
   candidates: VoiceMatchCandidate[];
   isAmbiguous: boolean;
+  ambiguityReason: string | null;
   confidence: number;
   subjectId: number;
   subjectDetectedFromSpeech: boolean;
@@ -321,10 +326,27 @@ export function VoiceGradeWorkspace({
     }));
   }, [allowedClasses, allowedSections, classId, rows, sectionId, selectedYearId]);
 
+  const scopeValidation = useMemo(
+    () =>
+      validateVoiceEntryScope({
+        classId,
+        sectionId,
+        subjectId,
+        examId,
+      }),
+    [classId, examId, sectionId, subjectId]
+  );
+
   const enqueueCommandText = useCallback(
     (rawText: string) => {
       const clean = rawText.trim();
       if (!clean) return;
+      if (!scopeValidation.valid) {
+        setStatusMessage(
+          scopeValidation.message || 'يرجى تحديد الصف والشعبة والمادة والامتحان أولاً.'
+        );
+        return;
+      }
       setBatchFeedback(null);
 
       const parsed = parseVoiceGradeCommand({
@@ -335,6 +357,7 @@ export function VoiceGradeWorkspace({
         defaultSubjectId: Number(subjectId) || null,
         defaultExamId: Number(examId) || null,
         preferredClassId: Number(classId) || null,
+        preferredSectionId: Number(sectionId) || null,
       });
 
       const entry: VoiceGradeReviewRow = {
@@ -344,6 +367,7 @@ export function VoiceGradeWorkspace({
         cleanedStudentQuery: parsed.cleanedStudentQuery,
         candidates: parsed.candidates,
         isAmbiguous: parsed.isAmbiguous || !parsed.selectedStudent,
+        ambiguityReason: parsed.ambiguityReason,
         confidence: parsed.confidence,
         subjectId: parsed.subject?.id ?? (Number(subjectId) || allowedSubjects[0]?.id || 0),
         subjectDetectedFromSpeech: parsed.subjectDetectedFromSpeech,
@@ -355,19 +379,27 @@ export function VoiceGradeWorkspace({
 
       setReviewQueue((prev) => [entry, ...prev]);
 
-      if (!parsed.selectedStudent) {
-        setStatusMessage(`لم يُحسم اسم الطالب في "${clean}" — اختر الطالب من القائمة في جدول المراجعة.`);
-      } else if (parsed.isAmbiguous) {
+      if (parsed.isAmbiguous || !parsed.selectedStudent) {
         setStatusMessage(
-          `تطابق محتمل مع "${parsed.selectedStudent.fullName}" (نسبة ${Math.round(parsed.confidence * 100)}%) — يرجى التأكيد يدوياً.`
+          parsed.ambiguityReason ||
+            `لم يُحسم اسم الطالب في "${clean}" — يرجى اختيار الطالب بدقة من المرشحين في جدول المراجعة.`
         );
       } else {
         setStatusMessage(
-          `أُدرج في جدول المراجعة: ${parsed.selectedStudent.fullName} — الدرجة ${parsed.score ?? '؟'} (اضغط تأكيد وحفظ للاعتماد).`
+          `أُدرج في جدول المراجعة: ${parsed.selectedStudent.fullName} — الدرجة ${parsed.score ?? '؟'} (لن تُحفظ إلا بعد المراجعة والاعتماد).`
         );
       }
     },
-    [allowedExams, allowedSubjects, classId, examId, rosterAsStudents, subjectId]
+    [
+      allowedExams,
+      allowedSubjects,
+      classId,
+      examId,
+      rosterAsStudents,
+      scopeValidation,
+      sectionId,
+      subjectId,
+    ]
   );
 
   const enqueueRef = useRef(enqueueCommandText);
@@ -578,21 +610,86 @@ export function VoiceGradeWorkspace({
       return { row, stu, sub, ex, rowIssues, consistency, parsedScore };
     });
 
+    const existingMap = new Map<
+      string,
+      { studentId: number; subjectId: number; examId: number; score: number | null }
+    >();
+    for (const g of yearGrades) {
+      existingMap.set(`${g.studentId}::${g.subjectId}::${g.examId}`, {
+        studentId: g.studentId,
+        subjectId: g.subjectId,
+        examId: g.examId,
+        score: g.score,
+      });
+    }
+    const currentSubNum = Number(subjectId);
+    const currentExNum = Number(examId);
+    if (currentSubNum && currentExNum) {
+      for (const r of rows) {
+        if (r.score === null) continue;
+        const k = `${r.studentId}::${currentSubNum}::${currentExNum}`;
+        if (!existingMap.has(k)) {
+          existingMap.set(k, {
+            studentId: r.studentId,
+            subjectId: currentSubNum,
+            examId: currentExNum,
+            score: r.score,
+          });
+        }
+      }
+    }
+
+    const conflictReport = detectVoiceGradeConflicts({
+      entries: reviewQueue.map((row) => {
+        const stu = rosterAsStudents.find((s) => s.id === row.studentId);
+        const trimmed = row.score.trim();
+        const num = trimmed === '' ? null : Number(trimmed);
+        return {
+          key: row.id,
+          studentId: row.studentId,
+          studentName: stu?.fullName || row.cleanedStudentQuery || row.rawTranscript,
+          subjectId: row.subjectId,
+          examId: row.examId,
+          score: num !== null && Number.isFinite(num) ? num : null,
+        };
+      }),
+      existingGrades: Array.from(existingMap.values()),
+    });
+
     const gate = evaluateValidationGate(allIssues, currentAdmin.role, overrideReason);
-    return { items, allIssues, consistencyComparisons, gate };
+    return { items, allIssues, consistencyComparisons, conflictReport, gate };
   }, [
     currentAdmin.assignments,
     currentAdmin.role,
+    examId,
     exams,
     overrideReason,
     reviewQueue,
     rosterAsStudents,
+    rows,
+    subjectId,
     subjects,
     yearGrades,
   ]);
 
   const handleConfirmAndSaveReviewQueue = async () => {
     if (reviewQueue.length === 0) return;
+    if (!scopeValidation.valid) {
+      setBatchFeedback({
+        type: 'error',
+        text: scopeValidation.message || 'يرجى تحديد الصف والشعبة والمادة والامتحان أولاً.',
+      });
+      return;
+    }
+    if (evaluatedReview.conflictReport.hasBlockingConflict) {
+      setBatchFeedback({
+        type: 'error',
+        text:
+          evaluatedReview.conflictReport.conflicts[0]?.message ||
+          'يوجد تعارض أو تكرار بدرجتين مختلفتين لنفس الطالب — تم إيقاف الحفظ حتى المعالجة.',
+      });
+      return;
+    }
     if (!evaluatedReview.gate.canSave) {
       setBatchFeedback({
         type: 'error',
@@ -722,25 +819,35 @@ export function VoiceGradeWorkspace({
     }
   };
 
+  const currentClassName =
+    allowedClasses.find((c) => String(c.id) === classId)?.name || 'غير محدد';
+  const currentSectionName =
+    allowedSections.find((s) => String(s.id) === sectionId)?.name || 'غير محددة';
   const currentSubjectName =
     allowedSubjects.find((s) => String(s.id) === subjectId)?.name || 'غير محددة';
   const currentExamName = allowedExams.find((e) => String(e.id) === examId)?.name || 'غير محدد';
+  const canSubmitVoice = scopeValidation.valid && rows.length > 0;
+  const saveBlocked =
+    savingBatch ||
+    !scopeValidation.valid ||
+    !evaluatedReview.gate.canSave ||
+    evaluatedReview.conflictReport.hasBlockingConflict;
 
   return (
     <div className="space-y-4">
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-              <Mic className={`w-6 h-6 ${isListening ? 'animate-pulse' : ''}`} />
+              <Mic className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A] flex items-center gap-1.5">
+              <h3 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A] dark:text-white flex items-center gap-1.5">
                 <span>الإدخال الصوتي للدرجات (جدول المراجعة والاعتماد)</span>
                 <Sparkles className="w-4 h-4 text-[#C59B27]" />
               </h3>
-              <p className="text-xs text-slate-500">
-                يدعم تمييز اسم الطالب والمادة والامتحان والدرجة، مع تنبيه الحالات المتشابهة وعدم الحفظ التلقائي قبل تأكيدك.
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                اختر الصف والشعبة والمادة والامتحان أولاً، مع منع حفظ الدرجات المتعارضة وحسم تشابه الأسماء بدقة.
               </p>
             </div>
           </div>
@@ -748,17 +855,17 @@ export function VoiceGradeWorkspace({
           <button
             type="button"
             onClick={() => setSpeechLang((l) => (l === 'ar-IQ' ? 'ar-SA' : 'ar-IQ'))}
-            className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-[#0B1F3A] cursor-pointer"
+            className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer whitespace-nowrap"
           >
             لهجة النطق: {speechLang === 'ar-IQ' ? 'العربية (العراق)' : 'العربية القياسية'}
           </button>
         </div>
 
-        {/* Selectors Row */}
+        {/* Selectors Row (All 4 Required) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
-            <label htmlFor="voice-grade-class" className="block text-xs font-bold text-slate-600 mb-1">
-              الصف الدراسي
+            <label htmlFor="voice-grade-class" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+              1. الصف الدراسي <span className="text-rose-600">*</span>
             </label>
             <div className="relative">
               <select
@@ -766,8 +873,9 @@ export function VoiceGradeWorkspace({
                 value={classId}
                 onChange={(e) => setClassId(e.target.value)}
                 disabled={isListening}
-                className="min-h-[42px] w-full appearance-none pr-3 pl-8 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white disabled:opacity-60"
+                className="min-h-[42px] w-full appearance-none pr-3 pl-8 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
+                {allowedClasses.length === 0 && <option value="">— اختر الصف —</option>}
                 {allowedClasses.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -779,8 +887,8 @@ export function VoiceGradeWorkspace({
           </div>
 
           <div>
-            <label htmlFor="voice-grade-section" className="block text-xs font-bold text-slate-600 mb-1">
-              الشعبة
+            <label htmlFor="voice-grade-section" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+              2. الشعبة <span className="text-rose-600">*</span>
             </label>
             <div className="relative">
               <select
@@ -788,8 +896,9 @@ export function VoiceGradeWorkspace({
                 value={sectionId}
                 onChange={(e) => setSectionId(e.target.value)}
                 disabled={isListening}
-                className="min-h-[42px] w-full appearance-none pr-3 pl-8 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white disabled:opacity-60"
+                className="min-h-[42px] w-full appearance-none pr-3 pl-8 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
+                {allowedSections.length === 0 && <option value="">— اختر الشعبة —</option>}
                 {allowedSections.map((s) => (
                   <option key={s.id} value={s.id}>
                     شعبة {s.name}
@@ -801,8 +910,8 @@ export function VoiceGradeWorkspace({
           </div>
 
           <div>
-            <label htmlFor="voice-grade-subject" className="block text-xs font-bold text-slate-600 mb-1">
-              المادة الافتراضية
+            <label htmlFor="voice-grade-subject" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+              3. المادة الدراسية <span className="text-rose-600">*</span>
             </label>
             <div className="relative">
               <select
@@ -810,8 +919,9 @@ export function VoiceGradeWorkspace({
                 value={subjectId}
                 onChange={(e) => setSubjectId(e.target.value)}
                 disabled={isListening}
-                className="min-h-[42px] w-full appearance-none pr-3 pl-8 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white disabled:opacity-60"
+                className="min-h-[42px] w-full appearance-none pr-3 pl-8 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
+                {allowedSubjects.length === 0 && <option value="">— اختر المادة —</option>}
                 {allowedSubjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
@@ -823,8 +933,8 @@ export function VoiceGradeWorkspace({
           </div>
 
           <div>
-            <label htmlFor="voice-grade-exam" className="block text-xs font-bold text-slate-600 mb-1">
-              الامتحان الافتراضي
+            <label htmlFor="voice-grade-exam" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+              4. الامتحان <span className="text-rose-600">*</span>
             </label>
             <div className="relative">
               <select
@@ -832,8 +942,9 @@ export function VoiceGradeWorkspace({
                 value={examId}
                 onChange={(e) => setExamId(e.target.value)}
                 disabled={isListening}
-                className="min-h-[42px] w-full appearance-none pr-3 pl-8 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white disabled:opacity-60"
+                className="min-h-[42px] w-full appearance-none pr-3 pl-8 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-60"
               >
+                {allowedExams.length === 0 && <option value="">— اختر الامتحان —</option>}
                 {allowedExams.map((ex) => (
                   <option key={ex.id} value={ex.id}>
                     {ex.name}
@@ -845,8 +956,27 @@ export function VoiceGradeWorkspace({
           </div>
         </div>
 
+        {/* Active Scope Summary */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
+          <div className="flex flex-wrap items-center gap-2 font-bold text-[#0B1F3A] dark:text-slate-100">
+            <span>النطاق النشط:</span>
+            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+              {currentClassName} — شعبة {currentSectionName}
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+              {currentSubjectName}
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+              {currentExamName}
+            </span>
+          </div>
+          {!scopeValidation.valid && (
+            <span className="text-rose-700 dark:text-rose-400 font-bold">{scopeValidation.message}</span>
+          )}
+        </div>
+
         {canPublish && (
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-[#0B1F3A] cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-xs font-bold text-[#0B1F3A] dark:text-slate-200 cursor-pointer">
             <input
               type="checkbox"
               checked={saveAsPublished}
@@ -857,11 +987,11 @@ export function VoiceGradeWorkspace({
         )}
 
         {/* Microphone Control Area */}
-        <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 sm:p-5 flex flex-col items-center text-center gap-3">
+        <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col items-center text-center gap-3">
           {speechSupported ? (
             <button
               type="button"
-              disabled={rows.length === 0 || !subjectId || !examId}
+              disabled={!canSubmitVoice}
               onClick={() => (isListening ? stopListening() : startRecognitionWithLang(speechLang))}
               className={`min-h-[54px] px-7 py-3 rounded-2xl font-extrabold text-sm sm:text-base flex items-center gap-2.5 shadow-md transition-all cursor-pointer disabled:opacity-50 ${
                 isListening
@@ -882,20 +1012,20 @@ export function VoiceGradeWorkspace({
               )}
             </button>
           ) : (
-            <div className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex items-center gap-2">
+            <div className="text-xs font-bold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-2.5 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>التعرف الصوتي المباشر غير متوفر؛ استخدم خانة الإملاء السريع بالأسفل دون تعطيل الإدخال اليدوي.</span>
             </div>
           )}
 
-          <p className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-            <Volume2 className={`w-4 h-4 shrink-0 ${isListening ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`} />
+          <p className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <Volume2 className={`w-4 h-4 shrink-0 ${isListening ? 'text-emerald-600' : 'text-slate-400'}`} />
             <span>{statusMessage}</span>
           </p>
 
           {transcript && (
-            <div className="w-full max-w-xl bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-600">
-              آخر جملة منطوقة: <strong className="text-[#0B1F3A]">«{transcript}»</strong>
+            <div className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-600 dark:text-slate-300">
+              آخر جملة منطوقة: <strong className="text-[#0B1F3A] dark:text-white">«{transcript}»</strong>
             </div>
           )}
 
@@ -904,14 +1034,14 @@ export function VoiceGradeWorkspace({
               type="text"
               value={manualCommand}
               onChange={(e) => setManualCommand(e.target.value)}
-              placeholder="مثال: مصطفى كريم رياضيات نصف السنة 92 (أو: مصطفى كريم 92)"
+              placeholder="مثال: مصطفى كريم جاسم 92"
               aria-label="إدخال عبارة الدرجة للمراجعة"
-              className="flex-1 min-w-[220px] min-h-[42px] px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:border-[#1E4E8C]"
+              className="flex-1 min-w-[220px] min-h-[42px] px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#1E4E8C]"
             />
             <button
               type="submit"
-              disabled={!manualCommand.trim() || rows.length === 0}
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-45"
+              disabled={!manualCommand.trim() || !canSubmitVoice}
+              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-45 whitespace-nowrap"
             >
               <Send className="w-4 h-4 text-[#C59B27]" />
               <span>إضافة لجدول المراجعة</span>
@@ -925,8 +1055,8 @@ export function VoiceGradeWorkspace({
           role="status"
           className={`p-3.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center gap-2 ${
             batchFeedback.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200'
           }`}
         >
           {batchFeedback.type === 'success' ? (
@@ -938,15 +1068,33 @@ export function VoiceGradeWorkspace({
         </div>
       )}
 
+      {/* Dual-Grade / Conflict Blocker Alert */}
+      {evaluatedReview.conflictReport.hasBlockingConflict && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 space-y-2 shadow-xs"
+        >
+          <div className="flex items-center gap-2 font-extrabold text-sm">
+            <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>تم إيقاف الحفظ: تعارض أو رصد درجتين مختلفتين لنفس الطالب</span>
+          </div>
+          <ul className="space-y-1 text-xs font-bold pr-6 list-disc">
+            {evaluatedReview.conflictReport.conflicts.map((c, idx) => (
+              <li key={`${c.type}_${c.studentId}_${idx}`}>{c.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Editable Review Table */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
           <div>
-            <h4 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A]">
+            <h4 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white">
               جدول مراجعة الدرجات المستخرجة قبل الحفظ ({reviewQueue.length})
             </h4>
-            <p className="text-[11px] text-slate-500">
-              يُظهر حالات التطابق المتشابهة وفحص الاتساق الحسابي؛ اضغط زر التأكيد لاعتماد الحفظ.
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              تظهر هنا حالات تشابه الأسماء وتعارض الدرجات؛ لن يتم حفظ أي درجة عند وجود تعارض أو عدم حسم الاسم.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -964,42 +1112,53 @@ export function VoiceGradeWorkspace({
         </div>
 
         {reviewQueue.length === 0 ? (
-          <p className="text-xs text-slate-500 py-8 text-center border border-dashed border-slate-200 rounded-xl">
+          <p className="text-xs text-slate-500 dark:text-slate-400 py-8 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
             لا توجد درجات قيد المراجعة بعد. انطق أو اكتب عبارة لإضافتها هنا ومراجعتها قبل الحفظ.
           </p>
         ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-xs border-collapse">
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-xl">
+            <table className="w-full text-xs border-collapse text-center">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
-                  <th className="px-3 py-2.5 text-right">النص المنطوق</th>
-                  <th className="px-3 py-2.5 text-right min-w-[200px]">الطالب المطابق</th>
-                  <th className="px-3 py-2.5 text-right min-w-[140px]">المادة</th>
-                  <th className="px-3 py-2.5 text-right min-w-[140px]">الامتحان</th>
-                  <th className="px-3 py-2.5 text-center w-24">الدرجة</th>
-                  <th className="px-3 py-2.5 text-right min-w-[180px]">التدقيق والاتساق</th>
-                  <th className="px-2 py-2.5 text-center w-10">حذف</th>
+                <tr className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 font-bold text-slate-700 dark:text-slate-200">
+                  <th className="px-3 py-2.5 text-center">النص المنطوق</th>
+                  <th className="px-3 py-2.5 text-center min-w-[230px]">الطالب المطابق</th>
+                  <th className="px-3 py-2.5 text-center min-w-[140px]">المادة</th>
+                  <th className="px-3 py-2.5 text-center min-w-[140px]">الامتحان</th>
+                  <th className="px-3 py-2.5 text-center w-28">الدرجة</th>
+                  <th className="px-3 py-2.5 text-center min-w-[190px]">التدقيق والاتساق</th>
+                  <th className="px-2 py-2.5 text-center w-12">حذف</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {evaluatedReview.items.map(({ row, rowIssues, consistency }) => {
-                  const hasCritical = rowIssues.some((i) => i.severity === 'critical');
+                  const isConflicted = evaluatedReview.conflictReport.blockedKeys.includes(row.id);
+                  const rowConflict = evaluatedReview.conflictReport.conflicts.find(
+                    (c) =>
+                      c.studentId === row.studentId &&
+                      c.subjectId === row.subjectId &&
+                      c.examId === row.examId
+                  );
+                  const hasCritical =
+                    isConflicted || rowIssues.some((i) => i.severity === 'critical');
                   const hasWarn = rowIssues.some((i) => i.severity === 'warning');
                   return (
                     <tr
                       key={row.id}
                       className={
                         hasCritical
-                          ? 'bg-rose-50/40'
+                          ? 'bg-rose-50/50 dark:bg-rose-950/25'
                           : row.isAmbiguous || hasWarn
-                            ? 'bg-amber-50/50'
-                            : 'bg-white'
+                            ? 'bg-amber-50/50 dark:bg-amber-950/25'
+                            : 'bg-white dark:bg-slate-900'
                       }
                     >
-                      <td className="px-3 py-2 text-slate-600 max-w-[180px] truncate" title={row.rawTranscript}>
+                      <td
+                        className="px-3 py-2 text-center text-slate-600 dark:text-slate-300 max-w-[180px] truncate"
+                        title={row.rawTranscript}
+                      >
                         «{row.rawTranscript}»
                       </td>
-                      <td className="px-3 py-2 space-y-1">
+                      <td className="px-3 py-2 space-y-1.5 text-center">
                         <select
                           aria-label={`الطالب للسطر ${row.rawTranscript}`}
                           value={row.studentId}
@@ -1007,40 +1166,82 @@ export function VoiceGradeWorkspace({
                             const nextId = Number(e.target.value);
                             setReviewQueue((prev) =>
                               prev.map((x) =>
-                                x.id === row.id ? { ...x, studentId: nextId, isAmbiguous: false } : x
+                                x.id === row.id
+                                  ? {
+                                      ...x,
+                                      studentId: nextId,
+                                      isAmbiguous: nextId === 0,
+                                      ambiguityReason: nextId === 0 ? x.ambiguityReason : null,
+                                    }
+                                  : x
                               )
                             );
                           }}
-                          className={`w-full min-h-[36px] px-2 py-1 rounded-lg border font-bold bg-white ${
-                            row.isAmbiguous ? 'border-amber-400 ring-1 ring-amber-300' : 'border-slate-300'
+                          className={`w-full min-h-[38px] px-2 py-1 rounded-lg border font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-center ${
+                            row.isAmbiguous || !row.studentId
+                              ? 'border-amber-400 ring-1 ring-amber-300'
+                              : 'border-slate-300 dark:border-slate-700'
                           }`}
                         >
-                          <option value={0}>— اختر الطالب يدوياً —</option>
+                          <option value={0}>— اختر الطالب بدقة —</option>
                           {row.candidates.length > 0 && (
                             <optgroup label="المرشحون الأقرب صوتياً">
                               {row.candidates.map((c) => (
                                 <option key={`cand_${c.student.id}`} value={c.student.id}>
-                                  {c.student.fullName} ({Math.round(c.confidence * 100)}%)
+                                  {c.student.fullName} — شعبة {c.student.sectionName} ({c.student.inquiryCode}) [{Math.round(c.confidence * 100)}%]
                                 </option>
                               ))}
                             </optgroup>
                           )}
-                          <optgroup label="كل طلبة الشعبة">
+                          <optgroup label="كل طلبة الشعبة المختارة">
                             {rosterAsStudents.map((st) => (
                               <option key={`stu_${st.id}`} value={st.id}>
-                                {st.fullName}
+                                {st.fullName} ({st.inquiryCode})
                               </option>
                             ))}
                           </optgroup>
                         </select>
-                        {row.isAmbiguous && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800">
-                            <AlertTriangle className="w-3 h-3" />
-                            <span>تطابق غير حاسم ({Math.round(row.confidence * 100)}%) — يُرجى التأكيد</span>
-                          </span>
+
+                        {(row.isAmbiguous || !row.studentId) && (
+                          <div className="space-y-1 text-center">
+                            <span className="inline-flex items-center justify-center gap-1 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {row.ambiguityReason ||
+                                  `تطابق غير حاسم (${Math.round(row.confidence * 100)}%) — اختر الطالب بدقة`}
+                              </span>
+                            </span>
+                            {row.candidates.length > 0 && (
+                              <div className="flex flex-wrap justify-center gap-1 pt-0.5">
+                                {row.candidates.slice(0, 4).map((c) => (
+                                  <button
+                                    key={`pick_${row.id}_${c.student.id}`}
+                                    type="button"
+                                    onClick={() =>
+                                      setReviewQueue((prev) =>
+                                        prev.map((x) =>
+                                          x.id === row.id
+                                            ? {
+                                                ...x,
+                                                studentId: c.student.id,
+                                                isAmbiguous: false,
+                                                ambiguityReason: null,
+                                              }
+                                            : x
+                                        )
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-amber-100/80 dark:bg-amber-900/40 hover:bg-amber-200 dark:hover:bg-amber-800/60 border border-amber-300 dark:border-amber-700 text-[11px] font-bold text-[#0B1F3A] dark:text-amber-100 cursor-pointer"
+                                  >
+                                    {c.student.fullName} · {c.student.inquiryCode} ({Math.round(c.confidence * 100)}%)
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2 text-center">
                         <select
                           aria-label="المادة"
                           value={row.subjectId}
@@ -1050,7 +1251,7 @@ export function VoiceGradeWorkspace({
                               prev.map((x) => (x.id === row.id ? { ...x, subjectId: nextSubId } : x))
                             );
                           }}
-                          className="w-full min-h-[36px] px-2 py-1 rounded-lg border border-slate-300 font-bold bg-white"
+                          className="w-full min-h-[38px] px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-center"
                         >
                           {allowedSubjects.map((s) => (
                             <option key={s.id} value={s.id}>
@@ -1059,7 +1260,7 @@ export function VoiceGradeWorkspace({
                           ))}
                         </select>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2 text-center">
                         <select
                           aria-label="الامتحان"
                           value={row.examId}
@@ -1069,7 +1270,7 @@ export function VoiceGradeWorkspace({
                               prev.map((x) => (x.id === row.id ? { ...x, examId: nextExId } : x))
                             );
                           }}
-                          className="w-full min-h-[36px] px-2 py-1 rounded-lg border border-slate-300 font-bold bg-white"
+                          className="w-full min-h-[38px] px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-center"
                         >
                           {allowedExams.map((ex) => (
                             <option key={ex.id} value={ex.id}>
@@ -1078,7 +1279,7 @@ export function VoiceGradeWorkspace({
                           ))}
                         </select>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2 text-center">
                         <input
                           aria-label="الدرجة"
                           type="text"
@@ -1090,21 +1291,31 @@ export function VoiceGradeWorkspace({
                               prev.map((x) => (x.id === row.id ? { ...x, score: e.target.value } : x))
                             )
                           }
-                          className="w-full min-h-[36px] px-2 py-1 text-center font-extrabold rounded-lg border border-slate-300 bg-white tabular-nums"
+                          className={`w-full min-h-[40px] px-2 py-1 text-center text-base sm:text-lg font-extrabold rounded-lg border bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white tabular-nums ${
+                            isConflicted
+                              ? 'border-rose-400 ring-1 ring-rose-300'
+                              : 'border-slate-300 dark:border-slate-700'
+                          }`}
                         />
                       </td>
-                      <td className="px-3 py-2">
-                        {hasCritical ? (
-                          <span className="text-rose-700 font-bold block">
+                      <td className="px-3 py-2 text-center">
+                        {isConflicted && rowConflict ? (
+                          <span className="text-rose-700 dark:text-rose-300 font-bold block">
+                            {rowConflict.type === 'different_from_saved'
+                              ? `محفوظة مسبقاً: ${rowConflict.existingSavedScore} ≠ الجديدة: ${row.score} (لن تُحفظ)`
+                              : `تكرار درجتين مختلفتين: (${rowConflict.scores.join(' / ')})`}
+                          </span>
+                        ) : hasCritical ? (
+                          <span className="text-rose-700 dark:text-rose-300 font-bold block">
                             {rowIssues.find((i) => i.severity === 'critical')?.message}
                           </span>
                         ) : consistency && !consistency.isConsistent ? (
-                          <span className="text-amber-900 font-bold block">
+                          <span className="text-amber-900 dark:text-amber-300 font-bold block">
                             محسوبة: {consistency.calculatedScore} | مدخلة: {consistency.enteredScore} | فرق:{' '}
                             {consistency.absDifference}
                           </span>
                         ) : (
-                          <span className="text-emerald-700 font-bold inline-flex items-center gap-1">
+                          <span className="text-emerald-700 dark:text-emerald-400 font-bold inline-flex items-center justify-center gap-1">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>جاهز للاعتماد</span>
                           </span>
@@ -1142,12 +1353,12 @@ export function VoiceGradeWorkspace({
         )}
 
         {reviewQueue.length > 0 && (
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
-              disabled={savingBatch || !evaluatedReview.gate.canSave}
+              disabled={saveBlocked}
               onClick={() => void handleConfirmAndSaveReviewQueue()}
-              className="min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              className="min-h-[44px] px-6 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>

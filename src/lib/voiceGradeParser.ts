@@ -207,10 +207,12 @@ export interface StudentMatchRankingResult<T extends { id: number; fullName: str
   selectedStudent: T | null;
   confidence: number;
   isAmbiguous: boolean;
+  ambiguityReason: string | null;
 }
 
 /**
- * Ranks all candidate students for a spoken Arabic name and flags ambiguous or uncertain matches.
+ * Ranks all candidate students for a spoken Arabic name and strictly flags ambiguous/similar names
+ * so the teacher must manually pick the exact student instead of saving to the wrong lookalike.
  */
 export function matchStudentCandidates<T extends { id: number; fullName: string }>(
   spokenName: string,
@@ -218,33 +220,67 @@ export function matchStudentCandidates<T extends { id: number; fullName: string 
 ): StudentMatchRankingResult<T> {
   const cleanSpoken = cleanSpokenStudentName(spokenName);
   if (!cleanSpoken || students.length === 0) {
-    return { candidates: [], selectedStudent: null, confidence: 0, isAmbiguous: false };
+    return {
+      candidates: [],
+      selectedStudent: null,
+      confidence: 0,
+      isAmbiguous: false,
+      ambiguityReason: null,
+    };
   }
 
   const spokenTokens = cleanSpoken.split(' ').filter(Boolean);
-  const scored: Array<{ student: T; confidence: number; matchReason: string }> = [];
+  const scored: Array<{
+    student: T;
+    confidence: number;
+    matchReason: string;
+    exactFullMatch: boolean;
+    allSpokenTokensMatched: boolean;
+  }> = [];
 
   for (const st of students) {
     const normFullName = normalizeVoiceArabic(st.fullName);
     const candidateTokens = normFullName.split(' ').filter(Boolean);
 
     if (normFullName === cleanSpoken) {
-      scored.push({ student: st, confidence: 1, matchReason: 'تطابق تام للاسم' });
+      scored.push({
+        student: st,
+        confidence: 1,
+        matchReason: 'تطابق تام للاسم الرباعي',
+        exactFullMatch: true,
+        allSpokenTokensMatched: true,
+      });
       continue;
     }
 
     if (normFullName.includes(cleanSpoken) || cleanSpoken.includes(normFullName)) {
-      const lengthRatio = Math.min(spokenTokens.length, candidateTokens.length) / Math.max(spokenTokens.length, candidateTokens.length);
+      const lengthRatio =
+        Math.min(spokenTokens.length, candidateTokens.length) /
+        Math.max(spokenTokens.length, candidateTokens.length);
       const confidence = Math.round((0.8 + lengthRatio * 0.16) * 100) / 100;
-      scored.push({ student: st, confidence, matchReason: 'تطابق جزئي متسلسل' });
+      const allSpokenTokensMatched = spokenTokens.every(
+        (sTok, idx) => candidateTokens[idx] === sTok || candidateTokens.includes(sTok)
+      );
+      scored.push({
+        student: st,
+        confidence,
+        matchReason: 'تطابق جزئي متسلسل',
+        exactFullMatch: false,
+        allSpokenTokensMatched,
+      });
       continue;
     }
 
     let tokenMatches = 0;
+    let exactTokenCount = 0;
     for (const sTok of spokenTokens) {
       if (candidateTokens.includes(sTok)) {
         tokenMatches += 1;
-      } else if (sTok.length >= 3 && candidateTokens.some((ct) => ct.startsWith(sTok) || sTok.startsWith(ct))) {
+        exactTokenCount += 1;
+      } else if (
+        sTok.length >= 3 &&
+        candidateTokens.some((ct) => ct.startsWith(sTok) || sTok.startsWith(ct))
+      ) {
         tokenMatches += 0.65;
       }
     }
@@ -253,14 +289,21 @@ export function matchStudentCandidates<T extends { id: number; fullName: string 
       const firstTokenMatch = Boolean(
         spokenTokens[0] && candidateTokens[0] && spokenTokens[0] === candidateTokens[0]
       );
-      const matchScore =
-        (tokenMatches / Math.max(spokenTokens.length, candidateTokens.length)) * 0.8 +
-        (firstTokenMatch ? 0.15 : 0);
+      const allSpokenTokensMatched =
+        spokenTokens.length > 0 && exactTokenCount === spokenTokens.length;
+      const unmatchedPenalty = Math.max(0, spokenTokens.length - tokenMatches) * 0.12;
+      const rawScore =
+        (tokenMatches / Math.max(spokenTokens.length, candidateTokens.length)) * 0.82 +
+        (firstTokenMatch ? 0.14 : 0) -
+        unmatchedPenalty;
+      const matchScore = Math.max(0, rawScore);
       if (matchScore >= 0.35) {
         scored.push({
           student: st,
           confidence: Math.round(Math.min(0.95, matchScore) * 100) / 100,
           matchReason: firstTokenMatch ? 'تطابق الاسم الأول والمقاطع' : 'تطابق مقاطع الاسم',
+          exactFullMatch: false,
+          allSpokenTokensMatched,
         });
       }
     }
@@ -272,24 +315,55 @@ export function matchStudentCandidates<T extends { id: number; fullName: string 
   const second = topCandidates[1] ?? null;
 
   if (!top) {
-    return { candidates: [], selectedStudent: null, confidence: 0, isAmbiguous: false };
+    return {
+      candidates: [],
+      selectedStudent: null,
+      confidence: 0,
+      isAmbiguous: false,
+      ambiguityReason: null,
+    };
   }
 
-  const closeRunnerUp = Boolean(second && top.confidence - second.confidence < 0.14);
-  const lowConfidence = top.confidence < 0.72;
-  const exactDuplicateTie = Boolean(second && second.confidence === 1 && top.confidence === 1);
-  const isAmbiguous = exactDuplicateTie || closeRunnerUp || lowConfidence;
+  const exactMatches = scored.filter((c) => c.exactFullMatch);
+  const fullSpokenPrefixMatches = scored.filter(
+    (c) => c.allSpokenTokensMatched && c.confidence >= 0.65
+  );
+  const closeRunnerUp = Boolean(second && top.confidence - second.confidence < 0.18);
+  const lowConfidence = top.confidence < 0.78;
+  const exactDuplicateTie = exactMatches.length > 1;
+  const sharedNamePrefixAmbiguity =
+    !top.exactFullMatch &&
+    fullSpokenPrefixMatches.length > 1 &&
+    spokenTokens.length <= 3;
+
+  const isAmbiguous =
+    exactDuplicateTie || sharedNamePrefixAmbiguity || closeRunnerUp || lowConfidence;
+
+  let ambiguityReason: string | null = null;
+  if (exactDuplicateTie) {
+    ambiguityReason = 'تشابه تام في الأسماء ضمن نفس النطاق — يرجى تحديد الطالب بدقة.';
+  } else if (sharedNamePrefixAmbiguity || closeRunnerUp) {
+    ambiguityReason =
+      'يوجد تشابه أسماء بين أكثر من طالب — يرجى اختيار الطالب المقصود يدوياً بالاسم الكامل.';
+  } else if (lowConfidence) {
+    ambiguityReason = 'نسبة تطابق الاسم غير كافية للاعتماد التلقائي — يرجى التحقق واختيار الطالب.';
+  }
 
   return {
-    candidates: topCandidates,
-    selectedStudent: top.student,
+    candidates: topCandidates.map(({ student, confidence, matchReason }) => ({
+      student,
+      confidence,
+      matchReason,
+    })),
+    selectedStudent: isAmbiguous ? null : top.student,
     confidence: top.confidence,
     isAmbiguous,
+    ambiguityReason,
   };
 }
 
 /**
- * Finds best matching student based on Arabic name tokens and substring similarity.
+ * Finds best matching student only when unambiguous; returns null on ambiguous/similar names.
  */
 export function matchStudentBySpokenName<T extends { id: number; fullName: string }>(
   spokenName: string,
@@ -511,12 +585,13 @@ export interface ParsedVoiceGradeCommand {
   selectedStudent: Student | null;
   confidence: number;
   isAmbiguous: boolean;
+  ambiguityReason: string | null;
 }
 
 /**
  * Parses full Arabic / Iraqi spoken grade entry:
  * Student Name + (optional Subject) + (optional Examination) + Score.
- * Never auto-saves; produces structured candidate selection for explicit review.
+ * Strictly scopes to selected class/section when provided and never auto-selects ambiguous names.
  */
 export function parseVoiceGradeCommand(params: {
   rawTranscript: string;
@@ -526,6 +601,7 @@ export function parseVoiceGradeCommand(params: {
   defaultSubjectId?: number | null;
   defaultExamId?: number | null;
   preferredClassId?: number | null;
+  preferredSectionId?: number | null;
 }): ParsedVoiceGradeCommand {
   let working = normalizeVoiceArabic(params.rawTranscript);
 
@@ -549,12 +625,15 @@ export function parseVoiceGradeCommand(params: {
   const scoreRes = extractSpokenScore(working);
   working = scoreRes.remainderText;
 
-  // 4. Match student candidates from remaining spoken name
+  // 4. Match student candidates strictly within selected class & section scope when provided
   const cleanedStudentQuery = cleanSpokenStudentName(working);
-  const scopedPool = params.preferredClassId
-    ? params.students.filter((s) => s.classId === params.preferredClassId)
-    : params.students;
-  const matchPool = scopedPool.length > 0 ? scopedPool : params.students;
+  let matchPool = params.students;
+  if (params.preferredClassId) {
+    matchPool = matchPool.filter((s) => Number(s.classId) === Number(params.preferredClassId));
+  }
+  if (params.preferredSectionId) {
+    matchPool = matchPool.filter((s) => Number(s.sectionId) === Number(params.preferredSectionId));
+  }
   const ranking = matchStudentCandidates(cleanedStudentQuery, matchPool);
 
   return {
@@ -569,6 +648,154 @@ export function parseVoiceGradeCommand(params: {
     selectedStudent: ranking.selectedStudent,
     confidence: ranking.confidence,
     isAmbiguous: ranking.isAmbiguous,
+    ambiguityReason: ranking.ambiguityReason,
+  };
+}
+
+export interface VoiceGradeScopeValidation {
+  valid: boolean;
+  missingFields: Array<'class' | 'section' | 'subject' | 'exam'>;
+  message: string | null;
+}
+
+export function validateVoiceEntryScope(params: {
+  classId?: number | string | null;
+  sectionId?: number | string | null;
+  subjectId?: number | string | null;
+  examId?: number | string | null;
+}): VoiceGradeScopeValidation {
+  const missingFields: Array<'class' | 'section' | 'subject' | 'exam'> = [];
+  if (!Number(params.classId)) missingFields.push('class');
+  if (!Number(params.sectionId)) missingFields.push('section');
+  if (!Number(params.subjectId)) missingFields.push('subject');
+  if (!Number(params.examId)) missingFields.push('exam');
+
+  if (missingFields.length === 0) {
+    return { valid: true, missingFields: [], message: null };
+  }
+
+  const labels: Record<'class' | 'section' | 'subject' | 'exam', string> = {
+    class: 'الصف',
+    section: 'الشعبة',
+    subject: 'المادة',
+    exam: 'الامتحان',
+  };
+  return {
+    valid: false,
+    missingFields,
+    message: `يرجى تحديد ${missingFields.map((f) => labels[f]).join(' و')} أولاً قبل الإدخال الصوتي أو الحفظ.`,
+  };
+}
+
+export interface VoiceGradeConflictEntry {
+  key: string;
+  studentId: number;
+  studentName?: string;
+  subjectId: number;
+  examId: number;
+  score: number | null;
+  confirmedReplaceExisting?: boolean;
+}
+
+export interface VoiceGradeConflictDetail {
+  type: 'duplicate_in_queue' | 'different_from_saved';
+  studentId: number;
+  studentName: string;
+  subjectId: number;
+  examId: number;
+  scores: number[];
+  existingSavedScore: number | null;
+  message: string;
+}
+
+export interface VoiceGradeConflictReport {
+  hasBlockingConflict: boolean;
+  canSave: boolean;
+  blockedKeys: string[];
+  conflicts: VoiceGradeConflictDetail[];
+}
+
+/**
+ * Prevents saving two different grades for the same (student, subject, exam):
+ * 1) Always blocks duplicate conflicting rows inside a review batch/session.
+ * 2) Alerts and blocks saving when a new dictated score differs from an already-saved score,
+ *    unless explicitly replaced via confirmedReplaceExisting.
+ */
+export function detectVoiceGradeConflicts(params: {
+  entries: VoiceGradeConflictEntry[];
+  existingGrades?: Array<{
+    studentId: number;
+    subjectId: number;
+    examId: number;
+    score: number | null;
+  }>;
+}): VoiceGradeConflictReport {
+  const existingMap = new Map<string, number>();
+  for (const g of params.existingGrades || []) {
+    if (g.score === null || g.score === undefined || Number.isNaN(Number(g.score))) continue;
+    existingMap.set(`${g.studentId}::${g.subjectId}::${g.examId}`, Number(g.score));
+  }
+
+  const byTarget = new Map<string, VoiceGradeConflictEntry[]>();
+  for (const e of params.entries) {
+    if (!e.studentId || !e.subjectId || !e.examId || e.score === null || Number.isNaN(Number(e.score))) {
+      continue;
+    }
+    const targetKey = `${e.studentId}::${e.subjectId}::${e.examId}`;
+    const list = byTarget.get(targetKey) || [];
+    list.push(e);
+    byTarget.set(targetKey, list);
+  }
+
+  const conflicts: VoiceGradeConflictDetail[] = [];
+  const blockedKeys = new Set<string>();
+
+  for (const [, group] of byTarget.entries()) {
+    const sample = group[0];
+    const studentName = sample.studentName || `طالب #${sample.studentId}`;
+    if (group.length > 1) {
+      const uniqueScores = Array.from(new Set(group.map((g) => Number(g.score))));
+      const hasDifferentScores = uniqueScores.length > 1;
+      for (const item of group) {
+        blockedKeys.add(item.key);
+      }
+      conflicts.push({
+        type: 'duplicate_in_queue',
+        studentId: sample.studentId,
+        studentName,
+        subjectId: sample.subjectId,
+        examId: sample.examId,
+        scores: uniqueScores,
+        existingSavedScore: existingMap.get(`${sample.studentId}::${sample.subjectId}::${sample.examId}`) ?? null,
+        message: hasDifferentScores
+          ? `تنبيه هام: تم رصد درجتين مختلفتين لنفس الطالب (${studentName}): (${uniqueScores.join(' و ')}) — تم إيقاف الحفظ حتى تصحيح التكرار.`
+          : `تنبيه: يوجد إدخالان مكرران لنفس الطالب (${studentName}) في هذه القائمة — يرجى الإبقاء على سطر واحد فقط.`,
+      });
+      continue;
+    }
+
+    const entry = sample;
+    const saved = existingMap.get(`${entry.studentId}::${entry.subjectId}::${entry.examId}`);
+    if (saved !== undefined && saved !== Number(entry.score) && !entry.confirmedReplaceExisting) {
+      blockedKeys.add(entry.key);
+      conflicts.push({
+        type: 'different_from_saved',
+        studentId: entry.studentId,
+        studentName,
+        subjectId: entry.subjectId,
+        examId: entry.examId,
+        scores: [Number(entry.score)],
+        existingSavedScore: saved,
+        message: `تنبيه تضارب درجات: الطالب (${studentName}) يمتلك درجة محفوظة مسبقاً هي (${saved}) وتختلف عن الدرجة الجديدة (${entry.score}) — لن تُحفظ الدرجة تلقائياً لتجنب تسجيل درجتين مختلفتين.`,
+      });
+    }
+  }
+
+  return {
+    hasBlockingConflict: blockedKeys.size > 0,
+    canSave: blockedKeys.size === 0,
+    blockedKeys: Array.from(blockedKeys),
+    conflicts,
   };
 }
 

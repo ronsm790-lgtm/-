@@ -1267,22 +1267,22 @@ export function InfrastructureControlTab({
                     </p>
                   ) : (
                     <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[300px]">
-                      <table className="w-full text-xs text-right border-collapse">
+                      <table className="w-full text-xs text-center border-collapse">
                         <thead className="bg-slate-100 text-[#0B1F3A] sticky top-0">
                           <tr>
-                            <th className="p-2.5">الوقت</th>
-                            <th className="p-2.5">العملية</th>
-                            <th className="p-2.5">الوصف</th>
-                            <th className="p-2.5">حالة نقطة الأمان</th>
+                            <th className="p-2.5 text-center">الوقت</th>
+                            <th className="p-2.5 text-center">العملية</th>
+                            <th className="p-2.5 text-center">الوصف</th>
+                            <th className="p-2.5 text-center">حالة نقطة الأمان</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {dpStatus.mutations.recent.map((m) => (
                             <tr key={m.id}>
-                              <td dir="ltr" className="p-2.5 font-mono text-slate-500 whitespace-nowrap text-right">
+                              <td dir="ltr" className="p-2.5 font-mono text-slate-500 whitespace-nowrap text-center">
                                 {m.createdAt}
                               </td>
-                              <td dir="ltr" className="p-2.5 font-mono text-[#1E4E8C] text-right">
+                              <td dir="ltr" className="p-2.5 font-mono text-[#1E4E8C] text-center">
                                 {m.action}
                               </td>
                               <td className="p-2.5 text-slate-700">{m.summary}</td>
@@ -2075,7 +2075,7 @@ export function InfrastructureControlTab({
                     سجل النسخ المؤكدة في التخزين السحابي ({dpStatus.cloudObjects.length})
                   </h4>
                   <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-xs text-right border-collapse">
+                    <table className="w-full text-xs text-center border-collapse">
                       <thead className="bg-slate-100 text-[#0B1F3A]">
                         <tr>
                           <th className="p-2.5">المزود</th>
@@ -2091,7 +2091,7 @@ export function InfrastructureControlTab({
                             <td className="p-2.5 font-bold">
                               {DESTINATION_LABELS[o.provider as BackupDestinationId] || o.provider}
                             </td>
-                            <td dir="ltr" className="p-2.5 font-mono text-right">
+                            <td dir="ltr" className="p-2.5 font-mono text-center">
                               {o.remoteName}
                             </td>
                             <td className="p-2.5 text-slate-600">
@@ -2100,7 +2100,7 @@ export function InfrastructureControlTab({
                             <td className="p-2.5 tabular-nums">
                               {o.recordCount} سجل · {(o.sizeBytes / 1024).toFixed(1)} KB
                             </td>
-                            <td dir="ltr" className="p-2.5 font-mono text-slate-500 text-right">
+                            <td dir="ltr" className="p-2.5 font-mono text-slate-500 text-center">
                               {o.createdAt.slice(0, 19).replace('T', ' ')}
                             </td>
                           </tr>
@@ -2145,7 +2145,7 @@ export function InfrastructureControlTab({
                 </p>
               ) : (
                 <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                  <table className="w-full text-xs text-right border-collapse">
+                  <table className="w-full text-xs text-center border-collapse">
                     <thead className="bg-slate-100 text-[#0B1F3A]">
                       <tr>
                         <th className="p-2.5">النتيجة</th>
@@ -2170,15 +2170,15 @@ export function InfrastructureControlTab({
                             </span>
                           </td>
                           <td className="p-2.5">{SOURCE_LABELS[h.source] || h.source}</td>
-                          <td dir="ltr" className="p-2.5 font-mono text-right">
+                          <td dir="ltr" className="p-2.5 font-mono text-center">
                             {h.filename}
                           </td>
-                          <td dir="ltr" className="p-2.5 font-mono text-slate-600 text-right">
+                          <td dir="ltr" className="p-2.5 font-mono text-slate-600 text-center">
                             {h.preRestoreSnapshot || '—'}
                           </td>
                           <td className="p-2.5 tabular-nums">{h.recordCount}</td>
                           <td className="p-2.5">{h.actorUsername}</td>
-                          <td dir="ltr" className="p-2.5 font-mono text-slate-500 text-right">
+                          <td dir="ltr" className="p-2.5 font-mono text-slate-500 text-center">
                             {h.createdAt}
                           </td>
                         </tr>
@@ -2330,7 +2330,7 @@ export function InfrastructureControlTab({
                   </form>
 
                   <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-xs text-right border-collapse">
+                    <table className="w-full text-xs text-center border-collapse">
                       <thead className="bg-slate-100 text-[#0B1F3A]">
                         <tr>
                           <th className="p-2.5">الاسم</th>
@@ -2344,11 +2344,11 @@ export function InfrastructureControlTab({
                         {googleAuth.linkedAdmins.map((adm) => (
                           <tr key={adm.id}>
                             <td className="p-2.5 font-bold text-[#0B1F3A]">{adm.fullName}</td>
-                            <td dir="ltr" className="p-2.5 font-mono text-slate-600 text-right">
+                            <td dir="ltr" className="p-2.5 font-mono text-slate-600 text-center">
                               {adm.username}
                             </td>
                             <td className="p-2.5">{adm.role}</td>
-                            <td dir="ltr" className="p-2.5 font-mono text-right">
+                            <td dir="ltr" className="p-2.5 font-mono text-center">
                               {adm.googleEmail ? (
                                 <span className="text-emerald-700 font-bold">{adm.googleEmail}</span>
                               ) : (
@@ -2801,7 +2801,7 @@ export function InfrastructureControlTab({
                   />
                 </div>
                 <div className="overflow-x-auto max-h-[380px] border border-slate-200 rounded-xl">
-                  <table className="w-full text-xs text-right border-collapse">
+                  <table className="w-full text-xs text-center border-collapse">
                     <thead className="bg-slate-100 text-[#0B1F3A] sticky top-0">
                       <tr>
                         <th className="p-2.5">الوقت</th>
@@ -2813,16 +2813,16 @@ export function InfrastructureControlTab({
                     <tbody className="divide-y divide-slate-100">
                       {filteredAuditLogs.map((log) => (
                         <tr key={log.id}>
-                          <td dir="ltr" className="p-2.5 font-mono text-slate-500 whitespace-nowrap text-right">
+                          <td dir="ltr" className="p-2.5 font-mono text-slate-500 whitespace-nowrap text-center">
                             {log.createdAt}
                           </td>
-                          <td dir="ltr" className="p-2.5 font-mono font-bold text-[#0B1F3A] text-right">
+                          <td dir="ltr" className="p-2.5 font-mono font-bold text-[#0B1F3A] text-center">
                             {log.actorUsername}
                           </td>
-                          <td dir="ltr" className="p-2.5 font-mono text-[#1E4E8C] text-right">
+                          <td dir="ltr" className="p-2.5 font-mono text-[#1E4E8C] text-center">
                             {log.action}
                           </td>
-                          <td className="p-2.5 text-slate-700">{log.summary}</td>
+                          <td className="p-2.5 text-slate-700 text-center">{log.summary}</td>
                         </tr>
                       ))}
                     </tbody>

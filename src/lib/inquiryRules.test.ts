@@ -293,3 +293,63 @@ test('staff private messaging groups eligible students by class & section and sc
   );
 });
 
+test('step-by-step class -> section picker displays only students of the chosen section', async () => {
+  const {
+    getStaffStudentClassOptions,
+    getStaffStudentSectionOptions,
+    getStudentsForSelectedClassAndSection,
+  } = await import('./inquiryRules.ts');
+
+  const classes = [
+    { id: 1, name: 'الرابع العلمي', displayOrder: 1 },
+    { id: 3, name: 'السادس العلمي', displayOrder: 3 },
+  ];
+  const sections = [
+    { id: 1, name: 'أ' },
+    { id: 2, name: 'ب' },
+  ];
+  const students = [
+    { id: 10, inquiryCode: '1001', fullName: 'علي حسين', classId: 3, sectionId: 1, isActive: true },
+    { id: 11, inquiryCode: '1002', fullName: 'محمد كريم', classId: 3, sectionId: 2, isActive: true },
+    { id: 12, inquiryCode: '1003', fullName: 'سجاد طالب', classId: 1, sectionId: 1, isActive: true },
+  ];
+
+  const eligible = getEligibleStudentsForStaffComposer({
+    actor: adminActor,
+    students,
+    classes,
+    sections,
+    subjects,
+  });
+
+  const classOpts = getStaffStudentClassOptions(eligible, classes);
+  assert.deepEqual(
+    classOpts.map((c) => c.classId),
+    [1, 3]
+  );
+
+  const secOptsForClass3 = getStaffStudentSectionOptions(eligible, 3);
+  assert.deepEqual(
+    secOptsForClass3.map((s) => s.sectionName),
+    ['أ', 'ب']
+  );
+
+  // Without both classId and sectionId selected, zero students are exposed
+  assert.equal(
+    getStudentsForSelectedClassAndSection({ eligibleStudents: eligible, classId: 3, sectionId: '' }).length,
+    0
+  );
+
+  // Selecting Class 3 Section 1 shows ONLY Ali Hussein (1001)
+  const sec1Students = getStudentsForSelectedClassAndSection({
+    eligibleStudents: eligible,
+    classId: 3,
+    sectionId: 1,
+  });
+  assert.deepEqual(
+    sec1Students.map((s) => s.studentNationalId),
+    ['1001']
+  );
+});
+
+

@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Archive,
   ArchiveRestore,
+  Armchair,
+  BookOpen,
   CalendarCheck2,
   CalendarClock,
   CalendarRange,
@@ -33,11 +35,13 @@ import {
   printElementsAsImages,
 } from '../../lib/exportImage.ts';
 import { auditTeacherAndScheduleIntegrity } from '../../lib/validationRules.ts';
+import { ExamMaterialSheet } from '../ExamMaterialSheet.tsx';
 import { OfficialSheetHeader, PrincipalSignature } from '../ReportCard.tsx';
 import { ResponsiveSheetFrame } from '../ui/ResponsiveSheetFrame.tsx';
 import {
   buildDefaultWeeklyConfig,
   buildExamScheduleSubjectRows,
+  canEditExamMaterial,
   DAY_OF_WEEK_LABELS,
   detectExamScheduleConflicts,
   EXAM_STATUS_LABELS,
@@ -49,6 +53,7 @@ import {
   inferExamTypeFromName,
   isMonthlyExamForSchedule,
   normalizeExamInstructionsScopeKey,
+  normalizeExamMaterialInput,
   planCopyWeeklyDaySlots,
   resolveExamInstructions,
   SCHEDULE_REVISION_ACTION_LABELS,
@@ -70,6 +75,7 @@ import {
   subscribeToWeeklyScheduleConfigs,
   subscribeToWeeklySchedules,
   toggleExamSchedulePublish,
+  updateExamScheduleGroupMaterials,
   upsertExamScheduleEntry,
   upsertExamScheduleInstructions,
   upsertWeeklyScheduleConfig,
@@ -86,10 +92,12 @@ import type {
   SchoolClass,
   SchoolSettings,
   Section,
+  Student,
   Subject,
   WeeklyScheduleConfig,
   WeeklyScheduleEntry,
 } from '../../types/school.ts';
+import { ExamSeatingTab } from './ExamSeatingTab.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface SchedulesHubTabProps {
@@ -98,6 +106,7 @@ interface SchedulesHubTabProps {
   sections: Section[];
   subjects: Subject[];
   exams?: Exam[];
+  students?: Student[];
   selectedYearId: number | null;
   settings: SchoolSettings;
   lockedSubTab?: 'weekly' | 'exams';
@@ -118,6 +127,7 @@ interface ExamBatchDraftRow {
   endTime: string;
   room: string;
   notes: string;
+  examMaterial?: string;
 }
 
 export function SchedulesHubTab({
@@ -126,6 +136,7 @@ export function SchedulesHubTab({
   sections,
   subjects,
   exams = [],
+  students = [],
   selectedYearId,
   settings,
   lockedSubTab,
@@ -136,14 +147,17 @@ export function SchedulesHubTab({
   const isOwner = currentAdmin.role === 'owner';
   const isManager = currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor';
   const canEditSchedules = isManager || Boolean(currentAdmin.permissions?.manageSchedules);
+  const canEditExamMaterialFlag = canEditExamMaterial(currentAdmin.role);
 
   const [subTab, setSubTab] = useState<ScheduleSubTab>(
     lockedSubTab ?? initialSubTab ?? 'weekly'
   );
+  const [examsWorkspaceMode, setExamsWorkspaceMode] = useState<'schedules' | 'seating'>('schedules');
 
   useEffect(() => {
     if (lockedSubTab) {
       setSubTab(lockedSubTab);
+      if (lockedSubTab === 'weekly') setExamsWorkspaceMode('schedules');
     } else if (initialSubTab) {
       setSubTab(initialSubTab);
     }
@@ -213,6 +227,21 @@ export function SchedulesHubTab({
   const [editSingleEnd, setEditSingleEnd] = useState('');
   const [editSingleRoom, setEditSingleRoom] = useState('');
   const [editSingleNotes, setEditSingleNotes] = useState('');
+  const [editSingleExamMaterial, setEditSingleExamMaterial] = useState('');
+
+  // Exam Material (Syllabus) Editor Modal State (Administration Only)
+  const [materialEditorGroup, setMaterialEditorGroup] = useState<{
+    key: string;
+    examId: number | null;
+    examTitle: string;
+    classId: number;
+    className: string;
+    sectionId: number | null;
+    sectionName: string | null;
+    entries: ExamScheduleEntry[];
+  } | null>(null);
+  const [materialDrafts, setMaterialDrafts] = useState<Record<string, string>>({});
+  const [materialNotifyStudents, setMaterialNotifyStudents] = useState(true);
 
   // Exam List Filters (Active vs Archived)
   const [examArchiveFilter, setExamArchiveFilter] = useState<'active' | 'archived'>('active');
@@ -233,17 +262,27 @@ export function SchedulesHubTab({
   const [instructionsScopeTitle, setInstructionsScopeTitle] = useState<string>('default');
   const [instructionsDraft, setInstructionsDraft] = useState<string>('');
 
-  // Feedback & Official A4 Print / PDF Preview State
+  // Feedback & Official A4 Print / PDF / PNG Preview State
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<{
-    kind: 'weekly' | 'exam_group' | 'exam_draft';
+    kind: 'weekly' | 'exam_group' | 'exam_draft' | 'exam_material';
     title: string;
     className: string;
     sectionName: string | null;
     rows?: ExamBatchDraftRow[];
     entries?: ExamScheduleEntry[];
+    examGroupRef?: {
+      key: string;
+      examId: number | null;
+      examTitle: string;
+      classId: number;
+      className: string;
+      sectionId: number | null;
+      sectionName: string | null;
+      entries: ExamScheduleEntry[];
+    };
   } | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const printSheetRef = useRef<HTMLDivElement | null>(null);
@@ -838,6 +877,7 @@ export function SchedulesHubTab({
         endTime: exDefaultEndTime,
         room: '',
         notes: '',
+        examMaterial: '',
       };
     });
 
@@ -865,6 +905,7 @@ export function SchedulesHubTab({
         endTime: exDefaultEndTime,
         room: '',
         notes: '',
+        examMaterial: '',
       },
     ]);
     setExManualSubjectLabel('');
@@ -917,29 +958,37 @@ export function SchedulesHubTab({
 
     setSaving(true);
     try {
-      const entriesPayload = exBatchRows.map((row) => ({
-        ...(row.existingId ? { id: row.existingId } : {}),
-        ...(row.existingCreatedAt ? { createdAt: row.existingCreatedAt } : {}),
-        academicYearId: effectiveYearId,
-        examId: selectedLinkedExamObj ? selectedLinkedExamObj.id : null,
-        examType: resolvedExamType,
-        examTitle: resolvedExamTitle,
-        classId: clsId,
-        className: cls.name,
-        sectionId: sec ? sec.id : null,
-        sectionName: sec ? sec.name : null,
-        subjectId: row.subjectId,
-        subjectName: row.subjectName,
-        subdivisionKey: row.subdivisionKey,
-        examDate: row.examDate,
-        startTime: row.startTime.trim(),
-        endTime: row.endTime.trim(),
-        room: row.room.trim(),
-        status: 'scheduled' as const,
-        isPublished: publishState,
-        isArchived: false,
-        notes: row.notes.trim(),
-      }));
+      const entriesPayload = exBatchRows.map((row) => {
+        const existingMatch = row.existingId
+          ? examsAll.find((e) => e.id === row.existingId)
+          : undefined;
+        return {
+          ...(row.existingId ? { id: row.existingId } : {}),
+          ...(row.existingCreatedAt ? { createdAt: row.existingCreatedAt } : {}),
+          academicYearId: effectiveYearId,
+          examId: selectedLinkedExamObj ? selectedLinkedExamObj.id : null,
+          examType: resolvedExamType,
+          examTitle: resolvedExamTitle,
+          classId: clsId,
+          className: cls.name,
+          sectionId: sec ? sec.id : null,
+          sectionName: sec ? sec.name : null,
+          subjectId: row.subjectId,
+          subjectName: row.subjectName,
+          subdivisionKey: row.subdivisionKey,
+          examDate: row.examDate,
+          startTime: row.startTime.trim(),
+          endTime: row.endTime.trim(),
+          room: row.room.trim(),
+          status: 'scheduled' as const,
+          isPublished: publishState,
+          isArchived: false,
+          notes: row.notes.trim(),
+          examMaterial: canEditExamMaterialFlag
+            ? normalizeExamMaterialInput(row.examMaterial)
+            : (existingMatch?.examMaterial ?? null),
+        };
+      });
 
       await saveExamScheduleBatch({
         entries: entriesPayload,
@@ -990,6 +1039,7 @@ export function SchedulesHubTab({
         endTime: ex.endTime || '',
         room: ex.room || '',
         notes: ex.notes || '',
+        examMaterial: ex.examMaterial ?? '',
       }))
     );
     setMessage(`تم تحميل جدول (${group.examTitle}) في المحرر لتعديله.`);
@@ -1039,6 +1089,9 @@ export function SchedulesHubTab({
           isPublished: editingExamEntry.isPublished,
           isArchived: editingExamEntry.isArchived ?? false,
           notes: editSingleNotes.trim(),
+          examMaterial: canEditExamMaterialFlag
+            ? normalizeExamMaterialInput(editSingleExamMaterial)
+            : (editingExamEntry.examMaterial ?? null),
         },
         actor: currentAdmin,
         notifyStudents: editingExamEntry.isPublished,
@@ -1046,6 +1099,61 @@ export function SchedulesHubTab({
       });
       setMessage(`تم تحديث موعد مادة ${editingExamEntry.subjectName} وتسجيل التعديل.`);
       setEditingExamEntry(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openMaterialEditor = (group: {
+    key: string;
+    examId: number | null;
+    examTitle: string;
+    classId: number;
+    className: string;
+    sectionId: number | null;
+    sectionName: string | null;
+    entries: ExamScheduleEntry[];
+  }) => {
+    if (!canEditExamMaterialFlag) {
+      setError('تحديد وتعديل المادة الداخلة في الامتحان متاح للإدارة فقط.');
+      return;
+    }
+    const drafts: Record<string, string> = {};
+    for (const ex of group.entries) {
+      drafts[ex.id] = ex.examMaterial ?? '';
+    }
+    setMaterialDrafts(drafts);
+    setMaterialEditorGroup(group);
+    setError(null);
+  };
+
+  const handleSaveExamMaterialEditor = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!materialEditorGroup) return;
+    if (!canEditExamMaterialFlag) {
+      setError('تحديد وتعديل المادة الداخلة في الامتحان متاح للإدارة فقط.');
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const updatedEntries = await updateExamScheduleGroupMaterials({
+        academicYearId: effectiveYearId,
+        entries: materialEditorGroup.entries,
+        materialsByEntryId: materialDrafts,
+        actor: currentAdmin,
+        notifyStudents: materialNotifyStudents,
+      });
+      setMessage(
+        updatedEntries.length > 0
+          ? `تم حفظ المادة الداخلة في الامتحان لجدول (${materialEditorGroup.examTitle}) بنجاح (${updatedEntries.length} مادة محدثة).`
+          : `لم يطرأ تغيير على المادة الداخلة في الامتحان لجدول (${materialEditorGroup.examTitle}).`
+      );
+      setMaterialEditorGroup(null);
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حفظ المادة الداخلة في الامتحان.');
     } finally {
       setSaving(false);
     }
@@ -1109,12 +1217,30 @@ export function SchedulesHubTab({
       const titleBase =
         previewState.kind === 'weekly'
           ? `الجدول_الأسبوعي_${previewState.className}`
-          : `جدول_${previewState.title}_${previewState.className}`;
+          : previewState.kind === 'exam_material'
+            ? `مادة_الامتحان_${previewState.title}_${previewState.className}`
+            : `جدول_${previewState.title}_${previewState.className}`;
       await exportElementsAsPdf(
         [printSheetRef.current],
         `${titleBase}.pdf`,
         previewState.kind === 'weekly' ? 'landscape' : 'portrait'
       );
+    } finally {
+      setExportingPdf(false);
+    }
+  }, [previewState]);
+
+  const handleDownloadPreviewPng = useCallback(async () => {
+    if (!printSheetRef.current || !previewState) return;
+    setExportingPdf(true);
+    try {
+      const titleBase =
+        previewState.kind === 'weekly'
+          ? `الجدول_الأسبوعي_${previewState.className}`
+          : previewState.kind === 'exam_material'
+            ? `مادة_الامتحان_${previewState.title}_${previewState.className}`
+            : `جدول_${previewState.title}_${previewState.className}`;
+      await exportElementsAsPngFiles([printSheetRef.current], titleBase);
     } finally {
       setExportingPdf(false);
     }
@@ -1558,12 +1684,12 @@ export function SchedulesHubTab({
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[680px] table-fixed border-collapse text-xs">
+              <table className="w-full min-w-[760px] table-fixed border-collapse text-sm text-center">
                 <thead>
                   <tr className="bg-[#0B1F3A] text-white">
-                    <th className="p-2.5 border border-slate-700 text-center w-24">الحصة</th>
+                    <th className="p-3 border border-slate-700 text-center w-28 text-sm font-extrabold">الحصة</th>
                     {WEEKDAYS_SUNDAY_TO_THURSDAY.map((dayKey) => (
-                      <th key={dayKey} className="p-2.5 border border-slate-700 text-center font-extrabold">
+                      <th key={dayKey} className="p-3 border border-slate-700 text-center text-sm sm:text-base font-extrabold">
                         {DAY_OF_WEEK_LABELS[dayKey]}
                       </th>
                     ))}
@@ -1572,7 +1698,7 @@ export function SchedulesHubTab({
                 <tbody>
                   {periodNumbers.map((p) => (
                     <tr key={p} className="hover:bg-slate-50/70">
-                      <th className="p-2.5 border border-slate-200 bg-slate-50 text-center font-extrabold text-[#0B1F3A] tabular-nums">
+                      <th className="p-3 border border-slate-200 bg-slate-50 text-center text-sm sm:text-base font-extrabold text-[#0B1F3A] tabular-nums">
                         الحصة {p}
                       </th>
                       {WEEKDAYS_SUNDAY_TO_THURSDAY.map((dayKey) => {
@@ -1582,28 +1708,28 @@ export function SchedulesHubTab({
                         return (
                           <td
                             key={dayKey}
-                            className="p-1.5 border border-slate-200 align-middle bg-white"
+                            className="p-2 border border-slate-200 align-middle bg-white text-center"
                           >
                             {cellSlots.length === 0 ? (
                               canEditSchedules ? (
                                 <button
                                   type="button"
                                   onClick={() => openDirectCellModal(dayKey, p)}
-                                  className="w-full min-h-[50px] p-2 rounded-xl border border-dashed border-slate-300 hover:border-[#1E4E8C] hover:bg-sky-50/50 text-slate-500 hover:text-[#0B1F3A] text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition-all"
+                                  className="w-full min-h-[82px] p-2.5 rounded-xl border border-dashed border-slate-300 hover:border-[#1E4E8C] hover:bg-sky-50/50 text-slate-500 hover:text-[#0B1F3A] text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition-all"
                                 >
-                                  <Plus className="w-3.5 h-3.5 text-[#1E4E8C]" />
+                                  <Plus className="w-4 h-4 text-[#1E4E8C]" />
                                   <span>إضافة مادة</span>
                                 </button>
                               ) : (
-                                <div className="min-h-[44px]" />
+                                <div className="min-h-[82px]" />
                               )
                             ) : (
-                              <div className="space-y-1">
+                              <div className="space-y-1.5">
                                 {cellSlots.map((slot) => (
                                   <div
                                     key={slot.id}
                                     onClick={() => canEditSchedules && openDirectCellModal(dayKey, p, slot)}
-                                    className={`p-2 rounded-xl border transition-all text-center ${
+                                    className={`min-h-[82px] flex flex-col items-center justify-center p-2.5 rounded-xl border transition-all text-center ${
                                       canEditSchedules ? 'cursor-pointer hover:border-[#1E4E8C]' : ''
                                     } ${
                                       slot.isPublished
@@ -1611,17 +1737,17 @@ export function SchedulesHubTab({
                                         : 'bg-amber-50/70 border-amber-200'
                                     }`}
                                   >
-                                    <p className="font-extrabold text-[#0B1F3A] text-xs sm:text-sm leading-snug">
+                                    <p className="font-extrabold text-[#0B1F3A] text-sm sm:text-base leading-snug">
                                       {slot.subjectName}
                                     </p>
                                     {!slot.isPublished && (
-                                      <span className="inline-block mt-0.5 text-[10px] font-bold text-amber-800">
+                                      <span className="inline-block mt-1 text-[10px] font-bold text-amber-800">
                                         مسودة غير منشورة
                                       </span>
                                     )}
                                     {canEditSchedules && (
                                       <div
-                                        className="flex items-center justify-center gap-1 pt-1.5 mt-1 border-t border-slate-200/70"
+                                        className="w-full flex items-center justify-center gap-1.5 pt-1.5 mt-1.5 border-t border-slate-200/70"
                                         onClick={(e) => e.stopPropagation()}
                                       >
                                         <button
@@ -1630,7 +1756,7 @@ export function SchedulesHubTab({
                                           aria-label={`تعديل حصة ${slot.subjectName}`}
                                           className="p-1 rounded hover:bg-slate-200 text-slate-600 cursor-pointer"
                                         >
-                                          <Pencil className="w-3 h-3" />
+                                          <Pencil className="w-3.5 h-3.5" />
                                         </button>
                                         <button
                                           type="button"
@@ -1644,7 +1770,7 @@ export function SchedulesHubTab({
                                           aria-label={`حذف حصة ${slot.subjectName}`}
                                           className="p-1 rounded hover:bg-rose-100 text-rose-600 cursor-pointer"
                                         >
-                                          <Trash2 className="w-3 h-3" />
+                                          <Trash2 className="w-3.5 h-3.5" />
                                         </button>
                                       </div>
                                     )}
@@ -1736,12 +1862,12 @@ export function SchedulesHubTab({
                       </h4>
                     </div>
 
-                    <table className="w-full table-fixed border-collapse text-center text-sm">
+                    <table className="w-full table-fixed border-collapse text-center text-base">
                       <thead>
                         <tr className="bg-[#0B1F3A] text-white">
-                          <th className="w-24 p-2.5 border border-black font-extrabold">الحصة</th>
+                          <th className="w-28 p-3.5 border border-black text-base font-extrabold text-center">الحصة</th>
                           {WEEKDAYS_SUNDAY_TO_THURSDAY.map((dayKey) => (
-                            <th key={dayKey} className="p-2.5 border border-black font-extrabold">
+                            <th key={dayKey} className="p-3.5 border border-black text-base font-extrabold text-center">
                               {DAY_OF_WEEK_LABELS[dayKey]}
                             </th>
                           ))}
@@ -1750,7 +1876,7 @@ export function SchedulesHubTab({
                       <tbody>
                         {periodNumbers.map((p) => (
                           <tr key={p} className="odd:bg-white even:bg-slate-50/70">
-                            <td className="p-2.5 border border-black font-extrabold bg-slate-100 text-black tabular-nums">
+                            <td className="h-[74px] px-3 py-4 border border-black font-extrabold bg-slate-100 text-black text-base tabular-nums text-center">
                               الحصة {p}
                             </td>
                             {WEEKDAYS_SUNDAY_TO_THURSDAY.map((dayKey) => {
@@ -1760,7 +1886,7 @@ export function SchedulesHubTab({
                               return (
                                 <td
                                   key={dayKey}
-                                  className="p-2.5 border border-black align-middle font-bold text-black min-h-[44px]"
+                                  className="h-[74px] px-3 py-4 border border-black align-middle font-extrabold text-black text-base sm:text-[17px] text-center"
                                 >
                                   {slot ? slot.subjectName : ''}
                                 </td>
@@ -1906,9 +2032,50 @@ export function SchedulesHubTab({
       )}
 
       {/* ================================================================= */}
-      {/* SUB-TAB 2: EXAM SCHEDULES (COMPLETE LINKED BATCH BUILDER)         */}
+      {/* SUB-TAB 2: EXAM SCHEDULES OR EXAM SEATING SYSTEM                  */}
       {/* ================================================================= */}
-      {subTab === 'exams' && (
+      {subTab === 'exams' && isManager && (
+        <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2 inline-flex flex-wrap items-center gap-1.5 shadow-xs">
+          <button
+            type="button"
+            onClick={() => setExamsWorkspaceMode('schedules')}
+            className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer transition-colors ${
+              examsWorkspaceMode === 'schedules'
+                ? 'bg-[#0B1F3A] text-white shadow-xs'
+                : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <CalendarCheck2 className={`w-4 h-4 ${examsWorkspaceMode === 'schedules' ? 'text-[#C59B27]' : ''}`} />
+            <span>جداول الامتحانات ومواد الامتحان</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExamsWorkspaceMode('seating')}
+            className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer transition-colors ${
+              examsWorkspaceMode === 'seating'
+                ? 'bg-[#0B1F3A] text-white shadow-xs'
+                : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Armchair className={`w-4 h-4 ${examsWorkspaceMode === 'seating' ? 'text-[#C59B27]' : ''}`} />
+            <span>أماكن الجلوس الامتحانية والقاعات</span>
+          </button>
+        </div>
+      )}
+
+      {subTab === 'exams' && isManager && examsWorkspaceMode === 'seating' && (
+        <ExamSeatingTab
+          currentAdmin={currentAdmin}
+          classes={classes}
+          sections={sections}
+          students={students}
+          selectedYearId={selectedYearId}
+          settings={settings}
+        />
+      )}
+
+      {subTab === 'exams' && (!isManager || examsWorkspaceMode === 'schedules') && (
         <div className="space-y-5">
           {/* Complete Exam Schedule Builder */}
           {canEditSchedules && (
@@ -2101,7 +2268,7 @@ export function SchedulesHubTab({
               {exBatchRows.length > 0 && (
                 <div className="space-y-3">
                   <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-xs text-right border-collapse min-w-[760px]">
+                    <table className="w-full text-xs text-center border-collapse min-w-[760px]">
                       <thead>
                         <tr className="bg-[#0B1F3A] text-white">
                           <th className="p-2.5">المادة الامتحانية</th>
@@ -2110,6 +2277,9 @@ export function SchedulesHubTab({
                           <th className="p-2.5">من (اختياري)</th>
                           <th className="p-2.5">إلى (اختياري)</th>
                           <th className="p-2.5">ملاحظات / القاعة</th>
+                          {canEditExamMaterialFlag && (
+                            <th className="p-2.5">المادة الداخلة بالامتحان</th>
+                          )}
                           <th className="p-2.5 text-center">إزالة</th>
                         </tr>
                       </thead>
@@ -2200,6 +2370,26 @@ export function SchedulesHubTab({
                                 className="min-h-[36px] w-full px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white"
                               />
                             </td>
+                            {canEditExamMaterialFlag && (
+                              <td className="p-2">
+                                <input
+                                  type="text"
+                                  maxLength={500}
+                                  value={row.examMaterial ?? ''}
+                                  onChange={(e) =>
+                                    setExBatchRows((prev) =>
+                                      prev.map((r) =>
+                                        r.rowKey === row.rowKey
+                                          ? { ...r, examMaterial: e.target.value }
+                                          : r
+                                      )
+                                    )
+                                  }
+                                  placeholder="الفصل الأول والفصل الثاني..."
+                                  className="min-h-[36px] w-full min-w-[160px] px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white"
+                                />
+                              </td>
+                            )}
                             <td className="p-2 text-center">
                               <button
                                 type="button"
@@ -2467,6 +2657,35 @@ export function SchedulesHubTab({
                             <span>طباعة / PDF</span>
                           </button>
 
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewState({
+                                kind: 'exam_material',
+                                title: group.examTitle,
+                                className: group.className,
+                                sectionName: group.sectionName,
+                                entries: group.entries,
+                                examGroupRef: group,
+                              })
+                            }
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FDF8E7] hover:bg-[#F9EDC7] text-[#0B1F3A] text-xs font-extrabold border border-[#C59B27] cursor-pointer"
+                          >
+                            <BookOpen className="w-3.5 h-3.5 text-[#9B7514]" />
+                            <span>مادة الامتحان</span>
+                          </button>
+
+                          {canEditExamMaterialFlag && !group.isArchived && (
+                            <button
+                              type="button"
+                              onClick={() => openMaterialEditor(group)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1E4E8C] hover:bg-[#2760AA] text-white text-xs font-bold border border-white/25 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5 text-[#C59B27]" />
+                              <span>تحديد مادة الامتحان</span>
+                            </button>
+                          )}
+
                           {canEditSchedules && !group.isArchived && (
                             <>
                               <button
@@ -2538,15 +2757,15 @@ export function SchedulesHubTab({
                       </div>
 
                       <div className="overflow-x-auto bg-white">
-                        <table className="w-full text-xs text-right border-collapse">
+                        <table className="w-full text-xs text-center border-collapse">
                           <thead>
                             <tr className="bg-slate-100 text-[#0B1F3A] border-b border-slate-200">
-                              <th className="py-2.5 px-3 font-bold">المادة</th>
-                              <th className="py-2.5 px-3 font-bold">اليوم</th>
-                              <th className="py-2.5 px-3 font-bold">التاريخ</th>
-                              <th className="py-2.5 px-3 font-bold">الوقت</th>
-                              <th className="py-2.5 px-3 font-bold">الحالة والملاحظات</th>
-                              {canEditSchedules && <th className="py-2.5 px-3 font-bold text-left">إجراءات</th>}
+                              <th className="py-2.5 px-3 font-bold text-center">المادة</th>
+                              <th className="py-2.5 px-3 font-bold text-center">اليوم</th>
+                              <th className="py-2.5 px-3 font-bold text-center">التاريخ</th>
+                              <th className="py-2.5 px-3 font-bold text-center">الوقت</th>
+                              <th className="py-2.5 px-3 font-bold text-center">الحالة والملاحظات</th>
+                              {canEditSchedules && <th className="py-2.5 px-3 font-bold text-center">إجراءات</th>}
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -2605,6 +2824,11 @@ export function SchedulesHubTab({
                                         {ex.room ? `${ex.room}${ex.notes ? ` · ${ex.notes}` : ''}` : ex.notes}
                                       </p>
                                     )}
+                                    {ex.examMaterial && (
+                                      <p className="text-[11px] font-semibold text-[#1E4E8C]">
+                                        مادة الامتحان: {ex.examMaterial}
+                                      </p>
+                                    )}
                                     {ex.postponementReason && (
                                       <p className="text-[10px] text-slate-600">
                                         السبب: {ex.postponementReason}
@@ -2637,6 +2861,7 @@ export function SchedulesHubTab({
                                             setEditSingleEnd(ex.endTime || '');
                                             setEditSingleRoom(ex.room || '');
                                             setEditSingleNotes(ex.notes || '');
+                                            setEditSingleExamMaterial(ex.examMaterial || '');
                                           }}
                                           className="px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 font-bold text-slate-700 cursor-pointer"
                                         >
@@ -2720,7 +2945,7 @@ export function SchedulesHubTab({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-right border-collapse">
+              <table className="w-full text-xs text-center border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <th className="py-2.5 px-3 font-bold">التاريخ والوقت</th>
@@ -2834,6 +3059,21 @@ export function SchedulesHubTab({
                   className="min-h-[40px] w-full px-3 py-1.5 rounded-lg border border-slate-300"
                 />
               </div>
+              {canEditExamMaterialFlag && (
+                <div className="sm:col-span-2">
+                  <label className="block font-bold text-slate-700 mb-1">
+                    المادة الداخلة في الامتحان (للإدارة فقط)
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    value={editSingleExamMaterial}
+                    onChange={(e) => setEditSingleExamMaterial(e.target.value)}
+                    placeholder="مثال: الفصل الأول والفصل الثاني..."
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 leading-relaxed"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -2974,7 +3214,117 @@ export function SchedulesHubTab({
       )}
 
       {/* ================================================================= */}
-      {/* LIVE A4 PRINT / PDF PREVIEW MODAL FOR EXAM SCHEDULES              */}
+      {/* ADMIN-ONLY EXAM MATERIAL (SYLLABUS) EDITOR MODAL                  */}
+      {/* ================================================================= */}
+      {materialEditorGroup && canEditExamMaterialFlag && (
+        <div
+          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+          onClick={() => setMaterialEditorGroup(null)}
+        >
+          <form
+            onSubmit={handleSaveExamMaterialEditor}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="bg-[#0B1F3A] text-white px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 shrink-0 border-b-2 border-[#C59B27]">
+              <div className="flex items-center gap-2.5">
+                <BookOpen className="w-4 h-4 text-[#C59B27] shrink-0" />
+                <div>
+                  <h4 className="font-display text-sm sm:text-base font-extrabold text-white">
+                    تحديد المادة الداخلة في الامتحان — {materialEditorGroup.examTitle}
+                  </h4>
+                  <p className="text-[11px] text-slate-300">
+                    {materialEditorGroup.className}
+                    {materialEditorGroup.sectionName
+                      ? ` — شعبة ${materialEditorGroup.sectionName}`
+                      : ' — كل الشعب'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMaterialEditorGroup(null)}
+                aria-label="إغلاق نافذة مادة الامتحان"
+                className="p-1.5 rounded-lg hover:bg-white/10 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+              <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
+                حدد لكل مادة الجزء أو الفصول الداخلة في هذا الامتحان (مثال: الفصل الأول والفصل الثاني). يظهر هذا الجدول بشكل مستقل للطالب والمدرس مع إمكانية الطباعة.
+              </p>
+
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <table className="w-full text-xs text-center border-collapse">
+                  <thead>
+                    <tr className="bg-[#0B1F3A] text-white">
+                      <th className="py-2.5 px-3 font-bold w-1/3">المادة</th>
+                      <th className="py-2.5 px-3 font-bold w-2/3">المادة الداخلة في الامتحان</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {materialEditorGroup.entries.map((entry) => (
+                      <tr key={entry.id} className="hover:bg-slate-50/70">
+                        <td className="p-3 font-extrabold text-[#0B1F3A] align-middle bg-slate-50/60">
+                          {entry.subjectName}
+                        </td>
+                        <td className="p-2.5">
+                          <textarea
+                            rows={2}
+                            maxLength={500}
+                            aria-label={`المادة الداخلة في الامتحان لمادة ${entry.subjectName}`}
+                            value={materialDrafts[entry.id] ?? ''}
+                            onChange={(e) =>
+                              setMaterialDrafts((prev) => ({
+                                ...prev,
+                                [entry.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="مثال: الفصل الأول والفصل الثاني..."
+                            className="w-full px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] leading-relaxed"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={materialNotifyStudents}
+                  onChange={(e) => setMaterialNotifyStudents(e.target.checked)}
+                />
+                <span>إرسال إشعار للطلبة عند حفظ التعديلات (للجداول المنشورة)</span>
+              </label>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMaterialEditorGroup(null)}
+                className="min-h-[40px] px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200 rounded-xl cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-5 py-2 text-xs font-extrabold text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] rounded-xl cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4 text-[#C59B27]" />
+                <span>{saving ? 'جاري الحفظ...' : 'حفظ مادة الامتحان'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* LIVE A4 PRINT / PDF / PNG PREVIEW MODAL FOR EXAM SCHEDULES        */}
       {/* ================================================================= */}
       {previewState && (
         <div
@@ -2988,12 +3338,34 @@ export function SchedulesHubTab({
           >
             <div className="bg-[#0B1F3A] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2">
-                <CalendarCheck2 className="w-4 h-4 text-[#C59B27]" />
+                {previewState.kind === 'exam_material' ? (
+                  <BookOpen className="w-4 h-4 text-[#C59B27]" />
+                ) : (
+                  <CalendarCheck2 className="w-4 h-4 text-[#C59B27]" />
+                )}
                 <span className="font-display text-sm font-bold">
-                  معاينة وطباعة {previewState.title} (نموذج A4 عمودي)
+                  {previewState.kind === 'exam_material'
+                    ? `معاينة وطباعة مادة الامتحان — ${previewState.title} (نموذج A4 عمودي)`
+                    : `معاينة وطباعة ${previewState.title} (نموذج A4 عمودي)`}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {previewState.kind === 'exam_material' &&
+                  canEditExamMaterialFlag &&
+                  previewState.examGroupRef && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const grp = previewState.examGroupRef!;
+                        setPreviewState(null);
+                        openMaterialEditor(grp);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#1E4E8C] hover:bg-[#2760AA] text-white text-xs font-bold rounded-lg cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-[#C59B27]" />
+                      <span>تعديل مادة الامتحان</span>
+                    </button>
+                  )}
                 <button
                   type="button"
                   disabled={exportingPdf}
@@ -3014,6 +3386,15 @@ export function SchedulesHubTab({
                 </button>
                 <button
                   type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleDownloadPreviewPng()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 hover:bg-white text-[#0B1F3A] text-xs font-extrabold rounded-lg cursor-pointer"
+                >
+                  <ImageDown className="w-3.5 h-3.5 text-[#1E4E8C]" />
+                  <span>حفظ صورة</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setPreviewState(null)}
                   aria-label="إغلاق المعاينة"
                   className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
@@ -3025,113 +3406,124 @@ export function SchedulesHubTab({
 
             <div className="flex-1 overflow-auto p-3 sm:p-6">
               <ResponsiveSheetFrame>
-                <div
-                  ref={printSheetRef}
-                  dir="rtl"
-                  className="print-sheet a4-sheet mx-auto border-2 border-black p-5 print:p-3 bg-white text-black flex flex-col"
-                >
-                  <div className="border border-black p-5 print:p-3 flex-1 flex flex-col justify-between gap-4">
-                    <div className="space-y-4">
-                      <OfficialSheetHeader
-                        compact
-                        republicHeader={settings.republicHeader}
-                        ministryHeader={settings.ministryHeader}
-                        directorate={settings.directorate}
-                        schoolName={settings.schoolName}
-                        emblemUrl={settings.emblemUrl}
-                        metaItems={[
-                          <span key="exam" className="font-extrabold text-black">
-                            الامتحان: {previewState.title}
-                          </span>,
-                          <span key="scope" className="font-bold text-black">
-                            {previewState.className}
-                            {previewState.sectionName ? ` — شعبة ${previewState.sectionName}` : ' — كل الشعب'}
-                          </span>,
-                          <span key="year" className="font-semibold text-black">
-                            العام الدراسي:{' '}
-                            <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
-                              {settings.academicYear}
-                            </span>
-                          </span>,
-                        ]}
-                      />
+                {previewState.kind === 'exam_material' ? (
+                  <ExamMaterialSheet
+                    sheetRef={printSheetRef}
+                    settings={settings}
+                    examTitle={previewState.title}
+                    className={previewState.className}
+                    sectionName={previewState.sectionName}
+                    entries={previewState.entries ?? []}
+                  />
+                ) : (
+                  <div
+                    ref={printSheetRef}
+                    dir="rtl"
+                    className="print-sheet a4-sheet mx-auto border-2 border-black p-5 print:p-3 bg-white text-black flex flex-col"
+                  >
+                    <div className="border border-black p-5 print:p-3 flex-1 flex flex-col justify-between gap-4">
+                      <div className="space-y-4">
+                        <OfficialSheetHeader
+                          compact
+                          republicHeader={settings.republicHeader}
+                          ministryHeader={settings.ministryHeader}
+                          directorate={settings.directorate}
+                          schoolName={settings.schoolName}
+                          emblemUrl={settings.emblemUrl}
+                          metaItems={[
+                            <span key="exam" className="font-extrabold text-black">
+                              الامتحان: {previewState.title}
+                            </span>,
+                            <span key="scope" className="font-bold text-black">
+                              {previewState.className}
+                              {previewState.sectionName ? ` — شعبة ${previewState.sectionName}` : ' — كل الشعب'}
+                            </span>,
+                            <span key="year" className="font-semibold text-black">
+                              العام الدراسي:{' '}
+                              <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+                                {settings.academicYear}
+                              </span>
+                            </span>,
+                          ]}
+                        />
 
-                      <div className="text-center border-b border-black/30 pb-2">
-                        <h4 className="font-display text-lg font-extrabold text-black">
-                          جدول {previewState.title}
-                        </h4>
+                        <div className="text-center border-b border-black/30 pb-2">
+                          <h4 className="font-display text-lg font-extrabold text-black">
+                            جدول {previewState.title}
+                          </h4>
+                        </div>
+
+                        <table className="w-full border-collapse text-xs text-center">
+                          <thead>
+                            <tr className="bg-[#0B1F3A] text-white">
+                              <th className="p-2.5 border border-black text-center w-12">ت</th>
+                              <th className="p-2.5 border border-black text-center">المادة</th>
+                              <th className="p-2.5 border border-black text-center w-36">التاريخ</th>
+                              <th className="p-2.5 border border-black text-center">الملاحظات</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(previewState.entries ?? []).map((ex, idx) => (
+                              <tr key={ex.id} className="odd:bg-white even:bg-slate-50/70">
+                                <td className="p-2 border border-black text-center font-bold tabular-nums">
+                                  {idx + 1}
+                                </td>
+                                <td className="p-2 border border-black text-center font-extrabold">
+                                  {ex.subjectName}
+                                </td>
+                                <td dir="ltr" className="p-2 border border-black font-mono text-center tabular-nums">
+                                  {ex.status === 'postponed' && ex.newExamDate
+                                    ? `${ex.newExamDate} (بدل ${ex.examDate})`
+                                    : ex.examDate}
+                                </td>
+                                <td className="p-2 border border-black text-center">
+                                  {formatExamScheduleNotesCell(ex)}
+                                </td>
+                              </tr>
+                            ))}
+                            {(previewState.rows ?? []).map((r, idx) => (
+                              <tr key={r.rowKey} className="odd:bg-white even:bg-slate-50/70">
+                                <td className="p-2 border border-black text-center font-bold tabular-nums">
+                                  {idx + 1}
+                                </td>
+                                <td className="p-2 border border-black text-center font-extrabold">
+                                  {r.subjectName}
+                                </td>
+                                <td dir="ltr" className="p-2 border border-black font-mono text-center tabular-nums">
+                                  {r.examDate}
+                                </td>
+                                <td className="p-2 border border-black text-center">
+                                  {[r.room ? `قاعة ${r.room}` : '', r.notes].filter(Boolean).join(' — ')}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+
+                        {/* Dedicated Instructions Block Below Exam Table */}
+                        <div className="border border-black p-3.5 min-h-[116px] text-right bg-white">
+                          <h5 className="font-display text-sm font-extrabold text-black pb-1.5 mb-2 border-b border-black/30">
+                            التعليمات
+                          </h5>
+                          {resolvedPreviewInstructions ? (
+                            <p className="text-xs leading-relaxed text-black whitespace-pre-line">
+                              {resolvedPreviewInstructions}
+                            </p>
+                          ) : (
+                            <div className="min-h-[64px]" />
+                          )}
+                        </div>
                       </div>
 
-                      <table className="w-full border-collapse text-xs text-right">
-                        <thead>
-                          <tr className="bg-[#0B1F3A] text-white">
-                            <th className="p-2.5 border border-black text-center w-12">ت</th>
-                            <th className="p-2.5 border border-black">المادة</th>
-                            <th className="p-2.5 border border-black w-36">التاريخ</th>
-                            <th className="p-2.5 border border-black">الملاحظات</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(previewState.entries ?? []).map((ex, idx) => (
-                            <tr key={ex.id} className="odd:bg-white even:bg-slate-50/70">
-                              <td className="p-2 border border-black text-center font-bold tabular-nums">
-                                {idx + 1}
-                              </td>
-                              <td className="p-2 border border-black font-extrabold">
-                                {ex.subjectName}
-                              </td>
-                              <td dir="ltr" className="p-2 border border-black font-mono text-right tabular-nums">
-                                {ex.status === 'postponed' && ex.newExamDate
-                                  ? `${ex.newExamDate} (بدل ${ex.examDate})`
-                                  : ex.examDate}
-                              </td>
-                              <td className="p-2 border border-black">
-                                {formatExamScheduleNotesCell(ex)}
-                              </td>
-                            </tr>
-                          ))}
-                          {(previewState.rows ?? []).map((r, idx) => (
-                            <tr key={r.rowKey} className="odd:bg-white even:bg-slate-50/70">
-                              <td className="p-2 border border-black text-center font-bold tabular-nums">
-                                {idx + 1}
-                              </td>
-                              <td className="p-2 border border-black font-extrabold">
-                                {r.subjectName}
-                              </td>
-                              <td dir="ltr" className="p-2 border border-black font-mono text-right tabular-nums">
-                                {r.examDate}
-                              </td>
-                              <td className="p-2 border border-black">
-                                {[r.room ? `قاعة ${r.room}` : '', r.notes].filter(Boolean).join(' — ')}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-
-                      {/* Dedicated Instructions Block Below Exam Table */}
-                      <div className="border border-black p-3.5 min-h-[116px] text-right bg-white">
-                        <h5 className="font-display text-sm font-extrabold text-black pb-1.5 mb-2 border-b border-black/30">
-                          التعليمات
-                        </h5>
-                        {resolvedPreviewInstructions ? (
-                          <p className="text-xs leading-relaxed text-black whitespace-pre-line">
-                            {resolvedPreviewInstructions}
-                          </p>
-                        ) : (
-                          <div className="min-h-[64px]" />
-                        )}
+                      <div className="pt-3 border-t border-black flex items-end justify-between gap-4">
+                        <p className="text-[11px] text-neutral-700 font-semibold">
+                          {settings.footerText}
+                        </p>
+                        <PrincipalSignature compact />
                       </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-black flex items-end justify-between gap-4">
-                      <p className="text-[11px] text-neutral-700 font-semibold">
-                        {settings.footerText}
-                      </p>
-                      <PrincipalSignature compact />
                     </div>
                   </div>
-                </div>
+                )}
               </ResponsiveSheetFrame>
             </div>
           </div>

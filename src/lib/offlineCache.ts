@@ -5,8 +5,15 @@ import type {
   AllPublishedReportCard,
   Announcement,
   AuditLog,
+  DailyEvaluationAuditLog,
+  DailyEvaluationSettings,
+  DailyEvaluationSheet,
+  DailyStudentEvaluationEntry,
   Exam,
+  ExamHallTemplate,
   ExamScheduleEntry,
+  ExamSeatAssignment,
+  ExamSeatingPlan,
   PrivateInquiryMessage,
   PrivateInquiryThread,
   PublicAttendanceReport,
@@ -20,6 +27,14 @@ import type {
   Student,
   WeeklyScheduleEntry,
 } from '../types/school.ts';
+import {
+  getLocalBucketSync,
+  getLocalKvSync,
+  removeLocalBucket,
+  removeLocalKv,
+  setLocalBucket,
+  setLocalKv,
+} from './localDbCache.ts';
 
 export const OFFLINE_CACHE_VERSION = 1;
 const KEY_PREFIX = 'almuntadhar_offline_cache_v1:';
@@ -118,12 +133,21 @@ export function buildAttendanceSummaryCacheKey(params: {
   return `${KEY_PREFIX}att_summary:${params.yearId ?? 'cur'}:${params.classId || 'all'}:${params.sectionId || 'all'}:${params.warningFilter || 'all'}`;
 }
 
+const ADMIN_SESSION_MIRROR_KEY = `${KEY_PREFIX}admin_session`;
+
+function isSmallSyncKey(key: string): boolean {
+  return (
+    key === ADMIN_SESSION_MIRROR_KEY ||
+    key.startsWith(`${KEY_PREFIX}bootstrap:`)
+  );
+}
+
 function writeStorage(key: string, value: string): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(key, value);
   } catch {
-    // Ignore storage quota / private mode restrictions
+    // Ignore localStorage quota restrictions; IndexedDB handles full datasets
   }
 }
 
@@ -137,6 +161,8 @@ function readStorage(key: string): string | null {
 }
 
 function removeStorage(key: string): void {
+  removeLocalKv(key);
+  removeLocalBucket(key);
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(key);
@@ -146,10 +172,26 @@ function removeStorage(key: string): void {
 }
 
 export function saveOfflineScopedData<T>(key: string, data: T): void {
-  writeStorage(key, serializeOfflineEnvelope(data));
+  if (Array.isArray(data)) {
+    setLocalBucket(key, data);
+  } else {
+    setLocalKv(key, data);
+  }
+  if (isSmallSyncKey(key)) {
+    writeStorage(key, serializeOfflineEnvelope(data));
+  }
 }
 
 export function loadOfflineScopedData<T>(key: string): T | null {
+  const fromBucket = getLocalBucketSync<unknown>(key);
+  if (fromBucket !== null) return fromBucket as unknown as T;
+  const fromKv = getLocalKvSync<any>(key);
+  if (fromKv !== null) {
+    if (fromKv && typeof fromKv === 'object' && fromKv.v === OFFLINE_CACHE_VERSION && 'data' in fromKv) {
+      return fromKv.data as T;
+    }
+    return fromKv as T;
+  }
   const env = parseOfflineEnvelope<T>(readStorage(key));
   return env ? env.data : null;
 }
@@ -195,7 +237,10 @@ export function loadOfflineAdminSession(currentToken: string | null): AdminUser 
   const cached = loadOfflineScopedData<{ tokenPrefix: string; admin: AdminUser }>(
     ADMIN_SESSION_CACHE_KEY
   );
-  if (!cached || cached.tokenPrefix !== currentToken.slice(0, 16)) return null;
+  if (!cached || !cached.admin) return null;
+  if (cached.tokenPrefix && cached.tokenPrefix !== currentToken.slice(0, 16)) {
+    return null;
+  }
   return cached.admin;
 }
 
@@ -383,4 +428,114 @@ export function loadOfflinePrivateInquiryMessages(inquiryId: string): PrivateInq
     ) ?? []
   );
 }
+
+const DAILY_EVAL_SHEETS_KEY = `${KEY_PREFIX}daily_eval_sheets_v1`;
+const DAILY_EVAL_ENTRIES_KEY = `${KEY_PREFIX}daily_eval_entries_v1`;
+const DAILY_EVAL_AUDIT_KEY = `${KEY_PREFIX}daily_eval_audit_v1`;
+const DAILY_EVAL_SETTINGS_PREFIX = `${KEY_PREFIX}daily_eval_settings_v1:`;
+const DAILY_EVAL_STUDENT_ENTRIES_PREFIX = `${KEY_PREFIX}daily_eval_student_v1:`;
+
+export function saveOfflineDailyEvalSheets(sheets: DailyEvaluationSheet[]): void {
+  saveOfflineScopedData(DAILY_EVAL_SHEETS_KEY, sheets);
+}
+
+export function loadOfflineDailyEvalSheets(): DailyEvaluationSheet[] | null {
+  return loadOfflineScopedData<DailyEvaluationSheet[]>(DAILY_EVAL_SHEETS_KEY);
+}
+
+export function saveOfflineDailyEvalEntries(entries: DailyStudentEvaluationEntry[]): void {
+  saveOfflineScopedData(DAILY_EVAL_ENTRIES_KEY, entries);
+}
+
+export function loadOfflineDailyEvalEntries(): DailyStudentEvaluationEntry[] | null {
+  return loadOfflineScopedData<DailyStudentEvaluationEntry[]>(DAILY_EVAL_ENTRIES_KEY);
+}
+
+export function saveOfflineStudentDailyEvalEntries(
+  nationalId: string,
+  entries: DailyStudentEvaluationEntry[]
+): void {
+  const cleanId = String(nationalId || '').trim();
+  if (!cleanId) return;
+  saveOfflineScopedData(`${DAILY_EVAL_STUDENT_ENTRIES_PREFIX}${cleanId}`, entries);
+}
+
+export function loadOfflineStudentDailyEvalEntries(
+  nationalId: string
+): DailyStudentEvaluationEntry[] | null {
+  const cleanId = String(nationalId || '').trim();
+  if (!cleanId) return null;
+  return loadOfflineScopedData<DailyStudentEvaluationEntry[]>(
+    `${DAILY_EVAL_STUDENT_ENTRIES_PREFIX}${cleanId}`
+  );
+}
+
+export function saveOfflineDailyEvalAuditLogs(logs: DailyEvaluationAuditLog[]): void {
+  saveOfflineScopedData(DAILY_EVAL_AUDIT_KEY, logs);
+}
+
+export function loadOfflineDailyEvalAuditLogs(): DailyEvaluationAuditLog[] | null {
+  return loadOfflineScopedData<DailyEvaluationAuditLog[]>(DAILY_EVAL_AUDIT_KEY);
+}
+
+export function saveOfflineDailyEvalSettings(settings: DailyEvaluationSettings): void {
+  saveOfflineScopedData(`${DAILY_EVAL_SETTINGS_PREFIX}${settings.teacherUsername}`, settings);
+}
+
+export function loadOfflineDailyEvalSettings(
+  teacherUsername: string
+): DailyEvaluationSettings | null {
+  return loadOfflineScopedData<DailyEvaluationSettings>(
+    `${DAILY_EVAL_SETTINGS_PREFIX}${teacherUsername}`
+  );
+}
+
+const EXAM_SEATING_HALLS_KEY = `${KEY_PREFIX}exam_seating_halls_v1`;
+const EXAM_SEATING_PLANS_KEY = `${KEY_PREFIX}exam_seating_plans_v1`;
+const EXAM_SEATING_ASSIGNMENTS_KEY = `${KEY_PREFIX}exam_seating_assignments_v1`;
+const EXAM_SEATING_STUDENT_PREFIX = `${KEY_PREFIX}exam_seating_student_v1:`;
+
+export function saveOfflineExamHallTemplates(halls: ExamHallTemplate[]): void {
+  saveOfflineScopedData(EXAM_SEATING_HALLS_KEY, halls);
+}
+
+export function loadOfflineExamHallTemplates(): ExamHallTemplate[] | null {
+  return loadOfflineScopedData<ExamHallTemplate[]>(EXAM_SEATING_HALLS_KEY);
+}
+
+export function saveOfflineExamSeatingPlans(plans: ExamSeatingPlan[]): void {
+  saveOfflineScopedData(EXAM_SEATING_PLANS_KEY, plans);
+}
+
+export function loadOfflineExamSeatingPlans(): ExamSeatingPlan[] | null {
+  return loadOfflineScopedData<ExamSeatingPlan[]>(EXAM_SEATING_PLANS_KEY);
+}
+
+export function saveOfflineExamSeatAssignments(assignments: ExamSeatAssignment[]): void {
+  saveOfflineScopedData(EXAM_SEATING_ASSIGNMENTS_KEY, assignments);
+}
+
+export function loadOfflineExamSeatAssignments(): ExamSeatAssignment[] | null {
+  return loadOfflineScopedData<ExamSeatAssignment[]>(EXAM_SEATING_ASSIGNMENTS_KEY);
+}
+
+export function saveOfflineStudentExamSeatAssignments(
+  nationalId: string,
+  assignments: ExamSeatAssignment[]
+): void {
+  const cleanId = String(nationalId || '').trim();
+  if (!cleanId) return;
+  saveOfflineScopedData(`${EXAM_SEATING_STUDENT_PREFIX}${cleanId}`, assignments);
+}
+
+export function loadOfflineStudentExamSeatAssignments(
+  nationalId: string
+): ExamSeatAssignment[] | null {
+  const cleanId = String(nationalId || '').trim();
+  if (!cleanId) return null;
+  return loadOfflineScopedData<ExamSeatAssignment[]>(
+    `${EXAM_SEATING_STUDENT_PREFIX}${cleanId}`
+  );
+}
+
 

@@ -505,7 +505,8 @@ export type HomePostCategory =
   | 'تنويه'
   | 'عاجل'
   | 'إعلان'
-  | 'عطلة رسمية';
+  | 'عطلة رسمية'
+  | (string & {});
 
 export interface AnnouncementAttachment {
   id?: string;
@@ -1080,6 +1081,7 @@ export interface ExamScheduleEntry {
   isPublished: boolean;
   isArchived?: boolean;
   notes?: string;
+  examMaterial?: string | null;
   updatedBy: string;
   updatedByName?: string;
   createdAt: string;
@@ -1199,3 +1201,283 @@ export interface VoiceMatchCandidate {
   confidence: number;
   matchReason: string;
 }
+
+// ============================================================================
+// DAILY EVALUATION SYSTEM (نظام التقييم اليومي)
+// ============================================================================
+
+export type DailyEvalSemester = 'sem1' | 'sem2';
+export type DailyEvalMonth = 'm1' | 'm2';
+export type DailyEvalSheetStatus = 'draft' | 'approved' | 'published';
+export type DailyEvalAuditAction = 'created' | 'updated' | 'approved' | 'published';
+export type DailyEvalColorTone = 'rose' | 'amber' | 'slate' | 'sky' | 'blue' | 'emerald';
+
+export interface DailyEvalVerbalLevel {
+  id: string;
+  label: string;
+  numericValue: number;
+  order: number;
+  colorTone?: DailyEvalColorTone;
+}
+
+export interface DailyEvalGeneralCriterion {
+  id: string;
+  label: string;
+  weight: number;
+  order: number;
+}
+
+export interface DailyEvalFormulaConfig {
+  mode: 'weighted_prep_general' | 'equal_items';
+  prepWeightPercent: number;
+  generalWeightPercent: number;
+}
+
+export interface DailyEvalPrepColumn {
+  id: string;
+  index: number;
+  label: string;
+  topic?: string;
+  createdAt: string;
+}
+
+export interface DailyEvaluationSettings {
+  id: string;
+  teacherUsername: string;
+  scaleLevels: DailyEvalVerbalLevel[];
+  criteria: DailyEvalGeneralCriterion[];
+  formula: DailyEvalFormulaConfig;
+  updatedAt: string;
+}
+
+export interface DailyEvaluationSheet {
+  id: string;
+  academicYearId: number;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  subjectId: number;
+  subjectName: string;
+  semester: DailyEvalSemester;
+  month: DailyEvalMonth;
+  teacherUsername: string;
+  teacherName: string;
+  status: DailyEvalSheetStatus;
+  prepColumns: DailyEvalPrepColumn[];
+  scaleLevelsSnapshot: DailyEvalVerbalLevel[];
+  criteriaSnapshot: DailyEvalGeneralCriterion[];
+  formulaSnapshot: DailyEvalFormulaConfig;
+  createdAt: string;
+  updatedAt: string;
+  approvedAt?: string | null;
+  approvedBy?: string | null;
+  publishedAt?: string | null;
+  publishedBy?: string | null;
+}
+
+export interface DailyStudentEvaluationEntry {
+  id: string;
+  evaluationId: string;
+  academicYearId: number;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  subjectId: number;
+  subjectName: string;
+  semester: DailyEvalSemester;
+  month: DailyEvalMonth;
+  teacherUsername: string;
+  teacherName: string;
+  studentId: number;
+  studentNationalId: string;
+  studentFullName: string;
+  sheetStatus: DailyEvalSheetStatus;
+  prepRatings: Record<string, string | null>;
+  generalRatings: Record<string, string | null>;
+  teacherNote: string;
+  noteVisibleToStudent: boolean;
+  updatedBy: string;
+  updatedAt: string;
+  publishedAt?: string | null;
+}
+
+export interface DailyEvaluationAuditLog {
+  id: string;
+  evaluationId: string;
+  academicYearId: number;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  subjectId: number;
+  subjectName: string;
+  semester: DailyEvalSemester;
+  month: DailyEvalMonth;
+  action: DailyEvalAuditAction;
+  actorUsername: string;
+  actorName: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface DailyStudentComputedMetrics {
+  evaluatedPrepCount: number;
+  totalPrepColumns: number;
+  prepPercentage: number | null;
+  prepVerbalLabel: string;
+  prepColorTone: DailyEvalColorTone;
+  evaluatedCriteriaCount: number;
+  totalCriteriaCount: number;
+  generalPercentage: number | null;
+  generalVerbalLabel: string;
+  generalColorTone: DailyEvalColorTone;
+  overallPercentage: number | null;
+  overallVerbalLabel: string;
+  overallColorTone: DailyEvalColorTone;
+  formulaExplanation: string;
+}
+
+export interface DailyEvaluationStudentSubjectItem {
+  sheet: DailyEvaluationSheet;
+  entry: DailyStudentEvaluationEntry;
+  metrics: DailyStudentComputedMetrics;
+}
+
+export interface DailyEvaluationOverallSummary {
+  subjectSheetsCount: number;
+  evaluatedSubjectsCount: number;
+  overallPercentage: number | null;
+  overallVerbalLabel: string;
+  overallColorTone: DailyEvalColorTone;
+  bySubject: Array<{
+    subjectId: number;
+    subjectName: string;
+    sheetsCount: number;
+    evaluatedSheetsCount: number;
+    averagePercentage: number | null;
+    verbalLabel: string;
+    colorTone: DailyEvalColorTone;
+    latestTeacherName: string;
+  }>;
+}
+
+// ============================================================================
+// EXAM SEATING MANAGEMENT SYSTEM (نظام أماكن الجلوس الامتحانية)
+// ============================================================================
+
+export type ExamSeatingExamKind = 'midyear' | 'final';
+export type ExamSeatingPlanStatus = 'draft' | 'published';
+export type ExamSeatingDistributionStrategy =
+  | 'alternate_classes'
+  | 'sequential_by_class'
+  | 'alphabetical_all';
+
+export interface ExamHallBench {
+  id: string;
+  benchNumber: number;
+  label?: string;
+  seatsCount: number;
+}
+
+export interface ExamHallColumn {
+  id: string;
+  name: string;
+  order: number;
+  benches: ExamHallBench[];
+}
+
+export interface ExamHallSector {
+  id: string;
+  name: string;
+  order: number;
+  columns: ExamHallColumn[];
+}
+
+export interface ExamHallTemplate {
+  id: string;
+  name: string;
+  code: string;
+  examKind?: ExamSeatingExamKind;
+  frontLabel: string;
+  notes?: string;
+  sectors: ExamHallSector[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExamSeatNumberSequenceConfig {
+  prefix: string;
+  startNumber: number;
+  step: number;
+  zeroPad: number;
+}
+
+export interface ExamSeatingPlan {
+  id: string;
+  academicYearId: number;
+  examKind: ExamSeatingExamKind;
+  examId: number | null;
+  examTitle: string;
+  eligibleClassIds: number[];
+  participatingHallIds: string[];
+  hallSnapshots: Record<string, ExamHallTemplate>;
+  occupiedSlotKeysByHall?: Record<string, string[]>;
+  seatNumberConfig: ExamSeatNumberSequenceConfig;
+  status: ExamSeatingPlanStatus;
+  publishedAt?: string | null;
+  publishedBy?: string | null;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExamSeatAssignment {
+  id: string;
+  planId: string;
+  academicYearId: number;
+  examKind: ExamSeatingExamKind;
+  examTitle: string;
+  planStatus: ExamSeatingPlanStatus;
+  studentId: number;
+  studentNationalId: string;
+  studentFullName: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  hallId: string;
+  hallName: string;
+  hallCode: string;
+  sectorId: string;
+  sectorName: string;
+  columnId: string;
+  columnName: string;
+  benchId: string;
+  benchNumber: number;
+  seatIndex: number;
+  seatSlotKey: string;
+  examSeatNumber: string;
+  isManualSeatNumber?: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface ExamHallSeatSlot {
+  hallId: string;
+  hallName: string;
+  hallCode: string;
+  sectorId: string;
+  sectorName: string;
+  sectorOrder: number;
+  columnId: string;
+  columnName: string;
+  columnOrder: number;
+  benchId: string;
+  benchNumber: number;
+  seatIndex: number;
+  seatSlotKey: string;
+}
+

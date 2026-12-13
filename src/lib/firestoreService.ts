@@ -15,6 +15,10 @@ import {
   resilientGetDoc,
   resilientGetDocs,
 } from './firebase.ts';
+import {
+  bumpSyncMetaSection,
+  bumpSyncMetaSections,
+} from './syncMetaService.ts';
 import type {
   AcademicYear,
   Announcement,
@@ -228,6 +232,9 @@ export async function saveStudentToFirestore(studentData: {
       },
       { merge: true }
     ).catch(() => {});
+    await bumpSyncMetaSection('students', prevCode && prevCode !== code ? [prevCode] : undefined).catch(
+      () => {}
+    );
     return normalizeFirestoreStudent(code, payload as unknown as Record<string, unknown>);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `students/${code}`);
@@ -265,6 +272,9 @@ export async function deleteStudentFromFirestore(nationalId: string): Promise<vo
     if (ops > 0) {
       await batch.commit();
     }
+    await bumpSyncMetaSections(['students', 'grades', 'attendance'], {
+      students: [code],
+    }).catch(() => {});
   } catch (error) {
     if (isPermissionDeniedError(error)) {
       handleFirestoreError(error, OperationType.DELETE, `students/${code}`);
@@ -389,6 +399,7 @@ export async function saveGradesToFirestore(
       }
       await batch.commit();
     }
+    await bumpSyncMetaSection('grades').catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'grades');
   }
@@ -448,6 +459,7 @@ export async function saveDirectAttendanceToFirestore(
       },
       { merge: true }
     );
+    await bumpSyncMetaSection('attendance').catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `attendance_direct/${code}`);
   }
@@ -473,6 +485,7 @@ export async function saveDirectAttendanceBatchToFirestore(
       );
     }
     await batch.commit();
+    await bumpSyncMetaSection('attendance').catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'attendance_direct');
   }
@@ -502,6 +515,7 @@ export async function saveDailyAttendanceToFirestore(
       }
       await batch.commit();
     }
+    await bumpSyncMetaSection('attendance').catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'attendance');
   }

@@ -795,7 +795,7 @@ export function RestoreWizardSection({
             </p>
 
             <div className="overflow-x-auto border border-emerald-200 rounded-lg bg-white">
-              <table className="w-full text-xs text-right border-collapse">
+              <table className="w-full text-xs text-center border-collapse">
                 <thead className="bg-slate-100 text-[#0B1F3A]">
                   <tr>
                     <th className="p-2.5">الجدول الدراسي</th>

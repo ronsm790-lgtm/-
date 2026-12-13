@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch, getAdminSessionToken } from './api.ts';
+import { apiFetch } from './api.ts';
 import { mergeSyncEvents } from './syncLogic.ts';
+import { subscribeToSyncMeta } from './syncMetaService.ts';
 import type {
   PublicSyncMode,
   SchoolSettings,
@@ -40,6 +41,8 @@ export function useRealtimeSync({
   const onRevisionRef = useRef(onRevisionChange);
   const onSettingsRef = useRef(onSettingsSync);
   const yearIdRef = useRef(yearId);
+  const lastSectionsRef = useRef<Record<string, string>>({});
+  const lastRevisionRef = useRef<number>(0);
   onEventRef.current = onEvent;
   onRevisionRef.current = onRevisionChange;
   onSettingsRef.current = onSettingsSync;
@@ -51,7 +54,6 @@ export function useRealtimeSync({
       try {
         const qs = new URLSearchParams();
         if (yearId) qs.set('yearId', String(yearId));
-        qs.set('limit', isAdmin ? '50' : '35');
         const endpoint = isAdmin
           ? `/api/admin/sync-events?${qs.toString()}`
           : `/api/public/sync-events?${qs.toString()}`;
@@ -62,7 +64,16 @@ export function useRealtimeSync({
         }>(endpoint);
         setPublicSyncMode(res.mode);
         setRevision(res.revision);
-        setEvents(res.events);
+        setEvents((prev) =>
+          mergeSyncEvents(prev, res.events, Number.POSITIVE_INFINITY)
+        );
+        if (res.revision > lastRevisionRef.current && res.events.length > 0) {
+          const newest = res.events[0];
+          if (lastRevisionRef.current > 0) {
+            onEventRef.current?.(newest);
+          }
+          lastRevisionRef.current = res.revision;
+        }
       } catch {
         // ignore transient network errors
       } finally {
@@ -77,161 +88,66 @@ export function useRealtimeSync({
   }, [fetchLatest]);
 
   useEffect(() => {
-    let closedByCleanup = false;
-    let ws: WebSocket | null = null;
-    let reconnectTimer: number | null = null;
-    let attempt = 0;
+    const unsubMeta = subscribeToSyncMeta((meta) => {
+      const prev = lastSectionsRef.current;
+      const next = meta.sections || {};
+      const changedCategories: SyncEventCategory[] = [];
 
-    const connect = () => {
-      if (closedByCleanup) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return;
+      if (prev.grades && next.grades && next.grades > prev.grades) {
+        changedCategories.push('grades');
       }
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const token = isAdmin ? getAdminSessionToken() : null;
-      const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-      const wsUrl = `${protocol}//${window.location.host}/ws/sync${qs}`;
-
-      try {
-        ws = new WebSocket(wsUrl);
-      } catch {
-        scheduleReconnect();
-        return;
+      if (prev.attendance && next.attendance && next.attendance > prev.attendance) {
+        changedCategories.push('attendance');
+      }
+      if (prev.announcements && next.announcements && next.announcements > prev.announcements) {
+        changedCategories.push('announcements');
+      }
+      if (prev.settings && next.settings && next.settings > prev.settings) {
+        changedCategories.push('settings');
+      }
+      if (prev.structure && next.structure && next.structure > prev.structure) {
+        changedCategories.push('structure');
+      }
+      if (prev.students && next.students && next.students > prev.students) {
+        changedCategories.push('students');
       }
 
-      ws.onopen = () => {
-        attempt = 0;
-        if (isAdmin) {
-          const latestToken = getAdminSessionToken();
-          if (latestToken && ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'auth', token: latestToken }));
-          }
-        }
-      };
+      lastSectionsRef.current = { ...next };
 
-      ws.onmessage = (msgEvent) => {
-        try {
-          const data = JSON.parse(String(msgEvent.data || '{}'));
-          if (data.publicSyncMode) {
-            setPublicSyncMode(data.publicSyncMode as PublicSyncMode);
-          }
-          if (typeof data.revision === 'number') {
-            setRevision(data.revision);
-          }
-
-          const activeYear = yearIdRef.current;
-          const matchesYear = (ev: SyncEvent) =>
-            !activeYear ||
-            ev.academicYearId === activeYear ||
-            ev.category === 'settings' ||
-            ev.category === 'announcements';
-
-          if (data.type === 'sync:hello' && Array.isArray(data.events)) {
-            const scoped = (data.events as SyncEvent[]).filter(matchesYear);
-            setEvents(scoped);
-          } else if (data.type === 'sync:event' && data.event) {
-            const incoming = data.event as SyncEvent;
-            if (matchesYear(incoming)) {
-              setEvents((prev) => mergeSyncEvents(prev, [incoming], 50));
-            }
-            onEventRef.current?.(incoming);
-          } else if (data.type === 'sync:revision') {
-            onRevisionRef.current?.({
-              revision: Number(data.revision) || 0,
-              academicYearId: Number(data.academicYearId) || 1,
-              category: data.category as SyncEventCategory,
-              action: String(data.action || ''),
-              isPublished: Boolean(data.isPublished),
-            });
-          } else if (data.type === 'sync:settings') {
-            if (Array.isArray(data.events)) {
-              setEvents((data.events as SyncEvent[]).filter(matchesYear));
-            }
-            if (data.settings) {
-              onSettingsRef.current?.(data.settings as SchoolSettings);
-            }
-          } else if (data.type === 'notifications:new' && Array.isArray(data.items)) {
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(
-                new CustomEvent('almuntadhar_ws_notifications', {
-                  detail: data.items,
-                })
-              );
-            }
-          }
-        } catch {
-          // ignore malformed WS messages
-        }
-      };
-
-      ws.onclose = () => {
-        if (!closedByCleanup && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-          scheduleReconnect();
-        }
-      };
-
-      ws.onerror = () => {
-        ws?.close();
-      };
-    };
-
-    const scheduleReconnect = () => {
-      if (closedByCleanup) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      attempt += 1;
-      const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.min(attempt - 1, 4)));
-      reconnectTimer = window.setTimeout(() => {
+      if (changedCategories.length > 0) {
         void fetchLatest(true);
-        connect();
-      }, delayMs);
-    };
+        const primaryCategory = changedCategories[0];
+        const nextRev = Date.now();
+        setRevision(nextRev);
+        onRevisionRef.current?.({
+          revision: nextRev,
+          academicYearId: Number(yearIdRef.current) || 1,
+          category: primaryCategory,
+          action: `${primaryCategory}_delta_updated`,
+          isPublished: true,
+        });
+        if (changedCategories.includes('settings')) {
+          void apiFetch<{ settings: SchoolSettings }>('/api/admin/settings')
+            .then((res) => {
+              if (res?.settings) {
+                onSettingsRef.current?.(res.settings);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    });
 
     const handleOnline = () => {
-      if (closedByCleanup) return;
-      attempt = 0;
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
       void fetchLatest(true);
-      connect();
     };
-
-    const handleOffline = () => {
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (ws) {
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
-      }
-    };
-
     window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    connect();
 
     return () => {
-      closedByCleanup = true;
+      unsubMeta();
       window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer);
-      }
-      if (ws) {
-        ws.onopen = null;
-        ws.onmessage = null;
-        ws.onclose = null;
-        ws.onerror = null;
-        ws.close();
-      }
     };
-  }, [isAdmin, fetchLatest]);
+  }, [fetchLatest]);
 
   return {
     events,

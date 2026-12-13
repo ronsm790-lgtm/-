@@ -21,9 +21,8 @@ export function mergeSyncEvents(
       byId.set(item.id, item);
     }
   }
-  return Array.from(byId.values())
-    .sort((a, b) => b.id - a.id)
-    .slice(0, Math.max(1, maxItems));
+  const sorted = Array.from(byId.values()).sort((a, b) => b.id - a.id);
+  return Number.isFinite(maxItems) ? sorted.slice(0, Math.max(1, maxItems)) : sorted;
 }
 
 export function filterPublicSyncEvents(

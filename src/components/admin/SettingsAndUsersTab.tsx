@@ -5,11 +5,8 @@ import {
   Crown,
   DatabaseBackup,
   Download,
-  Eye,
-  EyeOff,
   FolderUp,
   HardDriveDownload,
-  KeyRound,
   Link2,
   LockKeyhole,
   RotateCcw,
@@ -19,7 +16,6 @@ import {
   Unlink,
   Upload,
   UserCircle2,
-  X,
 } from 'lucide-react';
 import { ApiError, apiDownload, apiFetch, setAdminSessionToken, setFirebaseIdToken } from '../../lib/api.ts';
 import { updateStaffAvatarInFirestore } from '../../lib/staffAvatarService.ts';
@@ -69,16 +65,8 @@ export function SettingsAndUsersTab({
   const [changingPw, setChangingPw] = useState(false);
   const [uploadingMyAvatar, setUploadingMyAvatar] = useState(false);
 
-  // Linked Google account management (Role-based: Owner unlink/secret-rebind vs Teacher approval request)
+  // Linked Google account management (Role-based: Owner direct unlink/rebind vs Teacher approval request)
   const [googleRebindBusy, setGoogleRebindBusy] = useState(false);
-  const [pendingGoogleRebind, setPendingGoogleRebind] = useState<{
-    email: string;
-    uid: string;
-    idToken: string;
-  } | null>(null);
-  const [googleRebindSecretCode, setGoogleRebindSecretCode] = useState('');
-  const [showRebindSecretCode, setShowRebindSecretCode] = useState(false);
-  const [rebindModalError, setRebindModalError] = useState<string | null>(null);
   const [confirmUnlinkOpen, setConfirmUnlinkOpen] = useState(false);
   const [unlinkBusy, setUnlinkBusy] = useState(false);
 
@@ -92,12 +80,6 @@ export function SettingsAndUsersTab({
   const [teacherReasonNote, setTeacherReasonNote] = useState('');
   const [submittingTeacherReq, setSubmittingTeacherReq] = useState(false);
   const [myGoogleRequests, setMyGoogleRequests] = useState<StaffGoogleChangeRequest[]>([]);
-
-  // Owner configurable identity secret code
-  const [ownerSecuritySecret, setOwnerSecuritySecret] = useState('');
-  const [newSecuritySecret, setNewSecuritySecret] = useState('');
-  const [showOwnerSecuritySecret, setShowOwnerSecuritySecret] = useState(false);
-  const [savingSecuritySecret, setSavingSecuritySecret] = useState(false);
 
   // Owner credentials update (username + optional password)
   const [ownerCurrentPw, setOwnerCurrentPw] = useState('');
@@ -153,14 +135,7 @@ export function SettingsAndUsersTab({
   }, [isOwner]);
 
   useEffect(() => {
-    if (isOwner) {
-      apiFetch<{ secretCode: string }>('/api/admin/security-secret')
-        .then((res) => {
-          setOwnerSecuritySecret(res.secretCode || '');
-          setNewSecuritySecret(res.secretCode || '');
-        })
-        .catch(() => {});
-    } else {
+    if (!isOwner) {
       apiFetch<{ requests: StaffGoogleChangeRequest[] }>('/api/admin/teacher-google-requests')
         .then((res) => {
           setMyGoogleRequests(Array.isArray(res.requests) ? res.requests : []);
@@ -306,8 +281,7 @@ export function SettingsAndUsersTab({
   };
 
   const submitMyGoogleLink = async (
-    chosen: { email: string; uid: string; idToken: string },
-    secretCode?: string
+    chosen: { email: string; uid: string; idToken: string }
   ) => {
     const res = await apiFetch<{ ok: boolean; admin: AdminUser }>(
       '/api/admin/my-google-link',
@@ -317,7 +291,6 @@ export function SettingsAndUsersTab({
           idToken: chosen.idToken,
           googleEmail: chosen.email,
           googleUid: chosen.uid,
-          ...(secretCode?.trim() ? { securityCode: secretCode.trim() } : {}),
         }),
       }
     );
@@ -325,15 +298,11 @@ export function SettingsAndUsersTab({
     if (res.admin && onAdminUpdated) {
       onAdminUpdated(res.admin);
     }
-    setPendingGoogleRebind(null);
-    setGoogleRebindSecretCode('');
-    setRebindModalError(null);
     setMessage(`تم ربط حسابك بنجاح بحساب Google (${chosen.email}).`);
   };
 
-  const handlePickAndRebindWithCodeCheck = async () => {
+  const handlePickAndLinkGoogle = async () => {
     setError(null);
-    setRebindModalError(null);
     setMessage(null);
     setGoogleRebindBusy(true);
     let chosen: { email: string; uid: string; idToken: string; displayName: string } | null = null;
@@ -355,11 +324,6 @@ export function SettingsAndUsersTab({
       }
       await submitMyGoogleLink(chosen);
     } catch (err: any) {
-      if (err instanceof ApiError && (err.data?.requiresSecretCodeModal || err.data?.requiresSecretCode) && chosen) {
-        setPendingGoogleRebind(chosen);
-        setRebindModalError(err.message);
-        return;
-      }
       if (err instanceof ApiError && err.data?.requiresTeacherApproval && chosen) {
         setTeacherPendingGoogle(chosen);
         return;
@@ -370,24 +334,6 @@ export function SettingsAndUsersTab({
       } else {
         setError(msg || 'تعذر تغيير حساب Google المرتبط.');
       }
-    } finally {
-      setGoogleRebindBusy(false);
-    }
-  };
-
-  const handleConfirmPendingGoogleRebind = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!pendingGoogleRebind) return;
-    setError(null);
-    setRebindModalError(null);
-    setMessage(null);
-    setGoogleRebindBusy(true);
-    try {
-      await submitMyGoogleLink(pendingGoogleRebind, googleRebindSecretCode);
-    } catch (err: any) {
-      const msg = err?.message || 'الرمز السري الخاص غير صحيح.';
-      setRebindModalError(msg);
-      setError(msg);
     } finally {
       setGoogleRebindBusy(false);
     }
@@ -449,26 +395,7 @@ export function SettingsAndUsersTab({
     }
   };
 
-  const handleSaveSecuritySecret = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!isOwner) return;
-    setError(null);
-    setMessage(null);
-    setSavingSecuritySecret(true);
-    try {
-      const res = await apiFetch<{ ok: boolean; secretCode: string }>('/api/admin/security-secret', {
-        method: 'PUT',
-        body: JSON.stringify({ secretCode: newSecuritySecret }),
-      });
-      setOwnerSecuritySecret(res.secretCode);
-      setNewSecuritySecret(res.secretCode);
-      setMessage('تم تحديث الرمز السري الخاص بإثبات هوية المدير بنجاح.');
-    } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ الرمز السري الجديد.');
-    } finally {
-      setSavingSecuritySecret(false);
-    }
-  };
+
 
   const handleCreateBackup = async () => {
     setMessage(null);
@@ -997,7 +924,7 @@ export function SettingsAndUsersTab({
             <button
               type="button"
               disabled={googleRebindBusy || unlinkBusy}
-              onClick={() => void handlePickAndRebindWithCodeCheck()}
+              onClick={() => void handlePickAndLinkGoogle()}
               className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
             >
               <Link2 className="w-4 h-4 text-[#C59B27]" />
@@ -1118,92 +1045,7 @@ export function SettingsAndUsersTab({
         )}
       </section>
 
-      {/* Dedicated Modal Dialog for Manager/Owner Secret Code Verification in Settings */}
-      {isOwner && pendingGoogleRebind && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="settings-rebind-secret-title"
-          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/75 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-white rounded-2xl border border-amber-300 shadow-2xl overflow-hidden">
-            <div className="bg-[#0B1F3A] text-white px-5 py-4 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <KeyRound className="w-5 h-5 text-[#C59B27]" />
-                <h4 id="settings-rebind-secret-title" className="font-display text-sm sm:text-base font-extrabold">
-                  تأكيد الرمز السري لتغيير حساب المدير
-                </h4>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setPendingGoogleRebind(null);
-                  setGoogleRebindSecretCode('');
-                  setRebindModalError(null);
-                }}
-                aria-label="إغلاق النافذة"
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleConfirmPendingGoogleRebind} className="p-5 space-y-4">
-              <p className="text-xs font-bold text-amber-950 bg-amber-50 border border-amber-300 rounded-xl p-3 leading-relaxed">
-                لتغيير الربط من{' '}
-                <span dir="ltr" className="font-mono">{currentAdmin.googleEmail}</span> إلى{' '}
-                <span dir="ltr" className="font-mono">{pendingGoogleRebind.email}</span>، يرجى إدخال الرمز السري الخاص لإثبات هوية المدير.
-              </p>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-amber-700 absolute right-3 top-3.5 pointer-events-none" />
-                <input
-                  type={showRebindSecretCode ? 'text' : 'password'}
-                  dir="ltr"
-                  autoComplete="off"
-                  value={googleRebindSecretCode}
-                  onChange={(e) => setGoogleRebindSecretCode(e.target.value)}
-                  placeholder="أدخل الرمز السري الخاص"
-                  required
-                  autoFocus
-                  className="min-h-[44px] w-full pr-9 pl-10 py-2 text-sm font-mono rounded-lg border border-amber-400 bg-white"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowRebindSecretCode((prev) => !prev)}
-                  aria-label={showRebindSecretCode ? 'إخفاء الرمز' : 'إظهار الرمز'}
-                  className="absolute inset-y-0 left-0 px-3 flex items-center text-slate-500 hover:text-[#0B1F3A] cursor-pointer"
-                >
-                  {showRebindSecretCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {rebindModalError && (
-                <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-bold">
-                  {rebindModalError}
-                </div>
-              )}
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingGoogleRebind(null);
-                    setGoogleRebindSecretCode('');
-                    setRebindModalError(null);
-                  }}
-                  className="min-h-[42px] px-4 py-2 bg-white border border-slate-300 text-xs font-bold rounded-lg cursor-pointer"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="submit"
-                  disabled={googleRebindBusy}
-                  className="min-h-[42px] px-5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-                >
-                  {googleRebindBusy ? 'جاري التبديل...' : 'تأكيد الرمز وتغيير الحساب'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+
 
       {/* Change Own Password */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -1317,64 +1159,7 @@ export function SettingsAndUsersTab({
         </section>
       )}
 
-      {/* Owner Only: Configurable Manager Identity Secret Code */}
-      {isOwner && (
-        <section className="bg-white border border-[#C59B27]/50 rounded-xl p-5 space-y-4">
-          <div className="flex items-center gap-3">
-            <SectionIconBadge icon={KeyRound} tone="gold" />
-            <div>
-              <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                الرمز السري الخاص لإثبات هوية المدير
-              </h3>
-              <p className="text-xs text-slate-500">
-                يُستخدم هذا الرمز السري عند تغيير ربط حساب المدير بحساب Google جديد من شاشة تسجيل الدخول أو الإعدادات (خاص بالمدير فقط ولا يظهر لبقية المستخدمين).
-              </p>
-            </div>
-          </div>
 
-          <form onSubmit={handleSaveSecuritySecret} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-            <div className="sm:col-span-2">
-              <label htmlFor="owner-security-secret-input" className="block text-xs font-bold text-slate-700 mb-1">
-                الرمز السري الحالي / تعديل الرمز (6 أحرف فأكثر بدون فراغات)
-              </label>
-              <div className="relative">
-                <input
-                  id="owner-security-secret-input"
-                  type={showOwnerSecuritySecret ? 'text' : 'password'}
-                  autoComplete="off"
-                  dir="ltr"
-                  minLength={6}
-                  value={newSecuritySecret}
-                  onChange={(e) => setNewSecuritySecret(e.target.value)}
-                  placeholder="أدخل الرمز السري الجديد"
-                  required
-                  className="min-h-[44px] w-full px-3 py-2 pl-10 text-sm rounded-lg border border-slate-300 font-mono bg-white"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowOwnerSecuritySecret((prev) => !prev)}
-                  aria-label={showOwnerSecuritySecret ? 'إخفاء الرمز السري' : 'إظهار الرمز السري'}
-                  className="absolute inset-y-0 left-0 px-3 flex items-center text-slate-500 hover:text-[#0B1F3A] cursor-pointer"
-                >
-                  {showOwnerSecuritySecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {ownerSecuritySecret && newSecuritySecret === ownerSecuritySecret && (
-                <p className="text-[11px] text-slate-500 mt-1">
-                  الرمز مفعّل حالياً وجاهز لإثبات الهوية عند تغيير بريد المدير.
-                </p>
-              )}
-            </div>
-            <button
-              type="submit"
-              disabled={savingSecuritySecret || !newSecuritySecret.trim()}
-              className="min-h-[44px] px-4 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-            >
-              {savingSecuritySecret ? 'جاري الحفظ...' : 'حفظ الرمز السري'}
-            </button>
-          </form>
-        </section>
-      )}
 
       {/* Owner Only: Database Backups & Restore */}
       {isOwner && (

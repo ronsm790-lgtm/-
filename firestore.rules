@@ -81,11 +81,7 @@ service cloud.firestore {
           (('attachments' in data) && data.attachments is list && data.attachments.size() > 0) ||
           (('voiceNote' in data) && data.voiceNote is map)
         ) &&
-        (!('category' in data) || data.category in [
-          'مهم', 'تنبيه', 'تنويه', 'عاجل', 'إعلان', 'عطلة رسمية',
-          'announcement', 'admin_notice', 'student_message', 'alert', 'news',
-          'normal', 'official_notice', 'important_alert', 'urgent', 'exam', 'activity'
-        ]) &&
+        (!('category' in data) || (data.category is string && data.category.size() >= 1 && data.category.size() <= 80)) &&
         (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 20)) &&
         (!('voiceNote' in data) || data.voiceNote == null || data.voiceNote is map) &&
         (!('authorRole' in data) || data.authorRole in ['owner', 'supervisor', 'teacher']) &&
@@ -164,14 +160,44 @@ service cloud.firestore {
     }
 
     function isValidAccountChangeRequest(data) {
-      return data.keys().hasAll(['id', 'nationalId', 'studentName', 'newGoogleUid', 'newGoogleEmail', 'idCardPhotoUrl', 'selfiePhotoUrl', 'status']) &&
+      return data.keys().hasAll([
+          'id', 'nationalId', 'studentName', 'newGoogleUid',
+          'newGoogleEmail', 'status'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'nationalId', 'studentName', 'className', 'sectionName',
+          'previousGoogleUid', 'previousGoogleEmail', 'newGoogleUid', 'newGoogleEmail',
+          'newGoogleDisplayName', 'parentWhatsapp', 'nationalIdImageUrl', 'idCardPhotoUrl',
+          'selfieImageUrl', 'selfiePhotoUrl', 'notes', 'reasonNote', 'status',
+          'rejectionReason', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) &&
         data.nationalId is string && data.nationalId.size() >= 4 && data.nationalId.size() <= 64 &&
         data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 200 &&
+        (!('className' in data) || (data.className is string && data.className.size() <= 120)) &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() <= 80)) &&
+        (!('previousGoogleUid' in data) || data.previousGoogleUid == null || (data.previousGoogleUid is string && data.previousGoogleUid.size() <= 128)) &&
+        (!('previousGoogleEmail' in data) || data.previousGoogleEmail == null || (data.previousGoogleEmail is string && data.previousGoogleEmail.size() <= 200)) &&
         data.newGoogleUid is string && data.newGoogleUid.size() >= 4 && data.newGoogleUid.size() <= 128 &&
         data.newGoogleEmail is string && data.newGoogleEmail.size() >= 3 && data.newGoogleEmail.size() <= 200 &&
-        data.idCardPhotoUrl is string && data.idCardPhotoUrl.size() >= 5 && data.idCardPhotoUrl.size() <= 900000 &&
-        data.selfiePhotoUrl is string && data.selfiePhotoUrl.size() >= 5 && data.selfiePhotoUrl.size() <= 900000 &&
-        data.status in ['pending', 'approved', 'rejected'];
+        (!('newGoogleDisplayName' in data) || data.newGoogleDisplayName == null || (data.newGoogleDisplayName is string && data.newGoogleDisplayName.size() <= 200)) &&
+        (!('parentWhatsapp' in data) || (data.parentWhatsapp is string && data.parentWhatsapp.size() <= 40)) &&
+        (
+          ('nationalIdImageUrl' in data && data.nationalIdImageUrl is string && data.nationalIdImageUrl.size() >= 5 && data.nationalIdImageUrl.size() <= 900000) ||
+          ('idCardPhotoUrl' in data && data.idCardPhotoUrl is string && data.idCardPhotoUrl.size() >= 5 && data.idCardPhotoUrl.size() <= 900000)
+        ) &&
+        (
+          ('selfieImageUrl' in data && data.selfieImageUrl is string && data.selfieImageUrl.size() >= 5 && data.selfieImageUrl.size() <= 900000) ||
+          ('selfiePhotoUrl' in data && data.selfiePhotoUrl is string && data.selfiePhotoUrl.size() >= 5 && data.selfiePhotoUrl.size() <= 900000)
+        ) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
+        (!('reasonNote' in data) || (data.reasonNote is string && data.reasonNote.size() <= 1000)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('rejectionReason' in data) || data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        (!('reviewedBy' in data) || data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        (!('reviewedAt' in data) || data.reviewedAt == null || (data.reviewedAt is string && data.reviewedAt.size() <= 64)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidStaffAccountRequest(data) {
@@ -394,7 +420,7 @@ service cloud.firestore {
           'id', 'academicYearId', 'examId', 'examType', 'examTitle', 'classId', 'className',
           'sectionId', 'sectionName', 'subjectId', 'subjectName', 'subdivisionKey', 'examDate',
           'startTime', 'endTime', 'room', 'status', 'postponementReason', 'newExamDate',
-          'isPublished', 'isArchived', 'notes', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+          'isPublished', 'isArchived', 'notes', 'examMaterial', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.academicYearId is number &&
@@ -418,6 +444,7 @@ service cloud.firestore {
         data.isPublished is bool &&
         (!('isArchived' in data) || data.isArchived is bool) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('examMaterial' in data) || data.examMaterial == null || (data.examMaterial is string && data.examMaterial.size() <= 500)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
         (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
         data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
@@ -538,6 +565,243 @@ service cloud.firestore {
           isInquiryStudentOwner(get(/databases/$(database)/documents/private_inquiries/$(inquiryId)).data) ||
           isInquiryTeacherOwner(get(/databases/$(database)/documents/private_inquiries/$(inquiryId)).data)
         );
+    }
+
+    function isDailyStaffOwner(username) {
+      return isVerifiedUser() &&
+        username is string &&
+        username.size() >= 1 &&
+        username.size() <= 80 &&
+        exists(/databases/$(database)/documents/users/$(('staff_' + username))) &&
+        get(/databases/$(database)/documents/users/$(('staff_' + username))).data.linkedGoogleUid == request.auth.uid;
+    }
+
+    function isDailyStudentOwner(nationalId) {
+      return isVerifiedUser() &&
+        nationalId is string &&
+        nationalId.size() >= 2 &&
+        nationalId.size() <= 64 &&
+        exists(/databases/$(database)/documents/users/$(('student_' + nationalId))) &&
+        get(/databases/$(database)/documents/users/$(('student_' + nationalId))).data.linkedGoogleUid == request.auth.uid;
+    }
+
+    function isValidDailyEvalFormula(formula) {
+      return formula is map &&
+        formula.keys().hasAll(['mode', 'prepWeightPercent', 'generalWeightPercent']) &&
+        formula.keys().hasOnly(['mode', 'prepWeightPercent', 'generalWeightPercent']) &&
+        formula.mode in ['weighted_prep_general', 'equal_items'] &&
+        formula.prepWeightPercent is number && formula.prepWeightPercent >= 0 && formula.prepWeightPercent <= 100 &&
+        formula.generalWeightPercent is number && formula.generalWeightPercent >= 0 && formula.generalWeightPercent <= 100;
+    }
+
+    function isValidDailyEvaluationSettings(data) {
+      return data.keys().hasAll(['id', 'teacherUsername', 'scaleLevels', 'criteria', 'formula', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'teacherUsername', 'scaleLevels', 'criteria', 'formula', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.teacherUsername is string && data.teacherUsername.size() >= 2 && data.teacherUsername.size() <= 80 &&
+        data.scaleLevels is list && data.scaleLevels.size() >= 2 && data.scaleLevels.size() <= 12 &&
+        data.criteria is list && data.criteria.size() >= 1 && data.criteria.size() <= 20 &&
+        isValidDailyEvalFormula(data.formula) &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidDailyEvaluationSheet(data) {
+      return data.keys().hasAll([
+          'id', 'academicYearId', 'classId', 'className', 'sectionId', 'sectionName',
+          'subjectId', 'subjectName', 'semester', 'month', 'teacherUsername', 'teacherName',
+          'status', 'prepColumns', 'scaleLevelsSnapshot', 'criteriaSnapshot', 'formulaSnapshot',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'academicYearId', 'classId', 'className', 'sectionId', 'sectionName',
+          'subjectId', 'subjectName', 'semester', 'month', 'teacherUsername', 'teacherName',
+          'status', 'prepColumns', 'scaleLevelsSnapshot', 'criteriaSnapshot', 'formulaSnapshot',
+          'createdAt', 'updatedAt', 'approvedAt', 'approvedBy', 'publishedAt', 'publishedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.academicYearId is number &&
+        data.classId is number &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 120 &&
+        data.sectionId is number &&
+        data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 80 &&
+        data.subjectId is number &&
+        data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+        data.semester in ['sem1', 'sem2'] &&
+        data.month in ['m1', 'm2'] &&
+        data.teacherUsername is string && data.teacherUsername.size() >= 2 && data.teacherUsername.size() <= 80 &&
+        data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 200 &&
+        data.status in ['draft', 'approved', 'published'] &&
+        data.prepColumns is list && data.prepColumns.size() <= 60 &&
+        data.scaleLevelsSnapshot is list && data.scaleLevelsSnapshot.size() >= 2 && data.scaleLevelsSnapshot.size() <= 12 &&
+        data.criteriaSnapshot is list && data.criteriaSnapshot.size() >= 1 && data.criteriaSnapshot.size() <= 20 &&
+        isValidDailyEvalFormula(data.formulaSnapshot) &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64 &&
+        (!('approvedAt' in data) || data.approvedAt == null || (data.approvedAt is string && data.approvedAt.size() <= 64)) &&
+        (!('approvedBy' in data) || data.approvedBy == null || (data.approvedBy is string && data.approvedBy.size() <= 128)) &&
+        (!('publishedAt' in data) || data.publishedAt == null || (data.publishedAt is string && data.publishedAt.size() <= 64)) &&
+        (!('publishedBy' in data) || data.publishedBy == null || (data.publishedBy is string && data.publishedBy.size() <= 128));
+    }
+
+    function isValidDailyEvaluationEntry(data) {
+      return data.keys().hasAll([
+          'id', 'evaluationId', 'academicYearId', 'classId', 'sectionId', 'subjectId',
+          'semester', 'month', 'teacherUsername', 'studentId', 'studentNationalId',
+          'studentFullName', 'sheetStatus', 'prepRatings', 'generalRatings',
+          'teacherNote', 'noteVisibleToStudent', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'evaluationId', 'academicYearId', 'classId', 'className', 'sectionId', 'sectionName',
+          'subjectId', 'subjectName', 'semester', 'month', 'teacherUsername', 'teacherName',
+          'studentId', 'studentNationalId', 'studentFullName', 'sheetStatus', 'prepRatings',
+          'generalRatings', 'teacherNote', 'noteVisibleToStudent', 'updatedBy', 'updatedAt', 'publishedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.evaluationId) &&
+        data.academicYearId is number &&
+        data.classId is number &&
+        (!('className' in data) || (data.className is string && data.className.size() <= 120)) &&
+        data.sectionId is number &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() <= 80)) &&
+        data.subjectId is number &&
+        (!('subjectName' in data) || (data.subjectName is string && data.subjectName.size() <= 120)) &&
+        data.semester in ['sem1', 'sem2'] &&
+        data.month in ['m1', 'm2'] &&
+        data.teacherUsername is string && data.teacherUsername.size() >= 2 && data.teacherUsername.size() <= 80 &&
+        (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 200)) &&
+        data.studentId is number &&
+        data.studentNationalId is string && data.studentNationalId.size() >= 2 && data.studentNationalId.size() <= 64 &&
+        data.studentFullName is string && data.studentFullName.size() >= 1 && data.studentFullName.size() <= 200 &&
+        data.sheetStatus in ['draft', 'approved', 'published'] &&
+        data.prepRatings is map && data.prepRatings.keys().size() <= 60 &&
+        data.generalRatings is map && data.generalRatings.keys().size() <= 20 &&
+        data.teacherNote is string && data.teacherNote.size() <= 1000 &&
+        data.noteVisibleToStudent is bool &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64 &&
+        (!('publishedAt' in data) || data.publishedAt == null || (data.publishedAt is string && data.publishedAt.size() <= 64));
+    }
+
+    function isValidDailyEvaluationAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'evaluationId', 'academicYearId', 'classId', 'sectionId', 'subjectId',
+          'semester', 'month', 'action', 'actorUsername', 'actorName', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'evaluationId', 'academicYearId', 'classId', 'className', 'sectionId', 'sectionName',
+          'subjectId', 'subjectName', 'semester', 'month', 'action', 'actorUsername', 'actorName',
+          'summary', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.evaluationId) &&
+        data.academicYearId is number &&
+        data.classId is number &&
+        (!('className' in data) || (data.className is string && data.className.size() <= 120)) &&
+        data.sectionId is number &&
+        (!('sectionName' in data) || (data.sectionName is string && data.sectionName.size() <= 80)) &&
+        data.subjectId is number &&
+        (!('subjectName' in data) || (data.subjectName is string && data.subjectName.size() <= 120)) &&
+        data.semester in ['sem1', 'sem2'] &&
+        data.month in ['m1', 'm2'] &&
+        data.action in ['created', 'updated', 'approved', 'published'] &&
+        data.actorUsername is string && data.actorUsername.size() >= 1 && data.actorUsername.size() <= 80 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 200 &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 800 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
+    }
+
+    function isValidExamHallTemplate(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'code', 'frontLabel', 'sectors', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'code', 'frontLabel', 'notes', 'sectors', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 40 &&
+        data.frontLabel is string && data.frontLabel.size() >= 1 && data.frontLabel.size() <= 200 &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 600)) &&
+        data.sectors is list && data.sectors.size() >= 1 && data.sectors.size() <= 12 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 80 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidExamSeatingPlan(data) {
+      return data.keys().hasAll([
+          'id', 'academicYearId', 'examKind', 'examTitle', 'eligibleClassIds',
+          'participatingHallIds', 'hallSnapshots', 'seatNumberConfig', 'status',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'academicYearId', 'examKind', 'examId', 'examTitle', 'eligibleClassIds',
+          'participatingHallIds', 'hallSnapshots', 'occupiedSlotKeysByHall',
+          'seatNumberConfig', 'status', 'publishedAt', 'publishedBy',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.academicYearId is number &&
+        data.examKind in ['midyear', 'final'] &&
+        (!('examId' in data) || data.examId == null || data.examId is number) &&
+        data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 200 &&
+        data.eligibleClassIds is list && data.eligibleClassIds.size() <= 20 &&
+        data.participatingHallIds is list && data.participatingHallIds.size() <= 60 &&
+        data.hallSnapshots is map &&
+        (!('occupiedSlotKeysByHall' in data) || data.occupiedSlotKeysByHall == null || data.occupiedSlotKeysByHall is map) &&
+        data.seatNumberConfig is map &&
+        data.status in ['draft', 'published'] &&
+        (!('publishedAt' in data) || data.publishedAt == null || (data.publishedAt is string && data.publishedAt.size() <= 64)) &&
+        (!('publishedBy' in data) || data.publishedBy == null || (data.publishedBy is string && data.publishedBy.size() <= 128)) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
+        data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidExamSeatAssignment(data) {
+      return data.keys().hasAll([
+          'id', 'planId', 'academicYearId', 'examKind', 'examTitle', 'planStatus',
+          'studentId', 'studentNationalId', 'studentFullName', 'classId', 'className',
+          'sectionId', 'sectionName', 'hallId', 'hallName', 'sectorId', 'sectorName',
+          'columnId', 'columnName', 'benchId', 'benchNumber', 'seatIndex',
+          'seatSlotKey', 'examSeatNumber', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'planId', 'academicYearId', 'examKind', 'examTitle', 'planStatus',
+          'studentId', 'studentNationalId', 'studentFullName', 'classId', 'className',
+          'sectionId', 'sectionName', 'hallId', 'hallName', 'hallCode',
+          'sectorId', 'sectorName', 'columnId', 'columnName', 'benchId', 'benchNumber',
+          'seatIndex', 'seatSlotKey', 'examSeatNumber', 'isManualSeatNumber',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.planId) &&
+        data.academicYearId is number &&
+        data.examKind in ['midyear', 'final'] &&
+        data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 200 &&
+        data.planStatus in ['draft', 'published'] &&
+        data.studentId is number &&
+        data.studentNationalId is string && data.studentNationalId.size() >= 2 && data.studentNationalId.size() <= 64 &&
+        data.studentFullName is string && data.studentFullName.size() >= 1 && data.studentFullName.size() <= 200 &&
+        data.classId is number &&
+        data.className is string && data.className.size() >= 1 && data.className.size() <= 120 &&
+        data.sectionId is number &&
+        data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 80 &&
+        data.hallId is string && data.hallId.size() >= 1 && data.hallId.size() <= 128 &&
+        data.hallName is string && data.hallName.size() >= 1 && data.hallName.size() <= 160 &&
+        (!('hallCode' in data) || (data.hallCode is string && data.hallCode.size() <= 40)) &&
+        data.sectorId is string && data.sectorId.size() >= 1 && data.sectorId.size() <= 128 &&
+        data.sectorName is string && data.sectorName.size() >= 1 && data.sectorName.size() <= 120 &&
+        data.columnId is string && data.columnId.size() >= 1 && data.columnId.size() <= 128 &&
+        data.columnName is string && data.columnName.size() >= 1 && data.columnName.size() <= 120 &&
+        data.benchId is string && data.benchId.size() >= 1 && data.benchId.size() <= 128 &&
+        data.benchNumber is number && data.benchNumber >= 1 && data.benchNumber <= 200 &&
+        data.seatIndex is number && data.seatIndex >= 1 && data.seatIndex <= 20 &&
+        data.seatSlotKey is string && data.seatSlotKey.size() >= 5 && data.seatSlotKey.size() <= 250 &&
+        data.examSeatNumber is string && data.examSeatNumber.size() <= 64 &&
+        (!('isManualSeatNumber' in data) || data.isManualSeatNumber is bool) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
+        data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
     }
 
     // Connection test probe path (read-only health check)
@@ -893,6 +1157,106 @@ service cloud.firestore {
         )
       );
       allow update, delete: if false;
+    }
+
+    // Daily Evaluation Settings (teacher-owned customizable verbal scale, criteria, formula; admin read-only)
+    match /daily_evaluation_settings/{teacherUsername} {
+      allow get: if isValidId(teacherUsername) && (isAdmin() || isDailyStaffOwner(teacherUsername));
+      allow list: if isAdmin();
+      allow create, update: if isValidId(teacherUsername) && isDailyStaffOwner(teacherUsername) &&
+        isValidDailyEvaluationSettings(incoming()) &&
+        incoming().id == teacherUsername &&
+        incoming().teacherUsername == teacherUsername;
+      allow delete: if false;
+    }
+
+    // Daily Evaluation Sheets (teacher creates/edits/approves own; admin read-only audit; verified student reads published/approved)
+    match /daily_evaluations/{evalId} {
+      allow get: if isValidId(evalId) && (
+        isAdmin() ||
+        isDailyStaffOwner(existing().teacherUsername) ||
+        (isVerifiedUser() && existing().status in ['approved', 'published'])
+      );
+      allow list: if isAdmin() ||
+        isDailyStaffOwner(resource.data.teacherUsername) ||
+        (isVerifiedUser() && resource.data.status in ['approved', 'published']);
+      allow create: if isValidId(evalId) && isVerifiedUser() &&
+        isDailyStaffOwner(incoming().teacherUsername) &&
+        isValidDailyEvaluationSheet(incoming()) &&
+        incoming().id == evalId;
+      allow update: if isValidId(evalId) && isVerifiedUser() &&
+        isDailyStaffOwner(existing().teacherUsername) &&
+        incoming().teacherUsername == existing().teacherUsername &&
+        isValidDailyEvaluationSheet(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isValidId(evalId) && isVerifiedUser() && isDailyStaffOwner(existing().teacherUsername);
+    }
+
+    // Daily Student Evaluation Entries (strictly isolated: student reads ONLY own approved/published entries; teacher owns; admin read-only)
+    match /daily_evaluation_entries/{entryId} {
+      allow get: if isValidId(entryId) && (
+        isAdmin() ||
+        isDailyStaffOwner(existing().teacherUsername) ||
+        (existing().sheetStatus in ['approved', 'published'] && isDailyStudentOwner(existing().studentNationalId))
+      );
+      allow list: if isAdmin() ||
+        isDailyStaffOwner(resource.data.teacherUsername) ||
+        (resource.data.sheetStatus in ['approved', 'published'] && isDailyStudentOwner(resource.data.studentNationalId));
+      allow create: if isValidId(entryId) && isVerifiedUser() &&
+        isDailyStaffOwner(incoming().teacherUsername) &&
+        isValidDailyEvaluationEntry(incoming()) &&
+        incoming().id == entryId;
+      allow update: if isValidId(entryId) && isVerifiedUser() &&
+        isDailyStaffOwner(existing().teacherUsername) &&
+        incoming().teacherUsername == existing().teacherUsername &&
+        incoming().studentNationalId == existing().studentNationalId &&
+        isValidDailyEvaluationEntry(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isValidId(entryId) && isVerifiedUser() && isDailyStaffOwner(existing().teacherUsername);
+    }
+
+    // Daily Evaluation Immutable Audit Log
+    match /daily_evaluation_audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || isDailyStaffOwner(existing().actorUsername));
+      allow list: if isAdmin() || isDailyStaffOwner(resource.data.actorUsername);
+      allow create: if isValidId(logId) && isVerifiedUser() &&
+        isDailyStaffOwner(incoming().actorUsername) &&
+        isValidDailyEvaluationAuditLog(incoming()) &&
+        incoming().id == logId;
+      allow update, delete: if false;
+    }
+
+    // Exam Hall Templates (reusable designs; admins manage, verified users may read layout metadata)
+    match /exam_hall_templates/{hallId} {
+      allow get: if isValidId(hallId) && isVerifiedUser();
+      allow list: if isAdmin();
+      allow create: if isValidId(hallId) && isAdmin() && isValidExamHallTemplate(incoming()) && incoming().id == hallId;
+      allow update: if isValidId(hallId) && isAdmin() && isValidExamHallTemplate(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(hallId) && isAdmin();
+    }
+
+    // Exam Seating Plans (admin manages; verified students can read published plans only)
+    match /exam_seating_plans/{planId} {
+      allow get: if isValidId(planId) && isVerifiedUser() && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.status == 'published');
+      allow create: if isValidId(planId) && isAdmin() && isValidExamSeatingPlan(incoming()) && incoming().id == planId;
+      allow update: if isValidId(planId) && isAdmin() && isValidExamSeatingPlan(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(planId) && isAdmin();
+    }
+
+    // Exam Seat Assignments (admin manages all; student reads ONLY own published assignment; parents/guests strictly denied)
+    match /exam_seat_assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (
+        isAdmin() ||
+        (existing().planStatus == 'published' && isDailyStudentOwner(existing().studentNationalId))
+      );
+      allow list: if isAdmin() || (
+        resource.data.planStatus == 'published' &&
+        isDailyStudentOwner(resource.data.studentNationalId)
+      );
+      allow create: if isValidId(assignmentId) && isAdmin() && isValidExamSeatAssignment(incoming()) && incoming().id == assignmentId;
+      allow update: if isValidId(assignmentId) && isAdmin() && isValidExamSeatAssignment(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(assignmentId) && isAdmin();
     }
   }
 }

@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildExamMaterialSheetRows,
   buildExamScheduleConfigId,
   buildExamScheduleSubjectRows,
   calculateWeeklyPeriodTimes,
+  canEditExamMaterial,
   detectExamScheduleConflicts,
   detectWeeklyPublishConflicts,
   detectWeeklyScheduleConflict,
@@ -18,6 +20,7 @@ import {
   inferExamTypeFromName,
   isMonthlyExamForSchedule,
   normalizeExamInstructionsScopeKey,
+  normalizeExamMaterialInput,
   planConsecutiveWeeklySlots,
   planCopyWeeklyDaySlots,
   planCopyWeeklySectionSlots,
@@ -754,6 +757,72 @@ test('exam schedule instructions resolution, Firestore-safe IDs, and 4-column no
     ''
   );
 });
+
+test('exam material (syllabus) rules enforce admin-only editing, clean normalization, and 2-column sorted sheet rows', () => {
+  assert.equal(canEditExamMaterial('owner'), true);
+  assert.equal(canEditExamMaterial('supervisor'), true);
+  assert.equal(canEditExamMaterial('teacher'), false);
+  assert.equal(canEditExamMaterial('student'), false);
+  assert.equal(canEditExamMaterial(null), false);
+
+  assert.equal(normalizeExamMaterialInput('  الفصل الأول والفصل الثاني  '), 'الفصل الأول والفصل الثاني');
+  assert.equal(normalizeExamMaterialInput(null), '');
+  assert.equal(normalizeExamMaterialInput('أ'.repeat(600)).length, 500);
+
+  const rows = buildExamMaterialSheetRows([
+    {
+      id: 'ex_2',
+      academicYearId: 1,
+      examType: 'monthly',
+      examTitle: 'امتحان الشهر الأول',
+      classId: 1,
+      className: 'الرابع العلمي',
+      sectionId: 1,
+      sectionName: 'أ',
+      subjectId: 2,
+      subjectName: 'الرياضيات',
+      examDate: '2026-12-12',
+      startTime: '08:30',
+      endTime: '10:00',
+      status: 'scheduled',
+      isPublished: true,
+      examMaterial: '  الفصل الأول والفصل الثاني  ',
+      updatedBy: 'admin',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'ex_1',
+      academicYearId: 1,
+      examType: 'monthly',
+      examTitle: 'امتحان الشهر الأول',
+      classId: 1,
+      className: 'الرابع العلمي',
+      sectionId: 1,
+      sectionName: 'أ',
+      subjectId: 1,
+      subjectName: 'اللغة العربية — القواعد',
+      examDate: '2026-12-10',
+      startTime: '08:30',
+      endTime: '10:00',
+      status: 'scheduled',
+      isPublished: true,
+      examMaterial: '',
+      updatedBy: 'admin',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    },
+  ]);
+
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].subjectName, 'اللغة العربية — القواعد');
+  assert.equal(rows[0].hasDefinedMaterial, false);
+  assert.equal(rows[0].examMaterial, '');
+  assert.equal(rows[1].subjectName, 'الرياضيات');
+  assert.equal(rows[1].hasDefinedMaterial, true);
+  assert.equal(rows[1].examMaterial, 'الفصل الأول والفصل الثاني');
+});
+
 
 
 

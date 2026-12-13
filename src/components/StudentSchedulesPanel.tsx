@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Armchair,
+  BookOpen,
   CalendarRange,
   Download,
   ImageDown,
@@ -32,7 +34,9 @@ import type {
   WeeklyScheduleConfig,
   WeeklyScheduleEntry,
 } from '../types/school.ts';
+import { ExamMaterialSheet } from './ExamMaterialSheet.tsx';
 import { OfficialSheetHeader, PrincipalSignature } from './ReportCard.tsx';
+import { StudentExamSeatingPanel } from './StudentExamSeatingPanel.tsx';
 import { ResponsiveSheetFrame } from './ui/ResponsiveSheetFrame.tsx';
 
 interface StudentSchedulesFullViewProps {
@@ -41,7 +45,7 @@ interface StudentSchedulesFullViewProps {
   settings: SchoolSettings;
   weeklySchedules: WeeklyScheduleEntry[];
   examSchedules: ExamScheduleEntry[];
-  initialSubTab?: 'weekly' | 'exams';
+  initialSubTab?: 'weekly' | 'exams' | 'seating';
   onBackHome?: () => void;
 }
 
@@ -54,7 +58,8 @@ export function StudentSchedulesFullView({
   initialSubTab = 'weekly',
   onBackHome,
 }: StudentSchedulesFullViewProps) {
-  const [subTab, setSubTab] = useState<'weekly' | 'exams'>(initialSubTab);
+  const [subTab, setSubTab] = useState<'weekly' | 'exams' | 'seating'>(initialSubTab);
+  const [examViewMode, setExamViewMode] = useState<'timetable' | 'material'>('timetable');
   const [weeklyConfigs, setWeeklyConfigs] = useState<WeeklyScheduleConfig[]>([]);
   const [examConfigs, setExamConfigs] = useState<ExamScheduleConfig[]>([]);
   const [selectedExamTitle, setSelectedExamTitle] = useState<string>('');
@@ -182,7 +187,12 @@ export function StudentSchedulesFullView({
     if (!printSheetRef.current) return;
     setExportingType('pdf');
     try {
-      const kindName = subTab === 'weekly' ? 'الجدول-الأسبوعي' : 'جدول-الامتحانات';
+      const kindName =
+        subTab === 'weekly'
+          ? 'الجدول-الأسبوعي'
+          : examViewMode === 'material'
+            ? `مادة-الامتحان-${activeExamTitle || 'الامتحانات'}`
+            : `جدول-${activeExamTitle || 'الامتحانات'}`;
       await exportElementsAsPdf(
         [printSheetRef.current],
         `${kindName}-${session.className}-شعبة-${session.sectionName}.pdf`,
@@ -197,7 +207,12 @@ export function StudentSchedulesFullView({
     if (!printSheetRef.current) return;
     setExportingType('png');
     try {
-      const kindName = subTab === 'weekly' ? 'الجدول-الأسبوعي' : 'جدول-الامتحانات';
+      const kindName =
+        subTab === 'weekly'
+          ? 'الجدول-الأسبوعي'
+          : examViewMode === 'material'
+            ? `مادة-الامتحان-${activeExamTitle || 'الامتحانات'}`
+            : `جدول-${activeExamTitle || 'الامتحانات'}`;
       await exportElementsAsPngFiles(
         [printSheetRef.current],
         `${kindName}-${session.className}-شعبة-${session.sectionName}`
@@ -250,7 +265,9 @@ export function StudentSchedulesFullView({
               type="button"
               role="tab"
               aria-selected={subTab === 'exams'}
-              onClick={() => setSubTab('exams')}
+              onClick={() => {
+                setSubTab('exams');
+              }}
               className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
                 subTab === 'exams'
                   ? 'bg-[#0B1F3A] text-white'
@@ -259,52 +276,91 @@ export function StudentSchedulesFullView({
             >
               جدول الامتحانات ({studentExams.length})
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'seating'}
+              onClick={() => setSubTab('seating')}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                subTab === 'seating'
+                  ? 'bg-[#C59B27] text-[#0B1F3A]'
+                  : 'text-slate-600 hover:text-[#0B1F3A]'
+              }`}
+            >
+              <Armchair className="w-3.5 h-3.5" />
+              <span>أماكن الجلوس</span>
+            </button>
           </div>
 
-          {subTab === 'exams' && examTitleOptions.length > 1 && (
-            <select
-              aria-label="اختيار جدول الامتحان"
-              value={activeExamTitle}
-              onChange={(e) => setSelectedExamTitle(e.target.value)}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-extrabold text-[#0B1F3A]"
+          {subTab === 'exams' && examTitleOptions.length > 0 && (
+            <div
+              role="tablist"
+              aria-label="عرض جدول الامتحان أو مادة الامتحان"
+              className="inline-flex flex-wrap p-1 rounded-xl bg-amber-50 border border-amber-200 max-w-full"
             >
-              {examTitleOptions.map((title) => (
-                <option key={title} value={title}>
-                  {title}
-                </option>
-              ))}
-            </select>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={examViewMode === 'timetable'}
+                onClick={() => setExamViewMode('timetable')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                  examViewMode === 'timetable'
+                    ? 'bg-[#0B1F3A] text-white'
+                    : 'text-[#0B1F3A] hover:bg-amber-100'
+                }`}
+              >
+                جدول المواعيد
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={examViewMode === 'material'}
+                onClick={() => setExamViewMode('material')}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                  examViewMode === 'material'
+                    ? 'bg-[#C59B27] text-[#0B1F3A]'
+                    : 'text-[#0B1F3A] hover:bg-amber-100'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>مادة الامتحان</span>
+              </button>
+            </div>
           )}
 
-          <button
-            type="button"
-            disabled={exportingType !== null}
-            onClick={() => void handlePrint()}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
-          >
-            <Printer className="w-4 h-4 text-[#C59B27]" />
-            <span>{exportingType === 'print' ? 'جاري التحضير...' : 'طباعة A4'}</span>
-          </button>
+          {subTab !== 'seating' && (
+            <>
+              <button
+                type="button"
+                disabled={exportingType !== null}
+                onClick={() => void handlePrint()}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
+              >
+                <Printer className="w-4 h-4 text-[#C59B27]" />
+                <span>{exportingType === 'print' ? 'جاري التحضير...' : 'طباعة A4'}</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={exportingType !== null}
-            onClick={() => void handleDownloadPdf()}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] text-xs font-extrabold rounded-xl cursor-pointer disabled:opacity-60"
-          >
-            <Download className="w-4 h-4" />
-            <span>{exportingType === 'pdf' ? 'جاري الحفظ...' : 'حفظ PDF'}</span>
-          </button>
+              <button
+                type="button"
+                disabled={exportingType !== null}
+                onClick={() => void handleDownloadPdf()}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] text-xs font-extrabold rounded-xl cursor-pointer disabled:opacity-60"
+              >
+                <Download className="w-4 h-4" />
+                <span>{exportingType === 'pdf' ? 'جاري الحفظ...' : 'حفظ PDF'}</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={exportingType !== null}
-            onClick={() => void handleDownloadPng()}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-[#0B1F3A] text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
-          >
-            <ImageDown className="w-4 h-4 text-[#1E4E8C]" />
-            <span>{exportingType === 'png' ? 'جاري الحفظ...' : 'حفظ صورة'}</span>
-          </button>
+              <button
+                type="button"
+                disabled={exportingType !== null}
+                onClick={() => void handleDownloadPng()}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-[#0B1F3A] text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
+              >
+                <ImageDown className="w-4 h-4 text-[#1E4E8C]" />
+                <span>{exportingType === 'png' ? 'جاري الحفظ...' : 'حفظ صورة'}</span>
+              </button>
+            </>
+          )}
 
           {onBackHome && (
             <button
@@ -352,6 +408,62 @@ export function StudentSchedulesFullView({
         </div>
       )}
 
+      {/* Per-Exam Schedule & Paired "مادة الامتحان" Bar */}
+      {subTab === 'exams' && examTitleOptions.length > 0 && (
+        <div className="no-print bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 space-y-2.5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-[#0B1F3A]">
+              الجداول الامتحانية المنشورة ({examTitleOptions.length}) — اختر الجدول أو اضغط «مادة الامتحان» لكل امتحان:
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {examTitleOptions.map((title) => {
+              const isActive = title === activeExamTitle;
+              return (
+                <div
+                  key={title}
+                  className={`inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border transition-colors ${
+                    isActive
+                      ? 'bg-slate-100 border-[#0B1F3A]/40'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedExamTitle(title);
+                      setExamViewMode('timetable');
+                    }}
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                      isActive && examViewMode === 'timetable'
+                        ? 'bg-[#0B1F3A] text-white'
+                        : 'text-[#0B1F3A] hover:bg-white'
+                    }`}
+                  >
+                    {title}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedExamTitle(title);
+                      setExamViewMode('material');
+                    }}
+                    className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                      isActive && examViewMode === 'material'
+                        ? 'bg-[#C59B27] text-[#0B1F3A]'
+                        : 'bg-amber-50 text-[#0B1F3A] border border-amber-200 hover:bg-amber-100'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-[#9B7514]" />
+                    <span>مادة الامتحان</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Helpful notice when no published entries exist yet */}
       {subTab === 'weekly' && studentWeekly.length === 0 && (
         <div className="no-print bg-amber-50/70 border border-amber-200 rounded-xl px-4 py-3 text-xs font-bold text-amber-950">
@@ -364,7 +476,14 @@ export function StudentSchedulesFullView({
         </div>
       )}
 
-      {/* Always-Visible Direct A4 Sheet Preview (Landscape for Weekly, Portrait for Exams) */}
+      {subTab === 'seating' ? (
+        <StudentExamSeatingPanel
+          session={session}
+          settings={settings}
+          selectedYearId={selectedYearId}
+        />
+      ) : (
+      /* Always-Visible Direct A4 Sheet Preview (Landscape for Weekly, Portrait for Exams) */
       <div className="bg-slate-200/70 border border-slate-300 rounded-2xl p-3 sm:p-5 print:p-0 print:bg-white print:border-none">
         <ResponsiveSheetFrame>
           {subTab === 'weekly' ? (
@@ -404,12 +523,12 @@ export function StudentSchedulesFullView({
                     </h3>
                   </div>
 
-                  <table className="w-full table-fixed border-collapse text-center text-sm">
+                  <table className="w-full table-fixed border-collapse text-center text-base">
                     <thead>
                       <tr className="bg-[#0B1F3A] text-white">
-                        <th className="w-24 p-2.5 border border-black font-extrabold">الحصة</th>
+                        <th className="w-28 p-3.5 border border-black text-base font-extrabold text-center">الحصة</th>
                         {WEEKDAYS_SUNDAY_TO_THURSDAY.map((day) => (
-                          <th key={day} className="p-2.5 border border-black font-extrabold">
+                          <th key={day} className="p-3.5 border border-black text-base font-extrabold text-center">
                             {DAY_OF_WEEK_LABELS[day]}
                           </th>
                         ))}
@@ -418,7 +537,7 @@ export function StudentSchedulesFullView({
                     <tbody>
                       {Array.from({ length: maxPeriods }, (_, idx) => idx + 1).map((period) => (
                         <tr key={period} className="odd:bg-white even:bg-slate-50/70">
-                          <td className="p-2.5 border border-black font-extrabold bg-slate-100 text-black tabular-nums">
+                          <td className="h-[74px] px-3 py-4 border border-black font-extrabold bg-slate-100 text-black text-base tabular-nums text-center">
                             الحصة {period}
                           </td>
                           {WEEKDAYS_SUNDAY_TO_THURSDAY.map((day) => {
@@ -426,7 +545,7 @@ export function StudentSchedulesFullView({
                             return (
                               <td
                                 key={day}
-                                className="p-2.5 border border-black align-middle font-bold text-black min-h-[44px]"
+                                className="h-[74px] px-3 py-4 border border-black align-middle font-extrabold text-black text-base sm:text-[17px] text-center"
                               >
                                 {slot ? slot.subjectName : ''}
                               </td>
@@ -449,6 +568,15 @@ export function StudentSchedulesFullView({
                 </div>
               </div>
             </div>
+          ) : examViewMode === 'material' ? (
+            <ExamMaterialSheet
+              sheetRef={printSheetRef}
+              settings={settings}
+              examTitle={activeExamTitle || 'الامتحانات'}
+              className={session.className}
+              sectionName={session.sectionName}
+              entries={displayedExams}
+            />
           ) : (
             <div
               ref={printSheetRef}
@@ -486,13 +614,13 @@ export function StudentSchedulesFullView({
                     </h3>
                   </div>
 
-                  <table className="w-full text-right border-collapse text-xs">
+                  <table className="w-full text-center border-collapse text-xs sm:text-sm">
                     <thead>
                       <tr className="bg-[#0B1F3A] text-white">
                         <th className="p-2.5 border border-black text-center w-12">ت</th>
-                        <th className="p-2.5 border border-black">المادة</th>
-                        <th className="p-2.5 border border-black w-36">التاريخ</th>
-                        <th className="p-2.5 border border-black">الملاحظات</th>
+                        <th className="p-2.5 border border-black text-center">المادة</th>
+                        <th className="p-2.5 border border-black text-center w-36">التاريخ</th>
+                        <th className="p-2.5 border border-black text-center">الملاحظات</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -508,18 +636,18 @@ export function StudentSchedulesFullView({
                       ) : (
                         displayedExams.map((ex, idx) => (
                           <tr key={ex.id} className="odd:bg-white even:bg-slate-50">
-                            <td className="p-2 border border-black text-center font-bold tabular-nums">
+                            <td className="p-2.5 border border-black text-center font-bold tabular-nums">
                               {idx + 1}
                             </td>
-                            <td className="p-2 border border-black font-extrabold">
+                            <td className="p-2.5 border border-black text-center font-extrabold">
                               {ex.subjectName}
                             </td>
-                            <td dir="ltr" className="p-2 border border-black font-mono text-right tabular-nums">
+                            <td dir="ltr" className="p-2.5 border border-black font-mono text-center tabular-nums">
                               {ex.status === 'postponed' && ex.newExamDate
                                 ? `${ex.newExamDate} (بدل ${ex.examDate})`
                                 : ex.examDate}
                             </td>
-                            <td className="p-2 border border-black">
+                            <td className="p-2.5 border border-black text-center">
                               {formatExamScheduleNotesCell(ex)}
                             </td>
                           </tr>
@@ -557,6 +685,7 @@ export function StudentSchedulesFullView({
           )}
         </ResponsiveSheetFrame>
       </div>
+      )}
     </div>
   );
 }

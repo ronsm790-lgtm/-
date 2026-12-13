@@ -1,5 +1,6 @@
 import { resolveFilenameFromContentDisposition } from './controlGrouping.ts';
 import { dispatchFirestoreApi, handleFirestoreDownload } from './firestoreBackend.ts';
+import { getLocalKvSync, removeLocalKv, setLocalKv } from './localDbCache.ts';
 
 const TOKEN_KEY = 'al_muntadhar_admin_token';
 
@@ -36,10 +37,11 @@ export function getAdminSessionToken(): string | null {
   try {
     return (
       window.localStorage.getItem(TOKEN_KEY) ||
-      window.sessionStorage.getItem(TOKEN_KEY)
+      window.sessionStorage.getItem(TOKEN_KEY) ||
+      getLocalKvSync<string>(TOKEN_KEY)
     );
   } catch {
-    return null;
+    return getLocalKvSync<string>(TOKEN_KEY);
   }
 }
 
@@ -48,12 +50,18 @@ export function setAdminSessionToken(token: string | null): void {
     if (token) {
       window.localStorage.setItem(TOKEN_KEY, token);
       window.sessionStorage.setItem(TOKEN_KEY, token);
+      setLocalKv(TOKEN_KEY, token);
     } else {
       window.localStorage.removeItem(TOKEN_KEY);
       window.sessionStorage.removeItem(TOKEN_KEY);
+      removeLocalKv(TOKEN_KEY);
     }
   } catch {
-    // ignore storage restriction
+    if (token) {
+      setLocalKv(TOKEN_KEY, token);
+    } else {
+      removeLocalKv(TOKEN_KEY);
+    }
   }
 }
 
@@ -81,10 +89,7 @@ export function isStaticHostingApiError(err: unknown): boolean {
 }
 
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const isServerAiEndpoint =
-    url.startsWith('/api/nazir-ai') || url.startsWith('/.netlify/functions/nazir-ai');
-
-  if (url.startsWith('/api/') && !isServerAiEndpoint) {
+  if (url.startsWith('/api/')) {
     return dispatchFirestoreApi<T>(url, options);
   }
 

@@ -53,6 +53,11 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  table th,
+  table td {
+    text-align: center;
+  }
 }
 
 /* Official A4 Iraqi School Report Card Proportions & Print Rules */

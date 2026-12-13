@@ -5,7 +5,6 @@ import {
   Clock,
   Eye,
   EyeOff,
-  KeyRound,
   Lock,
   Send,
   ShieldAlert,
@@ -39,12 +38,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     displayName?: string;
   } | null>(null);
 
-  // Manager/Owner secret code modal state
-  const [secretModalOpen, setSecretModalOpen] = useState(false);
-  const [rebindSecretCode, setRebindSecretCode] = useState('');
-  const [showSecretCode, setShowSecretCode] = useState(false);
-  const [secretModalError, setSecretModalError] = useState<string | null>(null);
-  const [ownerMaskedEmail, setOwnerMaskedEmail] = useState<string | null>(null);
+
 
   // Teacher/Supervisor admin approval request modal state
   const [teacherApprovalInfo, setTeacherApprovalInfo] = useState<{
@@ -69,8 +63,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
   const [error, setError] = useState<string | null>(null);
 
   const completePasswordAndGoogleLogin = async (
-    gAuth: { email: string; uid: string; idToken: string },
-    secretCode?: string
+    gAuth: { email: string; uid: string; idToken: string }
   ) => {
     const data = await apiFetch<{
       ok: boolean;
@@ -88,7 +81,6 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
         googleIdToken: gAuth.idToken,
         googleEmail: gAuth.email,
         googleUid: gAuth.uid,
-        ...(secretCode?.trim() ? { securityCode: secretCode.trim() } : {}),
       }),
     });
     if (data.sessionToken) {
@@ -96,7 +88,6 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     }
     setFirebaseIdToken(gAuth.idToken);
     if (data.admin) {
-      setSecretModalOpen(false);
       setTeacherApprovalInfo(null);
       onSuccess(data.admin);
       return;
@@ -115,7 +106,6 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     chosen: { email: string; uid: string; idToken: string; displayName?: string } | null
   ) => {
     if (err instanceof ApiError && err.data?.requiresTeacherApproval) {
-      setSecretModalOpen(false);
       setTeacherApprovalInfo({
         teacherUsername: String(err.data.teacherUsername || username.trim()),
         teacherFullName: String(err.data.teacherFullName || username.trim()),
@@ -125,14 +115,6 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
         role: String(err.data.role || 'teacher'),
       });
       setError(err.message);
-      return;
-    }
-    if (err instanceof ApiError && (err.data?.requiresSecretCodeModal || err.data?.requiresSecretCode)) {
-      setTeacherApprovalInfo(null);
-      setOwnerMaskedEmail(err.data.existingGoogleEmailMasked || null);
-      setSecretModalError(err.message || 'هذا الحساب مرتبط بحساب Google آخر.');
-      setSecretModalOpen(true);
-      setError(err.message || 'هذا الحساب مرتبط بحساب Google آخر. يرجى إدخال الرمز السري لإثبات هوية المدير.');
       return;
     }
     const msg = String(err?.message || '');
@@ -147,7 +129,6 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
 
   const runGoogleSelectAndComplete = async () => {
     setError(null);
-    setSecretModalError(null);
     setPendingNotice(null);
     setLoading(true);
     let chosen: { email: string; uid: string; idToken: string; displayName?: string } | null = null;
@@ -160,9 +141,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
         displayName: gRes.displayName,
       };
       setPendingGoogle(chosen);
-      setSecretModalOpen(false);
       setTeacherApprovalInfo(null);
-      setRebindSecretCode('');
       await completePasswordAndGoogleLogin(chosen);
     } catch (err: any) {
       handleLoginError(err, chosen);
@@ -174,7 +153,6 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    setSecretModalError(null);
     setPendingNotice(null);
     setLoading(true);
     let chosen: { email: string; uid: string; idToken: string; displayName?: string } | null = null;
@@ -191,37 +169,6 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     } catch (err: any) {
       setPendingNotice(null);
       handleLoginError(err, chosen);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleConfirmSecretModal = async (e: FormEvent) => {
-    e.preventDefault();
-    setSecretModalError(null);
-    setError(null);
-    if (!rebindSecretCode.trim()) {
-      setSecretModalError('يرجى إدخال الرمز السري الخاص لإثبات هوية المدير.');
-      return;
-    }
-    setLoading(true);
-    try {
-      let gAuth = pendingGoogle;
-      if (!gAuth) {
-        const gRes = await googleAdminGateSignIn();
-        gAuth = {
-          email: gRes.email,
-          uid: gRes.uid,
-          idToken: gRes.idToken,
-          displayName: gRes.displayName,
-        };
-        setPendingGoogle(gAuth);
-      }
-      await completePasswordAndGoogleLogin(gAuth, rebindSecretCode);
-    } catch (err: any) {
-      const msg = String(err?.message || 'الرمز السري غير صحيح.');
-      setSecretModalError(msg);
-      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -323,11 +270,9 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
                 value={username}
                 onChange={(e) => {
                   setUsername(e.target.value);
-                  setSecretModalOpen(false);
                   setTeacherApprovalInfo(null);
                   setFirstTimeGoogleStep(null);
                   setPendingGoogle(null);
-                  setRebindSecretCode('');
                 }}
                 placeholder="أدخل اسم المستخدم"
                 className="w-full min-h-[44px] px-4 py-2.5 pr-10 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-2 focus:outline-[#1E4E8C]/20 bg-white"
@@ -372,7 +317,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
             </div>
           </div>
 
-          {firstTimeGoogleStep && !secretModalOpen && (
+          {firstTimeGoogleStep && (
             <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 space-y-2.5">
               <div className="space-y-1">
                 <p className="text-xs font-extrabold text-[#0B1F3A]">
@@ -471,116 +416,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
         </div>
       </div>
 
-      {/* Dedicated Modal Dialog for Manager/Owner Identity Secret Code */}
-      {secretModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="owner-secret-modal-title"
-          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/75 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-white rounded-2xl border border-amber-300 shadow-2xl overflow-hidden">
-            <div className="bg-[#0B1F3A] text-white px-5 py-4 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <KeyRound className="w-5 h-5 text-[#C59B27]" />
-                <h2 id="owner-secret-modal-title" className="font-display text-sm sm:text-base font-extrabold">
-                  إثبات هوية المدير — تغيير ربط حساب Google
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSecretModalOpen(false)}
-                aria-label="إغلاق النافذة"
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <form onSubmit={handleConfirmSecretModal} className="p-5 space-y-4">
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1 leading-relaxed">
-                <p className="font-extrabold">
-                  هذا الحساب مرتبط مسبقاً بحساب Google آخر{ownerMaskedEmail ? ` (${ownerMaskedEmail})` : ''}.
-                </p>
-                <p>
-                  إذا كنت أنت المدير وتريد تغيير الربط تلقائياً إلى الحساب الجديد، يرجى إدخال <strong>الرمز السري الخاص</strong> أدناه.
-                </p>
-              </div>
-
-              {pendingGoogle && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                  <span className="text-slate-700">
-                    الحساب الجديد: <strong dir="ltr" className="font-mono text-[#0B1F3A]">{pendingGoogle.email}</strong>
-                  </span>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void runGoogleSelectAndComplete()}
-                    className="font-extrabold text-[#1E4E8C] hover:underline cursor-pointer"
-                  >
-                    اختيار حساب Google آخر
-                  </button>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="owner-rebind-secret-input"
-                  className="block text-xs font-extrabold text-[#0B1F3A]"
-                >
-                  الرمز السري الخاص للمدير
-                </label>
-                <div className="relative">
-                  <input
-                    id="owner-rebind-secret-input"
-                    type={showSecretCode ? 'text' : 'password'}
-                    autoComplete="off"
-                    dir="ltr"
-                    value={rebindSecretCode}
-                    onChange={(e) => setRebindSecretCode(e.target.value)}
-                    placeholder="أدخل الرمز السري الخاص هنا"
-                    className="w-full min-h-[44px] px-3 py-2.5 pl-11 pr-10 text-sm font-mono rounded-lg border border-slate-300 focus:border-[#1E4E8C] bg-white"
-                    autoFocus
-                    required
-                  />
-                  <KeyRound className="w-4 h-4 text-amber-700 absolute right-3 top-3.5 pointer-events-none" />
-                  <button
-                    type="button"
-                    onClick={() => setShowSecretCode((prev) => !prev)}
-                    aria-label={showSecretCode ? 'إخفاء الرمز السري' : 'إظهار الرمز السري'}
-                    className="absolute inset-y-0 left-0 px-3 flex items-center text-slate-500 hover:text-[#0B1F3A] cursor-pointer"
-                  >
-                    {showSecretCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              {secretModalError && (
-                <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-bold">
-                  {secretModalError}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setSecretModalOpen(false)}
-                  className="min-h-[42px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="min-h-[42px] px-5 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                >
-                  {loading ? 'جاري التحقق وتبديل الربط...' : 'تأكيد الرمز وتغيير الربط والدخول'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Teacher / Non-Owner Mismatch: Request Administration Approval Dialog */}
       {teacherApprovalInfo && (

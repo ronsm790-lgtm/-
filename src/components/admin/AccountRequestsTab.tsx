@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { onIdTokenChanged } from 'firebase/auth';
 import {
   CheckCircle2,
   Clock,
@@ -12,11 +13,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api.ts';
+import { auth, googleAdminGateSignIn } from '../../lib/firebase.ts';
 import { formatArabicRequestStatus, isSafeImageSource } from '../../lib/pwaAuthRules.ts';
 import {
   approveAccountChangeRequest,
+  getAccountRequestsAccessState,
   listAccountChangeRequests,
   rejectAccountChangeRequest,
+  type AccountRequestsAccessState,
 } from '../../lib/superAppService.ts';
 import type {
   AccountChangeRequest,
@@ -36,6 +40,8 @@ export function AccountRequestsTab({
   onPendingCountChanged,
 }: AccountRequestsTabProps) {
   const [sectionTab, setSectionTab] = useState<'students' | 'staff'>('students');
+  const [accessState, setAccessState] = useState<'checking' | AccountRequestsAccessState>('checking');
+  const [activatingGoogle, setActivatingGoogle] = useState(false);
   const [requests, setRequests] = useState<AccountChangeRequest[]>([]);
   const [staffRequests, setStaffRequests] = useState<StaffGoogleChangeRequest[]>([]);
   const [loading, setLoading] = useState(true);
@@ -51,8 +57,10 @@ export function AccountRequestsTab({
     setLoading(true);
     setError(null);
     try {
+      const currentAccess = await getAccountRequestsAccessState();
+      setAccessState(currentAccess);
       const [studentList, staffRes] = await Promise.all([
-        listAccountChangeRequests(),
+        currentAccess === 'ready' ? listAccountChangeRequests() : Promise.resolve([]),
         apiFetch<{ requests: StaffGoogleChangeRequest[] }>('/api/admin/teacher-google-requests').catch(
           () => ({ requests: [] })
         ),
@@ -72,7 +80,28 @@ export function AccountRequestsTab({
 
   useEffect(() => {
     void loadRequests();
+    const unsub = onIdTokenChanged(auth, () => {
+      void loadRequests();
+    });
+    return () => unsub();
   }, [loadRequests]);
+
+  const handleActivateGoogleSession = async () => {
+    setActivatingGoogle(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await googleAdminGateSignIn();
+      await loadRequests();
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (!msg.includes('popup-closed-by-user')) {
+        setError(msg || 'تعذر التحقق من حساب Google الإداري.');
+      }
+    } finally {
+      setActivatingGoogle(false);
+    }
+  };
 
   const handleApproveStudent = async (req: AccountChangeRequest) => {
     setBusyId(req.id);
@@ -384,6 +413,34 @@ export function AccountRequestsTab({
             })}
           </div>
         )
+      ) : accessState !== 'ready' ? (
+        <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-6 text-center space-y-3">
+          <p className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A]">
+            {accessState === 'unauthenticated'
+              ? 'مراجعة مستمسكات الطلبة تتطلب تأكيد جلسة Google الإدارية'
+              : 'الحساب المسجّل في Google حالياً غير مخول لعرض طلبات تغيير حسابات الطلبة'}
+          </p>
+          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+            {accessState === 'unauthenticated'
+              ? 'اضغط على الزر أدناه لتأكيد الدخول بحساب Google المعتمد للإدارة وعرض طلبات تغيير حسابات الطلبة ومستنداتهم الرسمية.'
+              : 'يرجى التبديل إلى حساب Google الإداري المعتمد للمدير أو المخول لعرض طلبات الطلبة والموافقة عليها.'}
+          </p>
+          <button
+            type="button"
+            disabled={activatingGoogle}
+            onClick={() => void handleActivateGoogleSession()}
+            className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1F3A] hover:bg-[#132f57] text-white text-xs sm:text-sm font-extrabold rounded-xl cursor-pointer disabled:opacity-60"
+          >
+            <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
+            <span>
+              {activatingGoogle
+                ? 'جاري فتح التحقق...'
+                : accessState === 'unauthenticated'
+                  ? 'تفعيل جلسة Google للمراجعة'
+                  : 'تبديل حساب Google الإداري'}
+            </span>
+          </button>
+        </div>
       ) : visibleStudentRequests.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
           لا توجد طلبات طلبة مطابقة للتصفية الحالية.
@@ -391,12 +448,11 @@ export function AccountRequestsTab({
       ) : (
         <div className="space-y-4">
           {visibleStudentRequests.map((req) => {
-            const safeIdUrl = isSafeImageSource(req.nationalIdImageUrl)
-              ? req.nationalIdImageUrl
-              : null;
-            const safeSelfieUrl = isSafeImageSource(req.selfieImageUrl)
-              ? req.selfieImageUrl
-              : null;
+            const rawIdUrl = req.nationalIdImageUrl || (req as any).idCardPhotoUrl || '';
+            const rawSelfieUrl = req.selfieImageUrl || (req as any).selfiePhotoUrl || '';
+            const displayNotes = req.notes || (req as any).reasonNote || '';
+            const safeIdUrl = isSafeImageSource(rawIdUrl) ? rawIdUrl : null;
+            const safeSelfieUrl = isSafeImageSource(rawSelfieUrl) ? rawSelfieUrl : null;
             const isPending = req.status === 'pending';
             const isBusy = busyId === req.id;
 
@@ -461,10 +517,10 @@ export function AccountRequestsTab({
                       </span>
                     </div>
                   )}
-                  {req.notes && (
+                  {displayNotes && (
                     <div>
                       <span className="text-slate-500 block">ملاحظات الطالب:</span>
-                      <span className="font-semibold text-slate-800 block mt-0.5">{req.notes}</span>
+                      <span className="font-semibold text-slate-800 block mt-0.5">{displayNotes}</span>
                     </div>
                   )}
                 </div>

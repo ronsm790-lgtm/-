@@ -225,7 +225,7 @@ export function AnnouncementsTab({
     setBody(a.body);
     setPublishDate(a.publishDate);
     setStatus(a.status);
-    setCategory(a.category || 'announcement');
+    setCategory((a.category as BroadcastCategory) || 'announcement');
     setAudienceMode(a.audienceMode || 'all');
     if (a.audienceMode === 'multi' && Array.isArray(a.audienceTargets)) {
       setMultiTargets(a.audienceTargets);

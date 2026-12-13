@@ -24,7 +24,7 @@
         "body": { "type": "string", "minLength": 0, "maxLength": 5000 },
         "status": { "type": "string", "enum": ["draft", "published", "archived"] },
         "publishDate": { "type": "string", "maxLength": 32 },
-        "category": { "type": "string", "enum": ["مهم", "تنبيه", "تنويه", "عاجل", "إعلان", "عطلة رسمية", "announcement", "admin_notice", "student_message", "alert", "news", "normal", "official_notice", "important_alert", "urgent", "exam", "activity"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
         "attachments": { "type": "array" },
         "voiceNote": { "type": ["object", "null"] },
         "authorRole": { "type": "string", "enum": ["owner", "supervisor", "teacher"] },
@@ -150,16 +150,20 @@
         "newGoogleUid": { "type": "string", "minLength": 4, "maxLength": 128 },
         "newGoogleEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
         "newGoogleDisplayName": { "type": "string", "maxLength": 200 },
+        "nationalIdImageUrl": { "type": "string", "minLength": 5, "maxLength": 900000 },
         "idCardPhotoUrl": { "type": "string", "minLength": 5, "maxLength": 900000 },
+        "selfieImageUrl": { "type": "string", "minLength": 5, "maxLength": 900000 },
         "selfiePhotoUrl": { "type": "string", "minLength": 5, "maxLength": 900000 },
+        "notes": { "type": "string", "maxLength": 1000 },
         "reasonNote": { "type": "string", "maxLength": 1000 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
         "reviewedAt": { "type": ["string", "null"], "maxLength": 64 },
         "reviewedBy": { "type": ["string", "null"], "maxLength": 128 },
         "rejectionReason": { "type": ["string", "null"], "maxLength": 500 }
       },
-      "required": ["id", "nationalId", "studentName", "newGoogleUid", "newGoogleEmail", "idCardPhotoUrl", "selfiePhotoUrl", "status"]
+      "required": ["id", "nationalId", "studentName", "newGoogleUid", "newGoogleEmail", "nationalIdImageUrl", "selfieImageUrl", "status"]
     },
     "StaffAccountRequest": {
       "title": "StaffAccountRequest",
@@ -370,6 +374,7 @@
         "isPublished": { "type": "boolean" },
         "isArchived": { "type": "boolean" },
         "notes": { "type": "string", "maxLength": 500 },
+        "examMaterial": { "type": ["string", "null"], "maxLength": 500 },
         "updatedBy": { "type": "string", "maxLength": 80 },
         "updatedByName": { "type": "string", "maxLength": 200 },
         "createdAt": { "type": "string", "maxLength": 64 },
@@ -453,6 +458,184 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "academicYearId", "importType", "fileHash", "fileName", "rowCount", "importedCount", "importedByUsername", "importedByName", "createdAt"]
+    },
+    "DailyEvaluationSettings": {
+      "title": "DailyEvaluationSettings",
+      "description": "Teacher-customizable default verbal grading scale, monthly general criteria, and calculation formula.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "teacherUsername": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "scaleLevels": { "type": "array" },
+        "criteria": { "type": "array" },
+        "formula": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "teacherUsername", "scaleLevels", "criteria", "formula", "updatedAt"]
+    },
+    "DailyEvaluationSheet": {
+      "title": "DailyEvaluationSheet",
+      "description": "Monthly daily evaluation sheet metadata per year, class, section, subject, semester, and month with immutable rubric snapshot and sequential prep columns.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "academicYearId": { "type": "integer" },
+        "classId": { "type": "integer" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": "integer" },
+        "sectionName": { "type": "string", "maxLength": 80 },
+        "subjectId": { "type": "integer" },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "semester": { "type": "string", "enum": ["sem1", "sem2"] },
+        "month": { "type": "string", "enum": ["m1", "m2"] },
+        "teacherUsername": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "teacherName": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["draft", "approved", "published"] },
+        "prepColumns": { "type": "array" },
+        "scaleLevelsSnapshot": { "type": "array" },
+        "criteriaSnapshot": { "type": "array" },
+        "formulaSnapshot": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "approvedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "approvedBy": { "type": ["string", "null"], "maxLength": 128 },
+        "publishedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "publishedBy": { "type": ["string", "null"], "maxLength": 128 }
+      },
+      "required": ["id", "academicYearId", "classId", "className", "sectionId", "sectionName", "subjectId", "subjectName", "semester", "month", "teacherUsername", "teacherName", "status", "prepColumns", "scaleLevelsSnapshot", "criteriaSnapshot", "formulaSnapshot", "createdAt", "updatedAt"]
+    },
+    "DailyStudentEvaluationEntry": {
+      "title": "DailyStudentEvaluationEntry",
+      "description": "Single student's monthly preparation and general monthly criteria ratings plus teacher note isolated per student.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "evaluationId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "academicYearId": { "type": "integer" },
+        "classId": { "type": "integer" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": "integer" },
+        "sectionName": { "type": "string", "maxLength": 80 },
+        "subjectId": { "type": "integer" },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "semester": { "type": "string", "enum": ["sem1", "sem2"] },
+        "month": { "type": "string", "enum": ["m1", "m2"] },
+        "teacherUsername": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "teacherName": { "type": "string", "maxLength": 200 },
+        "studentId": { "type": "integer" },
+        "studentNationalId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "studentFullName": { "type": "string", "maxLength": 200 },
+        "sheetStatus": { "type": "string", "enum": ["draft", "approved", "published"] },
+        "prepRatings": { "type": "object" },
+        "generalRatings": { "type": "object" },
+        "teacherNote": { "type": "string", "maxLength": 1000 },
+        "noteVisibleToStudent": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "publishedAt": { "type": ["string", "null"], "maxLength": 64 }
+      },
+      "required": ["id", "evaluationId", "academicYearId", "classId", "sectionId", "subjectId", "semester", "month", "teacherUsername", "studentId", "studentNationalId", "studentFullName", "sheetStatus", "prepRatings", "generalRatings", "teacherNote", "noteVisibleToStudent", "updatedBy", "updatedAt"]
+    },
+    "DailyEvaluationAuditLog": {
+      "title": "DailyEvaluationAuditLog",
+      "description": "Immutable audit trail recording creation, edits, approval, and publication of daily evaluation sheets.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "evaluationId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "academicYearId": { "type": "integer" },
+        "classId": { "type": "integer" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": "integer" },
+        "sectionName": { "type": "string", "maxLength": 80 },
+        "subjectId": { "type": "integer" },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "semester": { "type": "string", "enum": ["sem1", "sem2"] },
+        "month": { "type": "string", "enum": ["m1", "m2"] },
+        "action": { "type": "string", "enum": ["created", "updated", "approved", "published"] },
+        "actorUsername": { "type": "string", "maxLength": 80 },
+        "actorName": { "type": "string", "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "evaluationId", "academicYearId", "classId", "sectionId", "subjectId", "semester", "month", "action", "actorUsername", "actorName", "summary", "createdAt"]
+    },
+    "ExamHallTemplate": {
+      "title": "ExamHallTemplate",
+      "description": "Reusable interactive exam hall blueprint containing editable sectors, columns (السرر), benches (الرحلات), and per-bench seat counts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "frontLabel": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "sectors": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "code", "frontLabel", "sectors", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ExamSeatingPlan": {
+      "title": "ExamSeatingPlan",
+      "description": "Exam seating plan bound to academicYearId and examKind (midyear for 4/5/6, final for 4/5) with immutable per-exam hall snapshots.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "academicYearId": { "type": "integer" },
+        "examKind": { "type": "string", "enum": ["midyear", "final"] },
+        "examId": { "type": ["integer", "null"] },
+        "examTitle": { "type": "string", "maxLength": 200 },
+        "eligibleClassIds": { "type": "array" },
+        "participatingHallIds": { "type": "array" },
+        "hallSnapshots": { "type": "object" },
+        "occupiedSlotKeysByHall": { "type": "object" },
+        "seatNumberConfig": { "type": "object" },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "publishedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "publishedBy": { "type": ["string", "null"], "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "academicYearId", "examKind", "examTitle", "eligibleClassIds", "participatingHallIds", "hallSnapshots", "seatNumberConfig", "status", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "ExamSeatAssignment": {
+      "title": "ExamSeatAssignment",
+      "description": "Student seat assignment inside an exam seating plan with hall, sector, column, bench, seat index, and unique exam seat number.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "planId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "academicYearId": { "type": "integer" },
+        "examKind": { "type": "string", "enum": ["midyear", "final"] },
+        "examTitle": { "type": "string", "maxLength": 200 },
+        "planStatus": { "type": "string", "enum": ["draft", "published"] },
+        "studentId": { "type": "integer" },
+        "studentNationalId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "studentFullName": { "type": "string", "maxLength": 200 },
+        "classId": { "type": "integer" },
+        "className": { "type": "string", "maxLength": 120 },
+        "sectionId": { "type": "integer" },
+        "sectionName": { "type": "string", "maxLength": 80 },
+        "hallId": { "type": "string", "maxLength": 128 },
+        "hallName": { "type": "string", "maxLength": 160 },
+        "hallCode": { "type": "string", "maxLength": 40 },
+        "sectorId": { "type": "string", "maxLength": 128 },
+        "sectorName": { "type": "string", "maxLength": 120 },
+        "columnId": { "type": "string", "maxLength": 128 },
+        "columnName": { "type": "string", "maxLength": 120 },
+        "benchId": { "type": "string", "maxLength": 128 },
+        "benchNumber": { "type": "integer" },
+        "seatIndex": { "type": "integer" },
+        "seatSlotKey": { "type": "string", "maxLength": 250 },
+        "examSeatNumber": { "type": "string", "maxLength": 64 },
+        "isManualSeatNumber": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "planId", "academicYearId", "examKind", "examTitle", "planStatus", "studentId", "studentNationalId", "studentFullName", "classId", "className", "sectionId", "sectionName", "hallId", "hallName", "sectorId", "sectorName", "columnId", "columnName", "benchId", "benchNumber", "seatIndex", "seatSlotKey", "examSeatNumber", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -543,6 +726,34 @@
     "/import_file_history/{historyId}": {
       "schema": { "$ref": "#/entities/ImportFileRecord" },
       "description": "Immutable upload fingerprint registry used to detect duplicate Excel/CSV imports."
+    },
+    "/daily_evaluation_settings/{teacherUsername}": {
+      "schema": { "$ref": "#/entities/DailyEvaluationSettings" },
+      "description": "Teacher-customizable default verbal scale, monthly general criteria, and calculation formula."
+    },
+    "/daily_evaluations/{evalId}": {
+      "schema": { "$ref": "#/entities/DailyEvaluationSheet" },
+      "description": "Monthly daily evaluation sheets with sequential preparation columns and rubric snapshots."
+    },
+    "/daily_evaluation_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/DailyStudentEvaluationEntry" },
+      "description": "Per-student monthly daily evaluation ratings and published teacher notes."
+    },
+    "/daily_evaluation_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/DailyEvaluationAuditLog" },
+      "description": "Immutable audit trail for creation, editing, approval, and publication of daily evaluations."
+    },
+    "/exam_hall_templates/{hallId}": {
+      "schema": { "$ref": "#/entities/ExamHallTemplate" },
+      "description": "Reusable exam hall designs with sectors, columns, benches, and per-bench seat capacities."
+    },
+    "/exam_seating_plans/{planId}": {
+      "schema": { "$ref": "#/entities/ExamSeatingPlan" },
+      "description": "Per-exam seating plans with immutable hall snapshots and publishing controls."
+    },
+    "/exam_seat_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/ExamSeatAssignment" },
+      "description": "Student seat placements and unique exam seat numbers isolated strictly per student on inquiry."
     }
   }
 }

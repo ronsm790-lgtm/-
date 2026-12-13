@@ -1,0 +1,119 @@
+import type { RefObject } from 'react';
+import { buildExamMaterialSheetRows } from '../lib/scheduleRules.ts';
+import type { ExamScheduleEntry, SchoolSettings } from '../types/school.ts';
+import { OfficialSheetHeader, PrincipalSignature } from './ReportCard.tsx';
+
+interface ExamMaterialSheetProps {
+  sheetRef?: RefObject<HTMLDivElement | null>;
+  settings: SchoolSettings;
+  examTitle: string;
+  className: string;
+  sectionName?: string | null;
+  entries: ExamScheduleEntry[];
+}
+
+export function ExamMaterialSheet({
+  sheetRef,
+  settings,
+  examTitle,
+  className,
+  sectionName,
+  entries,
+}: ExamMaterialSheetProps) {
+  const rows = buildExamMaterialSheetRows(entries);
+  const scopeText = sectionName ? `${className} — شعبة ${sectionName}` : `${className} — كل الشعب`;
+
+  return (
+    <div
+      ref={sheetRef}
+      dir="rtl"
+      className="print-sheet a4-sheet mx-auto border-2 border-black p-5 print:p-3 shadow-md bg-white text-black flex flex-col"
+    >
+      <div className="border border-black p-5 print:p-3 flex-1 flex flex-col justify-between gap-4">
+        <div className="space-y-4">
+          <OfficialSheetHeader
+            compact
+            republicHeader={settings.republicHeader}
+            ministryHeader={settings.ministryHeader}
+            directorate={settings.directorate}
+            schoolName={settings.schoolName}
+            emblemUrl={settings.emblemUrl}
+            metaItems={[
+              <span key="exam" className="font-extrabold text-black">
+                الامتحان: {examTitle || 'الامتحانات'}
+              </span>,
+              <span key="scope" className="font-bold text-black">
+                {scopeText}
+              </span>,
+              <span key="year" className="font-semibold text-black">
+                العام الدراسي:{' '}
+                <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+                  {settings.academicYear}
+                </span>
+              </span>,
+            ]}
+          />
+
+          <div className="text-center border-b-2 border-[#0B1F3A] pb-2.5 space-y-1">
+            <h3 className="font-display text-lg sm:text-xl font-extrabold text-[#0B1F3A]">
+              مادة الامتحان — {examTitle || 'الامتحانات'}
+            </h3>
+            <p className="text-xs font-bold text-neutral-700">
+              بيان مفصل بالمواد الدراسية والأجزاء الداخلة في الامتحان ({scopeText})
+            </p>
+          </div>
+
+          <table className="w-full text-center border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr className="bg-[#0B1F3A] text-white">
+                <th className="w-[34%] p-3 border border-black text-center font-extrabold">
+                  المادة
+                </th>
+                <th className="w-[66%] p-3 border border-black text-center font-extrabold">
+                  المادة الداخلة في الامتحان
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={2}
+                    className="p-8 border border-black text-center text-neutral-500 font-semibold"
+                  >
+                    لا توجد مواد مسجلة لهذا الامتحان حالياً.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => (
+                  <tr key={row.id} className="odd:bg-white even:bg-slate-50/80">
+                    <td className="p-3 border border-black text-center font-extrabold text-[#0B1F3A] align-middle">
+                      {row.subjectName}
+                    </td>
+                    <td className="p-3 border border-black text-center align-middle whitespace-pre-line leading-relaxed">
+                      {row.hasDefinedMaterial ? (
+                        <span className="font-bold text-black">{row.examMaterial}</span>
+                      ) : (
+                        <span className="text-neutral-500 font-medium">لم تُحدد المادة بعد</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="pt-3 border-t border-black flex items-end justify-between gap-4">
+          <div className="space-y-1 text-[11px] text-neutral-700 font-semibold">
+            <p>{settings.footerText}</p>
+            <p className="tabular-nums">
+              تاريخ الإصدار: {new Date().toLocaleDateString('ar-IQ')}
+            </p>
+          </div>
+          <PrincipalSignature compact />
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
+  Armchair,
+  ClipboardCheck,
   FileSpreadsheet,
   GraduationCap,
   Layers,
@@ -12,17 +14,27 @@ import type {
   AdminUser,
   Exam,
   SchoolClass,
+  SchoolSettings,
   Section,
+  Student,
   Subject,
 } from '../../types/school.ts';
 import { ControlTab } from './ControlTab.tsx';
+import { DailyEvaluationTab } from './DailyEvaluationTab.tsx';
+import { ExamSeatingTab } from './ExamSeatingTab.tsx';
 import { GradesTab } from './GradesTab.tsx';
 import { GroupResultsTab } from './GroupResultsTab.tsx';
 import { ObjectionsTab } from './ObjectionsTab.tsx';
-import { SectionIconBadge } from './SectionIconBadge.tsx';
 import { VoiceGradeWorkspace } from './VoiceGradeWorkspace.tsx';
 
-export type GradesHubSubTab = 'control' | 'grades' | 'voice' | 'group_results' | 'objections';
+export type GradesHubSubTab =
+  | 'control'
+  | 'grades'
+  | 'daily_evaluation'
+  | 'voice'
+  | 'group_results'
+  | 'exam_seating'
+  | 'objections';
 
 interface GradesHubTabProps {
   currentAdmin: AdminUser;
@@ -30,6 +42,8 @@ interface GradesHubTabProps {
   sections: Section[];
   subjects: Subject[];
   exams: Exam[];
+  students?: Student[];
+  settings?: SchoolSettings;
   selectedYearId: number | null;
   selectedYear: AcademicYear | null;
   syncVersion?: number;
@@ -46,6 +60,8 @@ export function GradesHubTab({
   sections,
   subjects,
   exams,
+  students = [],
+  settings,
   selectedYearId,
   selectedYear,
   syncVersion = 0,
@@ -71,8 +87,8 @@ export function GradesHubTab({
       currentAdmin.permissions.manageGrades);
 
   const defaultTab: GradesHubSubTab = isTeacher
-    ? initialSubTab === 'voice'
-      ? 'voice'
+    ? initialSubTab === 'voice' || initialSubTab === 'daily_evaluation'
+      ? initialSubTab
       : 'grades'
     : initialSubTab || (canManageControl ? 'control' : 'grades');
 
@@ -80,7 +96,12 @@ export function GradesHubTab({
 
   useEffect(() => {
     if (initialSubTab) {
-      if (isTeacher && initialSubTab !== 'grades' && initialSubTab !== 'voice') {
+      if (
+        isTeacher &&
+        initialSubTab !== 'grades' &&
+        initialSubTab !== 'daily_evaluation' &&
+        initialSubTab !== 'voice'
+      ) {
         setSubTab('grades');
       } else {
         setSubTab(initialSubTab);
@@ -113,6 +134,12 @@ export function GradesHubTab({
       visible: true,
     },
     {
+      id: 'daily_evaluation',
+      label: 'التقييم اليومي',
+      icon: ClipboardCheck,
+      visible: isTeacher || currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor',
+    },
+    {
       id: 'voice',
       label: 'الإدخال الصوتي',
       icon: Mic,
@@ -123,6 +150,12 @@ export function GradesHubTab({
       label: 'قوائم الطلاب والبطاقات',
       icon: Layers,
       visible: !isTeacher,
+    },
+    {
+      id: 'exam_seating',
+      label: 'أماكن الجلوس',
+      icon: Armchair,
+      visible: !isTeacher && Boolean(settings),
     },
     {
       id: 'objections',
@@ -137,20 +170,21 @@ export function GradesHubTab({
 
   return (
     <div className="space-y-4">
-      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <SectionIconBadge icon={GraduationCap} tone="navy" />
-          <div>
-            <h2 className="font-display text-lg font-bold text-[#0B1F3A]">
-              منظومة الدرجات الشاملة والكنترول
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              إدارة موحدة للكنترول الورقي والباركود، رصد الدرجات اليدوي والصوتي، قوائم النتائج، والاعتراضات.
-            </p>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-4 flex flex-col gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
+            <GraduationCap className="w-4 h-4" />
           </div>
+          <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A] dark:text-white">
+            منظومة الدرجات والكنترول
+          </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="أقسام منظومة الدرجات">
+        <div
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 w-fit max-w-full"
+          role="tablist"
+          aria-label="أقسام منظومة الدرجات"
+        >
           {visibleTabs.map((t) => {
             const Icon = t.icon;
             const active = subTab === t.id;
@@ -161,16 +195,16 @@ export function GradesHubTab({
                 role="tab"
                 aria-selected={active}
                 onClick={() => handleSelectSubTab(t.id)}
-                className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                className={`min-h-[40px] inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    ? 'bg-[#0B1F3A] text-white shadow-sm'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700'
                 }`}
               >
-                <Icon className={`w-4 h-4 sm:w-5 sm:h-5 ${active ? 'text-[#C59B27]' : 'text-slate-600'}`} />
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#C59B27]' : 'text-slate-500 dark:text-slate-400'}`} />
                 <span>{t.label}</span>
                 {t.badge !== undefined && (
-                  <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-bold tabular-nums">
                     {t.badge}
                   </span>
                 )}
@@ -208,6 +242,18 @@ export function GradesHubTab({
         />
       )}
 
+      {subTab === 'daily_evaluation' && (
+        <DailyEvaluationTab
+          currentAdmin={currentAdmin}
+          classes={classes}
+          sections={sections}
+          subjects={subjects}
+          students={students}
+          selectedYearId={selectedYearId}
+          selectedYearLabel={selectedYear?.name}
+        />
+      )}
+
       {subTab === 'voice' && (
         <VoiceGradeWorkspace
           currentAdmin={currentAdmin}
@@ -228,6 +274,17 @@ export function GradesHubTab({
           sections={sections}
           subjects={subjects}
           exams={exams}
+        />
+      )}
+
+      {subTab === 'exam_seating' && !isTeacher && settings && (
+        <ExamSeatingTab
+          currentAdmin={currentAdmin}
+          classes={classes}
+          sections={sections}
+          students={students}
+          selectedYearId={selectedYearId}
+          settings={settings}
         />
       )}
 
