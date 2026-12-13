@@ -8,7 +8,17 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, firestoreCommitOfflineSafe, isClientOffline } from './firebase.ts';
+import {
+  auth,
+  db,
+  firestoreCommitOfflineSafe,
+  handleFirestoreError,
+  isClientOffline,
+  isFirestoreOfflineError,
+  OperationType,
+  sanitizeForFirestore,
+  waitForFirebaseAuthUser,
+} from './firebase.ts';
 import {
   getLocalCacheEpoch,
   getLocalKvSync,
@@ -373,12 +383,16 @@ export async function upsertWeeklyScheduleSlot(params: {
   saveOfflineWeeklySchedules(next);
   dispatchScheduleEvent(WEEKLY_EVENT);
 
-  if (auth.currentUser) {
+  const user = await waitForFirebaseAuthUser(1500);
+  if (user || !isClientOffline()) {
     try {
-      await firestoreCommitOfflineSafe(setDoc(doc(db, 'weekly_schedules', id), saved));
-      bumpSyncMetaSection('schedules');
-    } catch {
-      // Offline / local fallback remains active
+      const clean = sanitizeForFirestore(saved);
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'weekly_schedules', id), clean, { merge: true }));
+      await bumpSyncMetaSection('schedules');
+    } catch (err) {
+      if (!isFirestoreOfflineError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `weekly_schedules/${id}`);
+      }
     }
   }
 
@@ -483,7 +497,8 @@ export async function publishWeeklyScheduleForScope(params: {
   saveOfflineWeeklySchedules(updatedList);
   dispatchScheduleEvent(WEEKLY_EVENT);
 
-  if (auth.currentUser) {
+  const user = await waitForFirebaseAuthUser(1500);
+  if (user || !isClientOffline()) {
     try {
       const batch = writeBatch(db);
       for (const item of updatedList) {
@@ -492,13 +507,16 @@ export async function publishWeeklyScheduleForScope(params: {
           item.classId === params.classId &&
           (params.sectionId === null || item.sectionId === params.sectionId)
         ) {
-          batch.set(doc(db, 'weekly_schedules', item.id), item, { merge: true });
+          const clean = sanitizeForFirestore(item);
+          batch.set(doc(db, 'weekly_schedules', item.id), clean, { merge: true });
         }
       }
       await firestoreCommitOfflineSafe(batch.commit());
-      bumpSyncMetaSection('schedules');
-    } catch {
-      // non-blocking
+      await bumpSyncMetaSection('schedules');
+    } catch (err) {
+      if (!isFirestoreOfflineError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `weekly_schedules/scope_c${params.classId}`);
+      }
     }
   }
 
@@ -638,12 +656,16 @@ export async function upsertExamScheduleEntry(params: {
   saveOfflineExamSchedules(next);
   dispatchScheduleEvent(EXAMS_EVENT);
 
-  if (auth.currentUser) {
+  const user = await waitForFirebaseAuthUser(1500);
+  if (user || !isClientOffline()) {
     try {
-      await firestoreCommitOfflineSafe(setDoc(doc(db, 'exam_schedules', id), saved));
-      bumpSyncMetaSection('schedules');
-    } catch {
-      // non-blocking
+      const clean = sanitizeForFirestore(saved);
+      await firestoreCommitOfflineSafe(setDoc(doc(db, 'exam_schedules', id), clean, { merge: true }));
+      await bumpSyncMetaSection('schedules');
+    } catch (err) {
+      if (!isFirestoreOfflineError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `exam_schedules/${id}`);
+      }
     }
   }
 

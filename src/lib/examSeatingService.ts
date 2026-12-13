@@ -35,6 +35,8 @@ import {
   isClientOffline,
   isFirestoreOfflineError,
   OperationType,
+  sanitizeForFirestore,
+  waitForFirebaseAuthUser,
   resilientGetDocs,
 } from './firebase.ts';
 import {
@@ -450,15 +452,20 @@ export async function saveExamHallTemplate(
   saveOfflineExamHallTemplates(next);
   dispatchSeatingEvent(SEATING_HALLS_EVENT);
 
-  if (auth.currentUser) {
+  if (auth.currentUser || !isClientOffline()) {
     try {
-      await firestoreCommitOfflineSafe(
-        setDoc(doc(db, 'exam_hall_templates', normalized.id), normalized)
-      );
-      await bumpSyncMetaSection('exam_seating');
+      const user = await waitForFirebaseAuthUser(1500);
+      if (user || !isClientOffline()) {
+        const clean = sanitizeForFirestore(normalized);
+        await firestoreCommitOfflineSafe(
+          setDoc(doc(db, 'exam_hall_templates', normalized.id), clean, { merge: true })
+        );
+        await bumpSyncMetaSection('exam_seating');
+      }
     } catch (err) {
-      if (!isFirestoreOfflineError(err) && isPermissionError(err)) {
+      if (!isFirestoreOfflineError(err)) {
         handleFirestoreError(err, OperationType.WRITE, `exam_hall_templates/${normalized.id}`);
+        throw err;
       }
     }
   }
@@ -471,14 +478,17 @@ export async function deleteExamHallTemplate(hallId: string): Promise<void> {
   saveOfflineExamHallTemplates(prev.filter((h) => h.id !== hallId));
   dispatchSeatingEvent(SEATING_HALLS_EVENT);
 
-  if (auth.currentUser) {
+  if (auth.currentUser || !isClientOffline()) {
     try {
-      await firestoreCommitOfflineSafe(
-        deleteDoc(doc(db, 'exam_hall_templates', hallId))
-      );
-      await bumpSyncMetaSection('exam_seating', [hallId]);
+      const user = await waitForFirebaseAuthUser(1500);
+      if (user || !isClientOffline()) {
+        await firestoreCommitOfflineSafe(
+          deleteDoc(doc(db, 'exam_hall_templates', hallId))
+        );
+        await bumpSyncMetaSection('exam_seating', [hallId]);
+      }
     } catch (err) {
-      if (!isFirestoreOfflineError(err) && isPermissionError(err)) {
+      if (!isFirestoreOfflineError(err)) {
         handleFirestoreError(err, OperationType.DELETE, `exam_hall_templates/${hallId}`);
       }
     }
@@ -555,15 +565,20 @@ export async function saveExamSeatingPlan(
   );
   dispatchSeatingEvent(SEATING_PLANS_EVENT);
 
-  if (auth.currentUser) {
+  if (auth.currentUser || !isClientOffline()) {
     try {
-      await firestoreCommitOfflineSafe(
-        setDoc(doc(db, 'exam_seating_plans', next.id), next)
-      );
-      await bumpSyncMetaSection('exam_seating');
+      const user = await waitForFirebaseAuthUser(1500);
+      if (user || !isClientOffline()) {
+        const clean = sanitizeForFirestore(next);
+        await firestoreCommitOfflineSafe(
+          setDoc(doc(db, 'exam_seating_plans', next.id), clean, { merge: true })
+        );
+        await bumpSyncMetaSection('exam_seating');
+      }
     } catch (err) {
-      if (!isFirestoreOfflineError(err) && isPermissionError(err)) {
+      if (!isFirestoreOfflineError(err)) {
         handleFirestoreError(err, OperationType.WRITE, `exam_seating_plans/${next.id}`);
+        throw err;
       }
     }
   }
@@ -623,38 +638,43 @@ export async function commitPlanAndAssignments(params: {
   dispatchSeatingEvent(SEATING_ASSIGNMENTS_EVENT);
 
   // 2. Persist to Firestore in batched chunks (<= 420 ops per batch)
-  if (auth.currentUser) {
+  if (auth.currentUser || !isClientOffline()) {
     try {
-      await firestoreCommitOfflineSafe(
-        setDoc(doc(db, 'exam_seating_plans', nextPlan.id), nextPlan)
-      );
+      const user = await waitForFirebaseAuthUser(1500);
+      if (user || !isClientOffline()) {
+        const cleanPlan = sanitizeForFirestore(nextPlan);
+        await firestoreCommitOfflineSafe(
+          setDoc(doc(db, 'exam_seating_plans', nextPlan.id), cleanPlan, { merge: true })
+        );
 
-      type BatchOp =
-        | { kind: 'set'; item: ExamSeatAssignment }
-        | { kind: 'del'; id: string };
-      const ops: BatchOp[] = [
-        ...normalizedAssignments.map((item) => ({ kind: 'set' as const, item })),
-        ...deletedIds.map((id) => ({ kind: 'del' as const, id })),
-      ];
+        type BatchOp =
+          | { kind: 'set'; item: ExamSeatAssignment }
+          | { kind: 'del'; id: string };
+        const ops: BatchOp[] = [
+          ...normalizedAssignments.map((item) => ({ kind: 'set' as const, item })),
+          ...deletedIds.map((id) => ({ kind: 'del' as const, id })),
+        ];
 
-      for (let i = 0; i < ops.length; i += 420) {
-        const chunk = ops.slice(i, i + 420);
-        const batch = writeBatch(db);
-        for (const op of chunk) {
-          const ref = doc(db, 'exam_seat_assignments', op.kind === 'set' ? op.item.id : op.id);
-          if (op.kind === 'set') {
-            batch.set(ref, op.item);
-          } else {
-            batch.delete(ref);
+        for (let i = 0; i < ops.length; i += 420) {
+          const chunk = ops.slice(i, i + 420);
+          const batch = writeBatch(db);
+          for (const op of chunk) {
+            const ref = doc(db, 'exam_seat_assignments', op.kind === 'set' ? op.item.id : op.id);
+            if (op.kind === 'set') {
+              batch.set(ref, sanitizeForFirestore(op.item), { merge: true });
+            } else {
+              batch.delete(ref);
+            }
           }
+          await firestoreCommitOfflineSafe(batch.commit());
         }
-        await firestoreCommitOfflineSafe(batch.commit());
-      }
 
-      await bumpSyncMetaSection('exam_seating', deletedIds);
+        await bumpSyncMetaSection('exam_seating', deletedIds);
+      }
     } catch (err) {
-      if (!isFirestoreOfflineError(err) && isPermissionError(err)) {
+      if (!isFirestoreOfflineError(err)) {
         handleFirestoreError(err, OperationType.WRITE, `exam_seating_plans/${nextPlan.id}`);
+        throw err;
       }
     }
   }

@@ -853,3 +853,22 @@ export async function waitForFirebaseAuthUser(timeoutMs = 1500): Promise<User | 
   });
 }
 
+export function sanitizeForFirestore<T>(obj: T): T {
+  if (obj === undefined) return null as unknown as T;
+  if (obj === null || typeof obj !== 'object') return obj;
+  if (obj instanceof Date) return obj.toISOString() as unknown as T;
+  if (Array.isArray(obj)) {
+    return obj.map((item) => sanitizeForFirestore(item)) as unknown as T;
+  }
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj as Record<string, unknown>)) {
+    if (val !== undefined) {
+      cleaned[key] = sanitizeForFirestore(val);
+    } else {
+      cleaned[key] = null;
+    }
+  }
+  return cleaned as T;
+}
+
+
