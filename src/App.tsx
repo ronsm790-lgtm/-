@@ -359,7 +359,7 @@ function AppShell() {
       <div
         dir="rtl"
         style={rootBgInline}
-        className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#071224] text-[#0F172A] dark:text-slate-100 transition-colors pb-[calc(4rem+env(safe-area-inset-bottom,0px))] print:pb-0"
+        className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#071224] text-[#0F172A] dark:text-slate-100 transition-colors pb-[env(safe-area-inset-bottom,0px)] print:pb-0"
       >
         <Navbar
           settings={settings}
@@ -442,10 +442,6 @@ function AppShell() {
 
         <AppearanceSidebarDrawer />
         <OfflineStatusPill />
-        <div
-          aria-hidden="true"
-          className="no-print fixed bottom-0 inset-x-0 h-[calc(4rem+env(safe-area-inset-bottom,0px))] z-[39] bg-white dark:bg-[#071224] pointer-events-none"
-        />
       </div>
     </ErrorBoundary>
   );

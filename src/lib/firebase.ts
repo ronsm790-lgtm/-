@@ -828,3 +828,28 @@ export async function uploadBackupToGoogleDrive(
   }
   return (await res.json()) as { id: string; name: string };
 }
+
+export async function waitForFirebaseAuthUser(timeoutMs = 1500): Promise<User | null> {
+  if (auth.currentUser) return auth.currentUser;
+  if (isClientOffline()) return null;
+  return await new Promise<User | null>((resolve) => {
+    let resolved = false;
+    const timer = window.setTimeout(() => {
+      if (!resolved) {
+        resolved = true;
+        unsub();
+        resolve(auth.currentUser);
+      }
+    }, timeoutMs);
+
+    const unsub = onAuthStateChanged(auth, (u) => {
+      if (u && !resolved) {
+        resolved = true;
+        window.clearTimeout(timer);
+        unsub();
+        resolve(u);
+      }
+    });
+  });
+}
+

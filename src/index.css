@@ -10,7 +10,7 @@
     --school-navy: #0B1F3A;
     --school-blue: #1E4E8C;
     --school-gold: #C59B27;
-    --app-bottom-clearance: calc(64px + env(safe-area-inset-bottom, 0px));
+    --app-bottom-clearance: env(safe-area-inset-bottom, 0px);
   }
 
   html {

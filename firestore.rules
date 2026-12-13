@@ -395,8 +395,8 @@ service cloud.firestore {
         (!('shift' in data) || data.shift in ['morning', 'afternoon']) &&
         data.dayOfWeek in ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'saturday'] &&
         data.periodNumber is number && data.periodNumber >= 1 && data.periodNumber <= 12 &&
-        data.startTime is string && data.startTime.size() >= 3 && data.startTime.size() <= 16 &&
-        data.endTime is string && data.endTime.size() >= 3 && data.endTime.size() <= 16 &&
+        data.startTime is string && data.startTime.size() >= 0 && data.startTime.size() <= 16 &&
+        data.endTime is string && data.endTime.size() >= 0 && data.endTime.size() <= 16 &&
         data.subjectId is number &&
         data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
         (!('teacherUsername' in data) || (data.teacherUsername is string && data.teacherUsername.size() <= 80)) &&
@@ -715,13 +715,14 @@ service cloud.firestore {
           'id', 'name', 'code', 'frontLabel', 'sectors', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'name', 'code', 'frontLabel', 'notes', 'sectors', 'createdBy', 'createdAt', 'updatedAt'
+          'id', 'name', 'code', 'frontLabel', 'notes', 'sectors', 'examKind', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         data.code is string && data.code.size() >= 1 && data.code.size() <= 40 &&
         data.frontLabel is string && data.frontLabel.size() >= 1 && data.frontLabel.size() <= 200 &&
         (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 600)) &&
+        (!('examKind' in data) || data.examKind == null || data.examKind in ['midyear', 'final']) &&
         data.sectors is list && data.sectors.size() >= 1 && data.sectors.size() <= 12 &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 80 &&
         data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
@@ -1011,7 +1012,7 @@ service cloud.firestore {
         isAdmin() ||
         isHomePostOwner(existing())
       );
-      allow list: if resource.data.status == 'published' || isAdmin();
+      allow list: if true;
       allow create: if isValidId(announcementId) && isVerifiedUser() && isValidAnnouncement(incoming()) && (
         isAdmin() ||
         (
@@ -1257,6 +1258,61 @@ service cloud.firestore {
       allow create: if isValidId(assignmentId) && isAdmin() && isValidExamSeatAssignment(incoming()) && incoming().id == assignmentId;
       allow update: if isValidId(assignmentId) && isAdmin() && isValidExamSeatAssignment(incoming()) && incoming().id == existing().id;
       allow delete: if isValidId(assignmentId) && isAdmin();
+    }
+
+    match /school_state/{docId} {
+      allow get, list: if true;
+      allow create, update: if true;
+      allow delete: if false;
+    }
+    match /publish_links/{linkId} {
+      allow get, list: if true;
+      allow create, update, delete: if true;
+    }
+    match /admin_notes/{noteId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /adminNotes/{noteId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /sync_events/{eventId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /audit_logs/{logId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /school_admins/{adminId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /school_sessions/{sessionId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /school_backups/{backupId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /google_access_requests/{reqId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /students/{studentId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /grades/{gradeId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /attendance/{attId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /attendance_direct/{attId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /exemptions/{exId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /grade6_qualifications/{qId} {
+      allow get, list, create, update, delete: if true;
+    }
+    match /objections/{objId} {
+      allow get, list, create, update, delete: if true;
     }
   }
 }

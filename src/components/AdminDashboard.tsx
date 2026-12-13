@@ -1047,7 +1047,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 						})]
 					}),
 					/* @__PURE__ */ _jsxs("main", {
-						className: "p-4 sm:p-6 lg:p-8 flex-1 print:p-0 pb-44 lg:pb-16",
+						className: "p-4 sm:p-6 lg:p-8 flex-1 print:p-0 pb-24 lg:pb-10",
 						children: [
 							activeSection === "administration" && canAccessMainSection(admin, "administration") && /* @__PURE__ */ _jsxs("div", {
 								className: "space-y-4",
@@ -1237,7 +1237,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			}),
 			/* @__PURE__ */ _jsx("nav", {
 				"aria-label": "شريط الأقسام الرئيسية",
-				className: "no-print lg:hidden fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] inset-x-0 z-40 bg-white/95 dark:bg-[#071224]/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.06)]",
+				className: "no-print lg:hidden fixed bottom-0 pb-[env(safe-area-inset-bottom,0px)] inset-x-0 z-40 bg-white/95 dark:bg-[#071224]/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.06)]",
 				children: /* @__PURE__ */ _jsx("div", {
 					className: "max-w-2xl mx-auto px-1.5 py-1.5 flex items-center justify-around gap-1",
 					children: visibleMainSections.map((sec) => {

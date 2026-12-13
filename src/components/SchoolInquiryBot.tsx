@@ -162,8 +162,8 @@ export function SchoolInquiryBot({
         aria-label="المساعد والاستفسار المدرسي"
         className={`fixed left-3 sm:left-4 z-[41] inline-flex items-center gap-2 px-3 sm:px-3.5 py-2 sm:py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white border border-[#C59B27]/60 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shadow-lg ${
           mobileAboveNav
-            ? 'bottom-[calc(8.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))]'
-            : 'bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] sm:bottom-[124px]'
+            ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-5'
+            : 'bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:bottom-5'
         }`}
       >
         <Bot className="w-4 h-4 text-[#C59B27] shrink-0" />
@@ -176,7 +176,7 @@ export function SchoolInquiryBot({
           role="dialog"
           aria-modal="true"
           aria-label="المساعد الإرشادي للمدرسة"
-          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-900/40 flex items-end sm:items-center justify-start p-0 sm:p-4"
+          className="fixed top-0 inset-x-0 bottom-0 pb-[env(safe-area-inset-bottom,0px)] z-50 bg-slate-900/40 flex items-end sm:items-center justify-start p-0 sm:p-4"
           onClick={() => setOpen(false)}
         >
           <div

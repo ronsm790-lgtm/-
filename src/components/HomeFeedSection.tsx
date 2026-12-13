@@ -1279,7 +1279,7 @@ export function HomeFeedSection({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/85 flex items-center justify-center p-4"
+          className="fixed top-0 inset-x-0 bottom-0 pb-[env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/85 flex items-center justify-center p-4"
           onClick={() => setLightboxImage(null)}
         >
           <div

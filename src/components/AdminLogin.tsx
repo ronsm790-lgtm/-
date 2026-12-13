@@ -424,7 +424,7 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="teacher-approval-modal-title"
-          className="fixed top-0 inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/75 flex items-center justify-center p-4"
+          className="fixed top-0 inset-x-0 bottom-0 pb-[env(safe-area-inset-bottom,0px))] z-50 bg-slate-950/75 flex items-center justify-center p-4"
         >
           <div className="w-full max-w-md bg-white rounded-2xl border border-blue-300 shadow-2xl overflow-hidden">
             <div className="bg-[#0B1F3A] text-white px-5 py-4 flex items-center justify-between">
