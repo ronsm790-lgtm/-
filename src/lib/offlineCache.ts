@@ -553,6 +553,8 @@ export function loadOfflineExamSeatAssignments(): ExamSeatAssignment[] | null {
   );
 }
 
+const EXAM_SEATING_STUDENT_HALL_PREFIX = `${KEY_PREFIX}exam_seating_student_hall_v1:`;
+
 export function saveOfflineStudentExamSeatAssignments(
   nationalId: string,
   assignments: ExamSeatAssignment[]
@@ -569,6 +571,25 @@ export function loadOfflineStudentExamSeatAssignments(
   if (!cleanId) return null;
   return loadOfflineScopedData<ExamSeatAssignment[]>(
     `${EXAM_SEATING_STUDENT_PREFIX}${cleanId}`
+  );
+}
+
+export function saveOfflineStudentHallExamSeatAssignments(
+  nationalId: string,
+  assignments: ExamSeatAssignment[]
+): void {
+  const cleanId = String(nationalId || '').trim();
+  if (!cleanId) return;
+  saveOfflineScopedData(`${EXAM_SEATING_STUDENT_HALL_PREFIX}${cleanId}`, assignments);
+}
+
+export function loadOfflineStudentHallExamSeatAssignments(
+  nationalId: string
+): ExamSeatAssignment[] | null {
+  const cleanId = String(nationalId || '').trim();
+  if (!cleanId) return null;
+  return loadOfflineScopedData<ExamSeatAssignment[]>(
+    `${EXAM_SEATING_STUDENT_HALL_PREFIX}${cleanId}`
   );
 }
 

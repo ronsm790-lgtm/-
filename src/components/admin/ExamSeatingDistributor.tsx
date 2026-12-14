@@ -21,6 +21,7 @@ import {
   autoDistributeStudentsToHalls,
   buildHallSeatingStats,
   checkDuplicateExamSeatNumber,
+  clearClassAssignments,
   cloneHallTemplate,
   computeHallCapacity,
   EXAM_SEATING_EXAM_KIND_LABELS,
@@ -85,10 +86,10 @@ export function ExamSeatingDistributor({
   const [hasDirtyDraft, setHasDirtyDraft] = useState(false);
   const [lastSyncedPlanId, setLastSyncedPlanId] = useState<string>(activePlan.id);
   const [syncedPlanSig, setSyncedPlanSig] = useState<string>(
-    `${activePlan.id}:${activePlan.updatedAt}:${planAssignments.length}`
+    `${activePlan.id}:${activePlan.updatedAt}:${activePlan.participatingHallIds.join(',')}:${planAssignments.length}`
   );
 
-  const incomingSig = `${activePlan.id}:${activePlan.updatedAt}:${planAssignments.length}`;
+  const incomingSig = `${activePlan.id}:${activePlan.updatedAt}:${activePlan.participatingHallIds.join(',')}:${planAssignments.length}`;
   if (activePlan.id !== lastSyncedPlanId) {
     setLastSyncedPlanId(activePlan.id);
     setSyncedPlanSig(incomingSig);
@@ -103,8 +104,10 @@ export function ExamSeatingDistributor({
     setDraftAssignments(planAssignments);
   }
 
-  const [strategy, setStrategy] = useState<ExamSeatingDistributionStrategy>('alternate_classes');
+  const [strategy, setStrategy] = useState<ExamSeatingDistributionStrategy>('sequential_by_class');
   const [fillMode, setFillMode] = useState<'fill_vacant_only' | 'redistribute_all'>('fill_vacant_only');
+  const [targetClassId, setTargetClassId] = useState<number | null>(null);
+  const [targetHallIds, setTargetHallIds] = useState<string[]>([]);
   const [activeHallId, setActiveHallId] = useState<string>(
     activePlan.participatingHallIds[0] ?? hallTemplates[0]?.id ?? ''
   );
@@ -122,6 +125,19 @@ export function ExamSeatingDistributor({
   const eligibleClasses = useMemo(
     () => filterEligibleClassesForExamSeating(classes, examKind),
     [classes, examKind]
+  );
+
+  const resolvedTargetClassId = useMemo(() => {
+    if (eligibleClasses.length === 0) return null;
+    if (targetClassId !== null && eligibleClasses.some((c) => c.id === targetClassId)) {
+      return targetClassId;
+    }
+    return eligibleClasses[0].id;
+  }, [eligibleClasses, targetClassId]);
+
+  const selectedTargetClass = useMemo(
+    () => eligibleClasses.find((c) => c.id === resolvedTargetClassId) ?? null,
+    [eligibleClasses, resolvedTargetClassId]
   );
 
   const eligibleStudents = useMemo(
@@ -284,17 +300,39 @@ export function ExamSeatingDistributor({
     setMessage('تم استبعاد القاعة وإزالة توزيع طلبتها من المسودة.');
   };
 
+  const handleSelectTargetClass = (classId: number) => {
+    setTargetClassId(classId);
+    setStudentFilterClassId(String(classId));
+    setStudentFilterSectionId('all');
+    setError(null);
+    setMessage(null);
+  };
+
+  const handleToggleTargetHall = (hallId: string) => {
+    setTargetHallIds((prev) =>
+      prev.includes(hallId) ? prev.filter((id) => id !== hallId) : [...prev, hallId]
+    );
+  };
+
   const handleAutoDistribute = () => {
     setError(null);
     setMessage(null);
     if (participatingHalls.length === 0) {
-      setError('يرجى إضافة قاعة واحدة على الأقل إلى خطة هذا الامتحان قبل التوزيع التلقائي.');
+      setError('يرجى إضافة قاعة واحدة على الأقل إلى خطة هذا الامتحان قبل التوزيع.');
       return;
     }
-    if (eligibleStudents.length === 0) {
-      setError('لا يوجد طلبة مسجلون في الصفوف المشمولة بهذا الامتحان حالياً.');
+    if (resolvedTargetClassId === null || !selectedTargetClass) {
+      setError('يرجى اختيار الصف المطلوب توزيعه أولاً.');
       return;
     }
+    const classStudents = eligibleStudents.filter((s) => s.classId === resolvedTargetClassId);
+    if (classStudents.length === 0) {
+      setError(`لا يوجد طلبة مسجلون في (${selectedTargetClass.name}) حالياً.`);
+      return;
+    }
+    const scopedHalls = targetHallIds.filter((id) =>
+      draftPlan.participatingHallIds.includes(id)
+    );
     const result = autoDistributeStudentsToHalls({
       plan: draftPlan,
       students,
@@ -302,21 +340,42 @@ export function ExamSeatingDistributor({
       existingAssignments: draftAssignments,
       strategy,
       fillMode,
+      targetClassId: resolvedTargetClassId,
+      targetHallIds: scopedHalls.length > 0 ? scopedHalls : null,
       autoAssignSeatNumbers: true,
       actorUsername: currentAdmin.username,
     });
     setDraftAssignments(result.assignments);
     setHasDirtyDraft(true);
     setSeatNumberEditDrafts({});
+    if (scopedHalls.length > 0) {
+      setActiveHallId(scopedHalls[0]);
+    }
+    const classSeatedCount = result.assignments.filter(
+      (a) => a.classId === resolvedTargetClassId
+    ).length;
     if (result.unplacedStudents.length > 0) {
       setMessage(
-        `تم توزيع ${result.assignments.length} طالباً بنجاح، وبقي ${result.unplacedStudents.length} طالباً غير موزع لامتلاء سعة القاعات (${totalCapacity} طالب).`
+        `تم توزيع ${classSeatedCount} من طلبة (${selectedTargetClass.name}) مع الحفاظ على مقاعد باقي الصفوف، وبقي ${result.unplacedStudents.length} طالباً غير موزع لامتلاء السعة المتاحة.`
       );
     } else {
       setMessage(
-        `تم توزيع جميع الطلبة المشمولين (${result.assignments.length} طالباً) وتوليد أرقام جلوسهم تلقائياً بنجاح.`
+        `تم توزيع جميع طلبة (${selectedTargetClass.name}) (${classSeatedCount} طالباً) بشكل منفصل على نفس خرائط القاعات الموحدة وتوليد أرقام جلوسهم بنجاح.`
       );
     }
+  };
+
+  const handleClearTargetClass = () => {
+    if (resolvedTargetClassId === null || !selectedTargetClass) return;
+    setError(null);
+    setMessage(null);
+    const next = clearClassAssignments(draftAssignments, resolvedTargetClassId);
+    setDraftAssignments(next);
+    setHasDirtyDraft(true);
+    setSeatNumberEditDrafts({});
+    setMessage(
+      `تم تفريغ مقاعد (${selectedTargetClass.name}) فقط مع بقاء توزيع جميع الصفوف الأخرى كما هو.`
+    );
   };
 
   const handleAutoGenerateSeatNumbers = (preserveManual: boolean) => {
@@ -449,7 +508,7 @@ export function ExamSeatingDistributor({
       });
       setDraftPlan(res.plan);
       setDraftAssignments(res.assignments);
-      setSyncedPlanSig(`${res.plan.id}:${res.plan.updatedAt}:${res.assignments.length}`);
+      setSyncedPlanSig(`${res.plan.id}:${res.plan.updatedAt}:${res.plan.participatingHallIds.join(',')}:${res.assignments.length}`);
       setHasDirtyDraft(false);
       setMessage(`تم حفظ خطة الجلوس وتثبيت توزيع ${res.assignments.length} طالباً في قاعدة البيانات بنجاح.`);
     } catch (err: any) {
@@ -476,7 +535,7 @@ export function ExamSeatingDistributor({
       });
       setDraftPlan(res.plan);
       setDraftAssignments(res.assignments);
-      setSyncedPlanSig(`${res.plan.id}:${res.plan.updatedAt}:${res.assignments.length}`);
+      setSyncedPlanSig(`${res.plan.id}:${res.plan.updatedAt}:${res.plan.participatingHallIds.join(',')}:${res.assignments.length}`);
       setHasDirtyDraft(false);
       setMessage(
         nextPublish
@@ -717,27 +776,112 @@ export function ExamSeatingDistributor({
             )}
           </div>
 
-          {/* Auto Distribution & Seat Number Sequence */}
+          {/* Separate Per-Class Auto Distribution & Seat Number Sequence */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-extrabold text-[#0B1F3A] dark:text-white">
-                التوزيع التلقائي وأرقام الجلوس الامتحانية
-              </h3>
+              <div>
+                <h3 className="font-display text-sm font-extrabold text-[#0B1F3A] dark:text-white">
+                  توزيع كل صف بشكل منفصل على خرائط القاعات
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  اختر الصف ليتم توزيعه منفصلاً دون المساس بمقاعد الصفوف الأخرى على نفس القاعات.
+                </p>
+              </div>
+              {selectedTargetClass &&
+                draftAssignments.some((a) => a.classId === selectedTargetClass.id) && (
+                  <button
+                    type="button"
+                    onClick={handleClearTargetClass}
+                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>تفريغ مقاعد {selectedTargetClass.name}</span>
+                  </button>
+                )}
             </div>
+
+            {/* Per-Class Grade Selector Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              {eligibleClasses.map((cls) => {
+                const totalInClass = eligibleStudents.filter((s) => s.classId === cls.id).length;
+                const seatedInClass = draftAssignments.filter((a) => a.classId === cls.id).length;
+                const active = resolvedTargetClassId === cls.id;
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    onClick={() => handleSelectTargetClass(cls.id)}
+                    className={`min-h-[38px] inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#0B1F3A] text-white border-[#0B1F3A] shadow-xs'
+                        : 'bg-slate-50 dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>{cls.name}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
+                        active
+                          ? 'bg-[#C59B27] text-[#0B1F3A]'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {seatedInClass}/{totalInClass}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Optional Target Halls Scope for the Selected Class */}
+            {participatingHalls.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  القاعات المستهدفة لـ ({selectedTargetClass?.name || 'الصف'}):
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTargetHallIds([])}
+                  className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                    targetHallIds.length === 0
+                      ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  جميع القاعات
+                </button>
+                {participatingHalls.map((h) => {
+                  const chosen = targetHallIds.includes(h.id);
+                  return (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => handleToggleTargetHall(h.id)}
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                        chosen
+                          ? 'bg-[#C59B27] text-[#0B1F3A] border-[#C59B27]'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {h.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div>
                 <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  أسلوب توزيع الطلبة
+                  ترتيب طلبة الصف
                 </label>
                 <select
                   value={strategy}
                   onChange={(e) => setStrategy(e.target.value as ExamSeatingDistributionStrategy)}
                   className="min-h-[36px] w-full px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 >
-                  <option value="alternate_classes">خلط الصفوف بالتناوب</option>
-                  <option value="sequential_by_class">تسلسل حسب الصف والشعبة</option>
-                  <option value="alphabetical_all">أبجدي عام مختلط</option>
+                  <option value="sequential_by_class">حسب الشعب ثم أبجدياً</option>
+                  <option value="alphabetical_all">أبجدي موحد لطلبة الصف</option>
+                  <option value="alternate_classes">التناوب بين شعب الصف</option>
                 </select>
               </div>
 
@@ -752,8 +896,8 @@ export function ExamSeatingDistributor({
                   }
                   className="min-h-[36px] w-full px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 >
-                  <option value="fill_vacant_only">ملء الأماكن الشاغرة فقط</option>
-                  <option value="redistribute_all">إعادة توزيع جميع الطلبة</option>
+                  <option value="fill_vacant_only">ملء الشواغر فقط</option>
+                  <option value="redistribute_all">إعادة توزيع هذا الصف</option>
                 </select>
               </div>
 
@@ -764,7 +908,7 @@ export function ExamSeatingDistributor({
                   className="min-h-[36px] w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#C59B27]" />
-                  <span>توزيع تلقائي</span>
+                  <span>توزيع {selectedTargetClass?.name || 'الصف'}</span>
                 </button>
               </div>
             </div>

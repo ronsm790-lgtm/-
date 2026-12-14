@@ -7,6 +7,8 @@ import {
   assignExamSeatNumbersAuto,
   autoDistributeStudentsToHalls,
   checkDuplicateExamSeatNumber,
+  chunkHallSectorsForPrint,
+  clearClassAssignments,
   computeHallCapacity,
   createDefaultHallTemplate,
   enumerateHallSeats,
@@ -465,3 +467,96 @@ test('Firestore exam seating serializers eliminate undefined, normalize empty ha
   assert.equal(cleanAssignment.sectionName, '—');
   assert.equal(cleanAssignment.isManualSeatNumber, false);
 });
+
+test('per-class separate distribution preserves other classes on shared hall maps and prevents slot collisions', () => {
+  const hall1 = createDefaultHallTemplate({
+    id: 'h_shared_1',
+    name: 'قاعة رقم (1)',
+    code: '1',
+    sectorsCount: 3,
+    columnsPerSector: 2,
+    benchesPerColumn: 2,
+    seatsPerBench: 1, // 12 seats across 3 sectors
+  });
+
+  // Chunking puts 2 sectors per print page ([sec1, sec2], [sec3])
+  const chunks = chunkHallSectorsForPrint(hall1, 2);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].length, 2);
+  assert.equal(chunks[1].length, 1);
+
+  const plan: ExamSeatingPlan = {
+    id: 'plan_per_class_1',
+    academicYearId: 1,
+    examKind: 'midyear',
+    examId: null,
+    examTitle: 'امتحان نصف السنة',
+    eligibleClassIds: [1, 2, 3],
+    participatingHallIds: [hall1.id],
+    hallSnapshots: { [hall1.id]: hall1 },
+    seatNumberConfig: { prefix: '', startNumber: 1001, step: 1, zeroPad: 0 },
+    status: 'published',
+    updatedBy: 'owner',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
+  // Step 1: Distribute class 1 (الرابع العلمي) separately
+  const step1 = autoDistributeStudentsToHalls({
+    plan,
+    students: SAMPLE_STUDENTS,
+    classes: SAMPLE_CLASSES,
+    existingAssignments: [],
+    strategy: 'sequential_by_class',
+    fillMode: 'redistribute_all',
+    targetClassId: 1,
+    actorUsername: 'owner',
+  });
+  assert.equal(step1.assignments.length, 2);
+  assert.equal(step1.assignments.every((a) => a.classId === 1), true);
+
+  // Step 2: Distribute class 2 (الخامس العلمي) separately onto the SAME hall map without touching class 1
+  const step2 = autoDistributeStudentsToHalls({
+    plan,
+    students: SAMPLE_STUDENTS,
+    classes: SAMPLE_CLASSES,
+    existingAssignments: step1.assignments,
+    strategy: 'sequential_by_class',
+    fillMode: 'redistribute_all',
+    targetClassId: 2,
+    actorUsername: 'owner',
+  });
+  assert.equal(step2.assignments.length, 4);
+  assert.equal(step2.assignments.filter((a) => a.classId === 1).length, 2);
+  assert.equal(step2.assignments.filter((a) => a.classId === 2).length, 2);
+  assert.equal(validateAssignmentsForPlan(plan, step2.assignments).length, 0);
+
+  // Step 3: Clear ONLY class 1 preserves class 2 seats
+  const afterClearClass1 = clearClassAssignments(step2.assignments, 1);
+  assert.equal(afterClearClass1.length, 2);
+  assert.equal(afterClearClass1.every((a) => a.classId === 2), true);
+
+  // Step 4: Student inquiry resolves peers in the same hall for student role, while still blocking parent/guest
+  const studentInquiry = resolveStudentPublishedSeating({
+    viewerRole: 'student',
+    studentNationalId: 'ID201',
+    plans: [plan],
+    assignments: step2.assignments,
+  });
+  assert.equal(studentInquiry.length, 1);
+  assert.equal(studentInquiry[0].hallAssignments.length, 4);
+  assert.equal(
+    studentInquiry[0].hallAssignments.some((a) => a.studentFullName === 'أحمد علي'),
+    true
+  );
+  assert.equal(
+    resolveStudentPublishedSeating({
+      viewerRole: 'parent',
+      studentNationalId: 'ID201',
+      plans: [plan],
+      assignments: step2.assignments,
+    }).length,
+    0
+  );
+});
+

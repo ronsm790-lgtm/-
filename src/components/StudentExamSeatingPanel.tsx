@@ -4,9 +4,11 @@ import {
   Download,
   MapPin,
   Printer,
-  ShieldCheck,
 } from 'lucide-react';
-import { EXAM_SEATING_EXAM_SHORT_LABELS } from '../lib/examSeatingRules.ts';
+import {
+  chunkHallSectorsForPrint,
+  EXAM_SEATING_EXAM_SHORT_LABELS,
+} from '../lib/examSeatingRules.ts';
 import { subscribeToStudentPublishedSeating } from '../lib/examSeatingService.ts';
 import { exportElementsAsPdf, printElementsAsImages } from '../lib/exportImage.ts';
 import type {
@@ -37,6 +39,7 @@ export function StudentExamSeatingPanel({
       assignment: ExamSeatAssignment;
       hall: ExamHallTemplate | null;
       occupiedSlotKeys: string[];
+      hallAssignments: ExamSeatAssignment[];
     }>
   >([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
@@ -106,7 +109,7 @@ export function StudentExamSeatingPanel({
     );
   }
 
-  const { plan, assignment, hall, occupiedSlotKeys } = activeItem;
+  const { plan, assignment, hall, occupiedSlotKeys, hallAssignments } = activeItem;
   const examLabel = EXAM_SEATING_EXAM_SHORT_LABELS[plan.examKind] || assignment.examTitle;
   const mapHeader = {
     schoolName: settings.schoolName,
@@ -114,6 +117,17 @@ export function StudentExamSeatingPanel({
     examTitle: examLabel,
     academicYear: settings.academicYear,
   };
+
+  // Pick the 2-sector chunk containing the student's sector for the printable A4 map sheet
+  const printableSectorIds = hall
+    ? (
+        chunkHallSectorsForPrint(hall, 2).find((pair) =>
+          pair.some((s) => s.id === assignment.sectorId)
+        ) ?? [hall.sectors[0]]
+      )
+        .filter(Boolean)
+        .map((s) => s.id)
+    : null;
 
   return (
     <div className="space-y-4">
@@ -147,7 +161,7 @@ export function StudentExamSeatingPanel({
             className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
           >
             <Printer className="w-4 h-4 text-[#C59B27]" />
-            <span>{exporting === 'print' ? 'جاري التحضير...' : 'طباعة بطاقة الجلوس'}</span>
+            <span>{exporting === 'print' ? 'جاري التحضير...' : 'طباعة خريطة القاعة'}</span>
           </button>
 
           <button
@@ -206,28 +220,28 @@ export function StudentExamSeatingPanel({
         </div>
       </section>
 
-      {/* Full Interactive Hall Map Highlighting Student Card Only */}
+      {/* Full Interactive Hall Map Showing All Students in the Hall + Soft Green Student Highlight */}
       {hall && (
         <section className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
             <div>
               <h4 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white">
-                خريطة {hall.name} — موقعك المعتمد
+                خريطة توزيع {hall.name} ({hallAssignments.length} طالب)
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                توضح الخريطة القطاعات والسرر، وتميّز بطاقتك فقط بشكل واضح.
+                تعرض الخريطة توزيع طلبة قاعتك بالقطاعات والسرر، ومقعدك مميز باللون الأخضر الفاتح.
               </p>
             </div>
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
-              <ShieldCheck className="w-4 h-4" />
-              <span>تمييز موقعك فقط لحماية الخصوصية</span>
+            <div className="inline-flex items-center gap-2 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+              <span className="w-3 h-3 rounded-sm bg-emerald-100 border-2 border-emerald-500 inline-block" />
+              <span>مقعدك في القاعة</span>
             </div>
           </div>
 
           <ExamHallMapView
             hall={hall}
             mode="student_highlight"
-            assignments={[assignment]}
+            assignments={hallAssignments}
             mapHeader={mapHeader}
             occupiedSlotKeys={occupiedSlotKeys}
             studentSeatSlotKey={assignment.seatSlotKey}
@@ -236,26 +250,26 @@ export function StudentExamSeatingPanel({
         </section>
       )}
 
-      {/* Printable Official Seat Card + Hall Map Sheet (A4) */}
+      {/* Printable Official Seat & Hall Map Sheet (A4) */}
       <div className="bg-slate-200/70 border border-slate-300 rounded-2xl p-3 sm:p-5 print:p-0 print:bg-white print:border-none">
         <ResponsiveSheetFrame>
           <div
             ref={slipRef}
             dir="rtl"
-            className="print-sheet a4-sheet mx-auto border-2 border-black p-5 print:p-3 shadow-md bg-white text-black flex flex-col"
+            className="print-sheet a4-sheet mx-auto border-2 border-[#0B1F3A] p-3 print:p-2 shadow-md bg-white text-black flex flex-col"
           >
-            <div className="border border-black p-4 print:p-2.5 flex-1 flex flex-col justify-between gap-4">
-              <div className="space-y-4">
+            <div className="border border-[#0B1F3A] p-2.5 print:p-1.5 flex-1 flex flex-col justify-between gap-2">
+              <div className="space-y-2.5">
                 <OfficialSheetHeader
-                  compact
+                  density="roster"
                   republicHeader={settings.republicHeader}
                   ministryHeader={settings.ministryHeader}
                   directorate={settings.directorate}
                   schoolName={settings.schoolName}
                   emblemUrl={settings.emblemUrl}
                   metaItems={[
-                    <span key="doc" className="font-extrabold text-black">
-                      بطاقة ومخطط مكان الجلوس الامتحاني
+                    <span key="doc" className="font-extrabold text-[#0B1F3A]">
+                      خريطة ومكان الجلوس الامتحاني
                     </span>,
                     <span key="exam" className="font-bold text-black">
                       {examLabel}
@@ -272,22 +286,22 @@ export function StudentExamSeatingPanel({
                 <table className="w-full border-collapse text-xs text-center">
                   <tbody>
                     <tr className="bg-slate-100">
-                      <th className="p-2 border border-black font-extrabold w-1/4">الاسم الكامل</th>
-                      <td className="p-2 border border-black font-extrabold text-sm w-1/4">
+                      <th className="p-1.5 border border-black font-extrabold w-1/4">الاسم الكامل</th>
+                      <td className="p-1.5 border border-black font-extrabold text-sm w-1/4">
                         {assignment.studentFullName}
                       </td>
-                      <th className="p-2 border border-black font-extrabold w-1/4">الرقم الامتحاني</th>
-                      <td className="p-2 border border-black font-mono text-base font-extrabold tabular-nums w-1/4">
+                      <th className="p-1.5 border border-black font-extrabold w-1/4">الرقم الامتحاني</th>
+                      <td className="p-1.5 border border-black font-mono text-base font-extrabold tabular-nums w-1/4">
                         {assignment.examSeatNumber || '—'}
                       </td>
                     </tr>
                     <tr>
-                      <th className="p-2 border border-black font-bold">الصف والشعبة</th>
-                      <td className="p-2 border border-black font-bold">
+                      <th className="p-1.5 border border-black font-bold">الصف والشعبة</th>
+                      <td className="p-1.5 border border-black font-bold">
                         {assignment.className} — شعبة {assignment.sectionName}
                       </td>
-                      <th className="p-2 border border-black font-bold">القاعة / القطاع / السرة</th>
-                      <td className="p-2 border border-black font-bold">
+                      <th className="p-1.5 border border-black font-bold">القاعة / القطاع / السرة</th>
+                      <td className="p-1.5 border border-black font-bold">
                         {assignment.hallName} — {assignment.sectorName} — {assignment.columnName}
                       </td>
                     </tr>
@@ -295,15 +309,12 @@ export function StudentExamSeatingPanel({
                 </table>
 
                 {hall && (
-                  <div className="space-y-2">
-                    <h4 className="font-display text-xs font-extrabold text-center text-black">
-                      مخطط توضيحي لموقع الطالب داخل {hall.name} — {assignment.sectorName}
-                    </h4>
+                  <div className="space-y-1">
                     <ExamHallMapView
                       hall={hall}
                       mode="student_highlight"
-                      assignments={[assignment]}
-                      filterSectorId={assignment.sectorId}
+                      assignments={hallAssignments}
+                      filterSectorIds={printableSectorIds}
                       compactPrint
                       occupiedSlotKeys={occupiedSlotKeys}
                       studentSeatSlotKey={assignment.seatSlotKey}
@@ -313,14 +324,14 @@ export function StudentExamSeatingPanel({
                 )}
               </div>
 
-              <div className="pt-3 border-t border-black flex items-end justify-between gap-4">
-                <div className="space-y-1 text-[11px] text-neutral-700 font-semibold">
+              <div className="pt-1.5 border-t border-[#0B1F3A] flex items-end justify-between gap-4">
+                <div className="space-y-0.5 text-[10px] text-neutral-700 font-semibold">
                   <p>{settings.footerText}</p>
                   <p className="tabular-nums">
                     تاريخ الإصدار: {new Date().toLocaleDateString('ar-IQ')}
                   </p>
                 </div>
-                <PrincipalSignature compact />
+                <PrincipalSignature density="roster" />
               </div>
             </div>
           </div>

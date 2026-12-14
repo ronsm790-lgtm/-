@@ -54,10 +54,12 @@ import {
   loadOfflineExamSeatAssignments,
   loadOfflineExamSeatingPlans,
   loadOfflineStudentExamSeatAssignments,
+  loadOfflineStudentHallExamSeatAssignments,
   saveOfflineExamHallTemplates,
   saveOfflineExamSeatAssignments,
   saveOfflineExamSeatingPlans,
   saveOfflineStudentExamSeatAssignments,
+  saveOfflineStudentHallExamSeatAssignments,
 } from './offlineCache.ts';
 import { mergeDeltaRecords } from './smartSyncEngine.ts';
 import {
@@ -337,7 +339,8 @@ export function subscribeToExamSeatAssignments(
 /**
  * Strictly student-only inquiry subscription:
  * - Immediately emits [] and blocks any Firestore/cache access for 'parent' or 'guest'.
- * - Fetches ONLY the signed-in student's own published assignments + published plan metadata.
+ * - Fetches the signed-in student's published assignments + all published seats in the same hall
+ *   so the student sees the exact same hall map with peer names and their own seat highlighted.
  */
 export function subscribeToStudentPublishedSeating(params: {
   viewerRole: PortalEntryRole | 'student' | 'parent' | 'guest';
@@ -348,6 +351,7 @@ export function subscribeToStudentPublishedSeating(params: {
       assignment: ExamSeatAssignment;
       hall: ExamHallTemplate | null;
       occupiedSlotKeys: string[];
+      hallAssignments: ExamSeatAssignment[];
     }>
   ) => void;
 }): Unsubscribe {
@@ -365,7 +369,9 @@ export function subscribeToStudentPublishedSeating(params: {
   let disposed = false;
   let currentPlans: ExamSeatingPlan[] = [];
   let currentStudentAssignments: ExamSeatAssignment[] =
-    loadOfflineStudentExamSeatAssignments(cleanNationalId) ?? [];
+    loadOfflineStudentHallExamSeatAssignments(cleanNationalId) ??
+    loadOfflineStudentExamSeatAssignments(cleanNationalId) ??
+    [];
 
   const emitCombined = () => {
     if (disposed) return;
@@ -386,9 +392,9 @@ export function subscribeToStudentPublishedSeating(params: {
     { publishedOnly: true }
   );
 
-  const fetchStudentOwnAssignments = async () => {
+  const fetchStudentAndHallAssignments = async () => {
     if (disposed || isClientOffline() || !auth.currentUser) {
-      // If locally cached on the same device (offline or test mode), also resolve from global offline store if strictly matching student's own published record
+      // Offline / local fallback on same device: resolve from global offline store strictly for student's published halls
       const fallbackAll = loadOfflineExamSeatAssignments();
       if (Array.isArray(fallbackAll)) {
         const own = fallbackAll.filter(
@@ -397,8 +403,13 @@ export function subscribeToStudentPublishedSeating(params: {
             a.planStatus === 'published'
         );
         if (own.length > 0) {
-          currentStudentAssignments = own;
+          const hallPairs = new Set(own.map((a) => `${a.planId}::${a.hallId}`));
+          const hallScoped = fallbackAll.filter(
+            (a) => a.planStatus === 'published' && hallPairs.has(`${a.planId}::${a.hallId}`)
+          );
+          currentStudentAssignments = hallScoped;
           saveOfflineStudentExamSeatAssignments(cleanNationalId, own);
+          saveOfflineStudentHallExamSeatAssignments(cleanNationalId, hallScoped);
         }
       }
       emitCombined();
@@ -406,33 +417,82 @@ export function subscribeToStudentPublishedSeating(params: {
     }
 
     try {
-      const q = query(
+      const ownQuery = query(
         collection(db, 'exam_seat_assignments'),
         where('studentNationalId', '==', cleanNationalId),
         where('planStatus', '==', 'published')
       );
-      const snap = await resilientGetDocs(q);
-      if (disposed || !snap) return;
-      const list: ExamSeatAssignment[] = [];
-      snap.forEach((d) => {
-        list.push(d.data() as ExamSeatAssignment);
+      const ownSnap = await resilientGetDocs(ownQuery);
+      if (disposed || !ownSnap) return;
+
+      const ownList: ExamSeatAssignment[] = [];
+      ownSnap.forEach((d) => {
+        ownList.push(d.data() as ExamSeatAssignment);
       });
-      currentStudentAssignments = list;
-      saveOfflineStudentExamSeatAssignments(cleanNationalId, list);
+      saveOfflineStudentExamSeatAssignments(cleanNationalId, ownList);
+
+      // Fetch peer assignments in each hall where this student is seated
+      const hallPairs = new Map<string, { planId: string; hallId: string }>();
+      for (const a of ownList) {
+        hallPairs.set(`${a.planId}::${a.hallId}`, { planId: a.planId, hallId: a.hallId });
+      }
+
+      const byId = new Map<string, ExamSeatAssignment>();
+      for (const a of ownList) byId.set(a.id, a);
+
+      await Promise.all(
+        Array.from(hallPairs.values()).map(async ({ planId, hallId }) => {
+          try {
+            const hallQuery = query(
+              collection(db, 'exam_seat_assignments'),
+              where('planId', '==', planId),
+              where('hallId', '==', hallId),
+              where('planStatus', '==', 'published')
+            );
+            const hallSnap = await resilientGetDocs(hallQuery);
+            hallSnap?.forEach((d) => {
+              const row = d.data() as ExamSeatAssignment;
+              byId.set(row.id, row);
+            });
+          } catch {
+            // Fallback: query plan-level published rows if 3-clause filter isn't indexed yet
+            try {
+              const planQuery = query(
+                collection(db, 'exam_seat_assignments'),
+                where('planId', '==', planId),
+                where('planStatus', '==', 'published')
+              );
+              const planSnap = await resilientGetDocs(planQuery);
+              planSnap?.forEach((d) => {
+                const row = d.data() as ExamSeatAssignment;
+                if (row.hallId === hallId) {
+                  byId.set(row.id, row);
+                }
+              });
+            } catch {
+              // Keep own assignment safely
+            }
+          }
+        })
+      );
+
+      if (disposed) return;
+      const merged = Array.from(byId.values());
+      currentStudentAssignments = merged;
+      saveOfflineStudentHallExamSeatAssignments(cleanNationalId, merged);
       emitCombined();
     } catch {
-      // Fallback safely to student's local cache
       emitCombined();
     }
   };
 
-  void fetchStudentOwnAssignments();
+  void fetchStudentAndHallAssignments();
   const unsubMeta = subscribeToSyncMeta(() => {
-    void fetchStudentOwnAssignments();
+    void fetchStudentAndHallAssignments();
   });
 
   const onLocalChanged = () => {
-    void fetchStudentOwnAssignments();
+    void fetchStudentAndHallAssignments();
   };
   if (typeof window !== 'undefined') {
     window.addEventListener(SEATING_ASSIGNMENTS_EVENT, onLocalChanged);
@@ -540,7 +600,8 @@ export function createInitialExamSeatingPlan(params: {
 }): ExamSeatingPlan {
   const nowIso = params.nowIso ?? new Date().toISOString();
   const eligible = filterEligibleClassesForExamSeating(params.classes, params.examKind);
-  const matchingHalls = filterHallsForDesignerExam(params.halls, params.examKind);
+  const matchingHalls =
+    params.halls.length > 0 ? params.halls : filterHallsForDesignerExam(params.halls, params.examKind);
   const hallSnapshots: Record<string, ExamHallTemplate> = {};
   const participatingHallIds: string[] = [];
   for (const h of matchingHalls) {

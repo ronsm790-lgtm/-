@@ -817,6 +817,13 @@ export function orderStudentsForDistribution(
   return interleaved;
 }
 
+export function clearClassAssignments(
+  assignments: ExamSeatAssignment[],
+  classId: number
+): ExamSeatAssignment[] {
+  return assignments.filter((a) => a.classId !== classId);
+}
+
 export function autoDistributeStudentsToHalls(params: {
   plan: ExamSeatingPlan;
   students: Student[];
@@ -824,6 +831,8 @@ export function autoDistributeStudentsToHalls(params: {
   existingAssignments: ExamSeatAssignment[];
   strategy: ExamSeatingDistributionStrategy;
   fillMode: 'fill_vacant_only' | 'redistribute_all';
+  targetClassId?: number | null;
+  targetHallIds?: string[] | null;
   autoAssignSeatNumbers?: boolean;
   actorUsername: string;
   nowIso?: string;
@@ -833,39 +842,64 @@ export function autoDistributeStudentsToHalls(params: {
   newlyPlacedCount: number;
 } {
   const nowIso = params.nowIso || new Date().toISOString();
-  const eligibleStudents = filterEligibleStudentsForExamSeating(
+  const allEligibleStudents = filterEligibleStudentsForExamSeating(
     params.students,
     params.classes,
     params.plan.examKind,
     params.plan.academicYearId
   );
-  const eligibleStudentIds = new Set(eligibleStudents.map((s) => s.id));
+  const allEligibleStudentIds = new Set(allEligibleStudents.map((s) => s.id));
+  const scopedClassId =
+    params.targetClassId !== undefined && params.targetClassId !== null
+      ? Number(params.targetClassId)
+      : null;
 
-  // Build ordered slots across all participating halls
-  const allSlots: ExamHallSeatSlot[] = [];
+  const targetStudents =
+    scopedClassId !== null
+      ? allEligibleStudents.filter((s) => s.classId === scopedClassId)
+      : allEligibleStudents;
+
+  // All valid slots across ALL participating halls (preserving placements of other classes)
+  const allPlanValidSlotKeys = new Set<string>();
   for (const hallId of params.plan.participatingHallIds) {
     const hall = params.plan.hallSnapshots[hallId];
     if (!hall) continue;
-    allSlots.push(...enumerateHallSeats(hall));
+    for (const sl of enumerateHallSeats(hall)) {
+      allPlanValidSlotKeys.add(sl.seatSlotKey);
+    }
   }
-  const validSlotKeys = new Set(allSlots.map((sl) => sl.seatSlotKey));
 
-  const keptAssignments =
-    params.fillMode === 'fill_vacant_only'
-      ? params.existingAssignments.filter(
-          (a) =>
-            eligibleStudentIds.has(a.studentId) && validSlotKeys.has(a.seatSlotKey)
-        )
-      : [];
+  // Target halls for placing this batch (defaults to all participating halls in order)
+  const targetHallFilter =
+    Array.isArray(params.targetHallIds) && params.targetHallIds.length > 0
+      ? new Set(params.targetHallIds)
+      : null;
+  const targetSlots: ExamHallSeatSlot[] = [];
+  for (const hallId of params.plan.participatingHallIds) {
+    if (targetHallFilter && !targetHallFilter.has(hallId)) continue;
+    const hall = params.plan.hallSnapshots[hallId];
+    if (!hall) continue;
+    targetSlots.push(...enumerateHallSeats(hall));
+  }
+
+  const keptAssignments = params.existingAssignments.filter((a) => {
+    if (!allEligibleStudentIds.has(a.studentId)) return false;
+    if (!allPlanValidSlotKeys.has(a.seatSlotKey)) return false;
+    if (scopedClassId !== null && a.classId !== scopedClassId) {
+      // Always preserve other classes' existing seats on the shared hall maps
+      return true;
+    }
+    return params.fillMode === 'fill_vacant_only';
+  });
 
   const placedStudentIds = new Set(keptAssignments.map((a) => a.studentId));
   const occupiedSlots = new Set(keptAssignments.map((a) => a.seatSlotKey));
 
   const remainingStudents = orderStudentsForDistribution(
-    eligibleStudents.filter((s) => !placedStudentIds.has(s.id)),
+    targetStudents.filter((s) => !placedStudentIds.has(s.id)),
     params.strategy
   );
-  const freeSlots = allSlots.filter((sl) => !occupiedSlots.has(sl.seatSlotKey));
+  const freeSlots = targetSlots.filter((sl) => !occupiedSlots.has(sl.seatSlotKey));
 
   const newAssignments: ExamSeatAssignment[] = [];
   const unplacedStudents: Student[] = [];
@@ -1163,6 +1197,7 @@ export function resolveStudentPublishedSeating(params: {
   assignment: ExamSeatAssignment;
   hall: ExamHallTemplate | null;
   occupiedSlotKeys: string[];
+  hallAssignments: ExamSeatAssignment[];
 }> {
   if (!canViewerAccessExamSeatingInquiry(params.viewerRole)) {
     return [];
@@ -1185,21 +1220,46 @@ export function resolveStudentPublishedSeating(params: {
     .map((assignment) => {
       const plan = publishedPlansById.get(assignment.planId)!;
       const hall = plan.hallSnapshots?.[assignment.hallId] ?? null;
+      const peersInHall = params.assignments.filter(
+        (a) =>
+          a.planId === assignment.planId &&
+          a.hallId === assignment.hallId &&
+          a.planStatus === 'published'
+      );
+      const hallAssignments = peersInHall.some((a) => a.id === assignment.id)
+        ? peersInHall
+        : [assignment, ...peersInHall];
       const occupiedSlotKeys =
-        plan.occupiedSlotKeysByHall?.[assignment.hallId] ?? [assignment.seatSlotKey];
+        hallAssignments.length > 0
+          ? hallAssignments.map((a) => a.seatSlotKey)
+          : plan.occupiedSlotKeysByHall?.[assignment.hallId] ?? [assignment.seatSlotKey];
       return {
         plan,
         assignment,
         hall,
         occupiedSlotKeys,
+        hallAssignments,
       };
     })
     .sort((a, b) => (a.plan.examKind === 'midyear' ? -1 : 1));
 }
 
 // ============================================================================
-// PRINT CENTER GROUPING & HALL STATS
+// PRINT CENTER GROUPING, SECTOR CHUNKING & HALL STATS
 // ============================================================================
+
+export function chunkHallSectorsForPrint(
+  hall: ExamHallTemplate,
+  sectorsPerPage = 2
+): ExamHallSector[][] {
+  const sorted = [...(hall.sectors || [])].sort((a, b) => a.order - b.order);
+  const safeSize = Math.max(1, Math.round(sectorsPerPage) || 2);
+  const chunks: ExamHallSector[][] = [];
+  for (let i = 0; i < sorted.length; i += safeSize) {
+    chunks.push(sorted.slice(i, i + safeSize));
+  }
+  return chunks;
+}
 
 export function buildHallSeatingStats(
   hall: ExamHallTemplate,

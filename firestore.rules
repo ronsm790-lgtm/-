@@ -1245,15 +1245,15 @@ service cloud.firestore {
       allow delete: if isValidId(planId) && isAdmin();
     }
 
-    // Exam Seat Assignments (admin manages all; student reads ONLY own published assignment; parents/guests strictly denied)
+    // Exam Seat Assignments (admin manages all; verified signed-in users read published placements to render hall maps; unauthenticated parents/guests strictly denied)
     match /exam_seat_assignments/{assignmentId} {
-      allow get: if isValidId(assignmentId) && (
+      allow get: if isValidId(assignmentId) && isVerifiedUser() && (
         isAdmin() ||
-        (existing().planStatus == 'published' && isDailyStudentOwner(existing().studentNationalId))
+        existing().planStatus == 'published'
       );
       allow list: if isAdmin() || (
-        resource.data.planStatus == 'published' &&
-        isDailyStudentOwner(resource.data.studentNationalId)
+        isVerifiedUser() &&
+        resource.data.planStatus == 'published'
       );
       allow create: if isValidId(assignmentId) && isAdmin() && isValidExamSeatAssignment(incoming()) && incoming().id == assignmentId;
       allow update: if isValidId(assignmentId) && isAdmin() && isValidExamSeatAssignment(incoming()) && incoming().id == existing().id;

@@ -2,12 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Building2,
-  CalendarCheck2,
   CheckCircle2,
   Copy,
   Layers,
   Plus,
-  RefreshCw,
   Save,
   Trash2,
 } from 'lucide-react';
@@ -18,9 +16,6 @@ import {
   computeHallCapacity,
   createDefaultHallTemplate,
   DEFAULT_FRONT_LABEL,
-  EXAM_SEATING_EXAM_KIND_LABELS,
-  EXAM_SEATING_EXAM_SHORT_LABELS,
-  filterHallsForDesignerExam,
   getColumnStudentSlotsCount,
   moveColumnAcrossSectors,
   removeColumnFromSector,
@@ -36,44 +31,20 @@ import {
   saveExamHallTemplate,
 } from '../../lib/examSeatingService.ts';
 import { formatFirestoreUiError } from '../../lib/firebase.ts';
-import type {
-  AdminUser,
-  ExamHallTemplate,
-  ExamSeatingExamKind,
-} from '../../types/school.ts';
+import type { AdminUser, ExamHallTemplate } from '../../types/school.ts';
 import { ExamHallMapView } from './ExamHallMapView.tsx';
 
 interface ExamHallDesignerProps {
   currentAdmin: AdminUser;
   halls: ExamHallTemplate[];
   canManage: boolean;
-  onSelectExamKind?: (kind: ExamSeatingExamKind) => void;
 }
-
-const EXAM_DESIGNER_OPTIONS: Array<{
-  kind: ExamSeatingExamKind;
-  title: string;
-  scopeDesc: string;
-}> = [
-  {
-    kind: 'midyear',
-    title: 'امتحان نصف السنة',
-    scopeDesc: 'الصفوف المشمولة: الرابع، الخامس، السادس',
-  },
-  {
-    kind: 'final',
-    title: 'الامتحان النهائي',
-    scopeDesc: 'الصفوف المشمولة: الرابع والخامس فقط',
-  },
-];
 
 export function ExamHallDesigner({
   currentAdmin,
   halls,
   canManage,
-  onSelectExamKind,
 }: ExamHallDesignerProps) {
-  const [selectedExamKind, setSelectedExamKind] = useState<ExamSeatingExamKind | null>(null);
   const [selectedHallId, setSelectedHallId] = useState<string>('');
   const [draft, setDraft] = useState<ExamHallTemplate | null>(null);
   const [isNewUnsaved, setIsNewUnsaved] = useState(false);
@@ -89,36 +60,24 @@ export function ExamHallDesigner({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const visibleHalls = useMemo(
-    () => (selectedExamKind ? filterHallsForDesignerExam(halls, selectedExamKind) : []),
-    [halls, selectedExamKind]
-  );
-
   useEffect(() => {
-    if (!selectedExamKind) {
-      setSelectedHallId('');
-      setDraft(null);
-      setIsNewUnsaved(false);
-      setIsDirty(false);
-      return;
-    }
     if (isNewUnsaved) return;
-    if (visibleHalls.length === 0) {
+    if (halls.length === 0) {
       setSelectedHallId('');
       setDraft(null);
       setIsDirty(false);
       return;
     }
-    if (isDirty && selectedHallId && visibleHalls.some((h) => h.id === selectedHallId)) {
+    if (isDirty && selectedHallId && halls.some((h) => h.id === selectedHallId)) {
       return;
     }
-    const found = visibleHalls.find((h) => h.id === selectedHallId) ?? visibleHalls[0];
+    const found = halls.find((h) => h.id === selectedHallId) ?? halls[0];
     if (found) {
       setSelectedHallId(found.id);
       setDraft(cloneHallTemplate(found));
       setIsDirty(false);
     }
-  }, [isDirty, isNewUnsaved, selectedExamKind, selectedHallId, visibleHalls]);
+  }, [halls, isDirty, isNewUnsaved, selectedHallId]);
 
   useEffect(() => {
     if (!draft || draft.sectors.length === 0) return;
@@ -151,26 +110,13 @@ export function ExamHallDesigner({
     setDraft((prev) => (prev ? updater(prev) : prev));
   };
 
-  const handleChooseExamKind = (kind: ExamSeatingExamKind) => {
-    setSelectedExamKind(kind);
-    setIsNewUnsaved(false);
-    setIsDirty(false);
-    setSelectedHallId('');
-    setDraft(null);
-    setMessage(null);
-    setError(null);
-    onSelectExamKind?.(kind);
-  };
-
   const handleCreateNewHall = () => {
-    if (!selectedExamKind) return;
     setError(null);
     setMessage(null);
-    const nextNum = visibleHalls.length + 1;
+    const nextNum = halls.length + 1;
     const fresh = createDefaultHallTemplate({
       name: `قاعة رقم (${nextNum})`,
       code: String(nextNum),
-      examKind: selectedExamKind,
       sectorsCount: 2,
       columnsPerSector: 3,
       benchesPerColumn: 10,
@@ -184,13 +130,12 @@ export function ExamHallDesigner({
   };
 
   const handleDuplicateHall = () => {
-    if (!draft || !selectedExamKind) return;
+    if (!draft) return;
     setError(null);
     setMessage(null);
     const copy = createDefaultHallTemplate({
       name: `${draft.name} (نسخة)`,
       code: `${draft.code}-ن`,
-      examKind: draft.examKind ?? selectedExamKind,
       frontLabel: draft.frontLabel,
       notes: draft.notes,
       createdBy: currentAdmin.username,
@@ -212,7 +157,7 @@ export function ExamHallDesigner({
   };
 
   const handleSaveHall = async () => {
-    if (!draft || !selectedExamKind) return;
+    if (!draft) return;
     if (!draft.name.trim()) {
       setError('يرجى إدخال اسم أو رقم القاعة.');
       return;
@@ -222,21 +167,18 @@ export function ExamHallDesigner({
     setMessage(null);
     try {
       const cloned = cloneHallTemplate(draft);
+      delete cloned.examKind;
       const toSave: ExamHallTemplate = {
         ...cloned,
         code: String(cloned.code || '').trim() || '1',
-        examKind: isNewUnsaved ? (cloned.examKind ?? selectedExamKind) : cloned.examKind,
       };
       const saved = await saveExamHallTemplate(toSave, currentAdmin);
       setIsNewUnsaved(false);
       setIsDirty(false);
       setSelectedHallId(saved.id);
       setDraft(cloneHallTemplate(saved));
-      const examLabel = saved.examKind
-        ? EXAM_SEATING_EXAM_SHORT_LABELS[saved.examKind]
-        : 'جميع الامتحانات';
       setMessage(
-        `تم حفظ تصميم (${saved.name}) لـ «${examLabel}» بسعة إجمالية (${computeHallCapacity(saved).seatsCount} طالب) بنجاح.`
+        `تم حفظ تصميم (${saved.name}) بسعة إجمالية (${computeHallCapacity(saved).seatsCount} طالب) كخريطة موحدة بنجاح.`
       );
     } catch (err: any) {
       setError(formatFirestoreUiError(err, 'تعذر حفظ تصميم القاعة.'));
@@ -264,126 +206,9 @@ export function ExamHallDesigner({
 
   const activeBatchSector = draft?.sectors.find((s) => s.id === batchTargetSectorId);
 
-  // Step 1: Require choosing the exam first before starting hall design
-  if (!selectedExamKind) {
-    return (
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-7 space-y-5 shadow-xs">
-        <div className="flex items-start gap-3">
-          <div className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-            <CalendarCheck2 className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="inline-block text-[11px] font-extrabold text-[#C59B27] mb-0.5">
-              الخطوة 1 · قبل البدء بالتصميم
-            </span>
-            <h3 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A] dark:text-white">
-              اختر الامتحان أولاً ثم ابدأ بتصميم القاعات
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
-              حدد نوع الامتحان الذي تريد تصميم القاعات والقطاعات والسرر له، وبعد الاختيار ستفتح لك أدوات التصميم ومكتبة القاعات المرتبطة به.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {EXAM_DESIGNER_OPTIONS.map((opt) => {
-            const count = filterHallsForDesignerExam(halls, opt.kind).length;
-            return (
-              <button
-                key={opt.kind}
-                type="button"
-                onClick={() => handleChooseExamKind(opt.kind)}
-                className="group text-right rounded-2xl border-2 border-slate-200 dark:border-slate-700 hover:border-[#0B1F3A] dark:hover:border-[#C59B27] bg-slate-50/70 dark:bg-slate-800/60 hover:bg-white dark:hover:bg-slate-800 p-5 transition-all cursor-pointer flex flex-col justify-between gap-4 shadow-2xs"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <span className="inline-block px-2.5 py-0.5 rounded-md bg-[#0B1F3A] text-[#C59B27] text-[10px] font-extrabold">
-                      {EXAM_SEATING_EXAM_SHORT_LABELS[opt.kind]}
-                    </span>
-                    <h4 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A] dark:text-white pt-1">
-                      {opt.title}
-                    </h4>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold">
-                      {opt.scopeDesc}
-                    </p>
-                  </div>
-                  <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-[#C59B27] flex items-center justify-center shrink-0 group-hover:bg-[#0B1F3A] group-hover:text-[#C59B27] transition-colors">
-                    <Building2 className="w-5 h-5" />
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs">
-                  <span className="font-bold text-slate-500 dark:text-slate-400 tabular-nums">
-                    القاعات المتاحة: <strong className="text-[#0B1F3A] dark:text-white">{count}</strong>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C59B27] text-[#0B1F3A] font-extrabold">
-                    <span>اختيار والبدء بالتصميم</span>
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-    );
-  }
-
   return (
     <div className="space-y-4">
-      {/* Selected Exam Context Strip */}
-      <section className="bg-[#0B1F3A] text-white border border-[#C59B27]/50 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-[#C59B27] text-[#0B1F3A] flex items-center justify-center shrink-0">
-            <CalendarCheck2 className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <span className="block text-[10px] font-bold text-[#C59B27]">
-              الخطوة 2 · التصميم نشط للامتحان المختار
-            </span>
-            <h3 className="font-display text-sm sm:text-base font-extrabold text-white truncate">
-              {EXAM_SEATING_EXAM_KIND_LABELS[selectedExamKind]}
-            </h3>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex p-1 rounded-xl bg-[#132F56] border border-white/10 gap-1">
-            {EXAM_DESIGNER_OPTIONS.map((opt) => {
-              const active = selectedExamKind === opt.kind;
-              return (
-                <button
-                  key={opt.kind}
-                  type="button"
-                  onClick={() => handleChooseExamKind(opt.kind)}
-                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-[#C59B27] text-[#0B1F3A]'
-                      : 'text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  {EXAM_SEATING_EXAM_SHORT_LABELS[opt.kind]}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedExamKind(null);
-              setIsNewUnsaved(false);
-              setMessage(null);
-              setError(null);
-            }}
-            className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
-            <span>تغيير الامتحان</span>
-          </button>
-        </div>
-      </section>
-
-      {/* Saved Hall Library Bar */}
+      {/* Unified Shared Hall Library Bar */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -392,10 +217,10 @@ export function ExamHallDesigner({
             </div>
             <div>
               <h3 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white">
-                مكتبة القاعات — {EXAM_SEATING_EXAM_SHORT_LABELS[selectedExamKind]}
+                مكتبة خرائط القاعات الموحدة ({halls.length})
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                صمّم القاعات بالقطاعات والسرر وحدد عدد الطلبة في كل سرة لهذا الامتحان أو شاركها مع الامتحانات الأخرى.
+                نفس خرائط القاعات الثابتة تُستخدم لجميع الصفوف والامتحانات مع ثبات حجم حقول الطلبة في العرض والطباعة.
               </p>
             </div>
           </div>
@@ -424,10 +249,10 @@ export function ExamHallDesigner({
           )}
         </div>
 
-        {visibleHalls.length === 0 && !draft ? (
+        {halls.length === 0 && !draft ? (
           <div className="p-6 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2.5">
             <p className="text-xs sm:text-sm font-bold text-slate-600 dark:text-slate-300">
-              لا توجد قاعات مصممة لـ «{EXAM_SEATING_EXAM_SHORT_LABELS[selectedExamKind]}» بعد. ابدأ بإنشاء أول قاعة الآن.
+              لا توجد قاعات مصممة بعد. ابدأ بإنشاء أول قاعة لتظهر في التوزيع والطباعة وبوابة الطلبة.
             </p>
             {canManage && (
               <button
@@ -442,7 +267,7 @@ export function ExamHallDesigner({
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-            {visibleHalls.map((h) => {
+            {halls.map((h) => {
               const cap = computeHallCapacity(h);
               const active = !isNewUnsaved && selectedHallId === h.id;
               return (
@@ -450,7 +275,7 @@ export function ExamHallDesigner({
                   key={h.id}
                   type="button"
                   onClick={() => handleSelectSavedHall(h)}
-                  className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                  className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
                     active
                       ? 'bg-[#0B1F3A] text-white border-[#0B1F3A] shadow-xs'
                       : 'bg-slate-50 dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
@@ -466,9 +291,6 @@ export function ExamHallDesigner({
                   >
                     {cap.seatsCount} طالب
                   </span>
-                  {!h.examKind && (
-                    <span className="text-[10px] opacity-75">(مشتركة)</span>
-                  )}
                 </button>
               );
             })}
@@ -497,7 +319,7 @@ export function ExamHallDesigner({
       {draft && (
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
           {/* Metadata & Summary */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                 اسم / رقم القاعة
@@ -522,32 +344,6 @@ export function ExamHallDesigner({
                 placeholder="مثال: 1"
                 className="min-h-[40px] w-full px-3 py-1.5 text-xs font-mono font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
               />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                الامتحان المرتبط بالقاعة
-              </label>
-              <select
-                aria-label="الامتحان المرتبط بالقاعة"
-                value={draft.examKind ?? ''}
-                onChange={(e) => {
-                  const val = e.target.value as ExamSeatingExamKind | '';
-                  mutateDraft((prev) => {
-                    if (!val) {
-                      const next = { ...prev };
-                      delete next.examKind;
-                      return next;
-                    }
-                    return { ...prev, examKind: val };
-                  });
-                }}
-                className="min-h-[40px] w-full px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
-              >
-                <option value="midyear">امتحان نصف السنة</option>
-                <option value="final">الامتحان النهائي</option>
-                <option value="">مشتركة لجميع الامتحانات</option>
-              </select>
             </div>
 
             <div className="sm:col-span-2">

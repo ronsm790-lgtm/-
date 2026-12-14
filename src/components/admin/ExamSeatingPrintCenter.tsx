@@ -6,11 +6,9 @@ import {
   Layers,
   Map as MapIcon,
   Printer,
-  Scissors,
-  ShieldCheck,
-  Ticket,
 } from 'lucide-react';
 import {
+  chunkHallSectorsForPrint,
   EXAM_SEATING_EXAM_SHORT_LABELS,
   groupAssignmentsForPrint,
   sortAssignmentsBySpatialOrder,
@@ -31,13 +29,13 @@ import { OfficialSheetHeader, PrincipalSignature } from '../ReportCard.tsx';
 import { ResponsiveSheetFrame } from '../ui/ResponsiveSheetFrame.tsx';
 import { ExamHallMapView } from './ExamHallMapView.tsx';
 
-type PrintReportMode =
-  | 'sector_maps'
-  | 'seat_cards'
-  | 'hall_rosters'
-  | 'grouped_rosters';
+type PrintReportMode = 'sector_maps' | 'hall_rosters' | 'grouped_rosters';
 
-type MapPrintScope = 'all_halls_sectors' | 'hall_all_sectors' | 'single_sector' | 'hall_combined';
+type MapPrintScope =
+  | 'all_halls_two_sectors'
+  | 'hall_two_sectors'
+  | 'single_sector'
+  | 'hall_combined';
 
 interface ExamSeatingPrintCenterProps {
   plan: ExamSeatingPlan;
@@ -50,12 +48,11 @@ interface PrintablePageItem {
   fileSlug: string;
   title: string;
   subtitle: string;
-  kind: 'map' | 'roster' | 'cards';
+  kind: 'map' | 'roster';
   hall?: ExamHallTemplate;
   hallAssignments?: ExamSeatAssignment[];
-  filterSectorId?: string | null;
+  filterSectorIds?: string[] | null;
   rosterRows?: ExamSeatAssignment[];
-  cardsRows?: ExamSeatAssignment[];
 }
 
 export function ExamSeatingPrintCenter({
@@ -72,7 +69,7 @@ export function ExamSeatingPrintCenter({
   );
 
   const [printMode, setPrintMode] = useState<PrintReportMode>('sector_maps');
-  const [mapScope, setMapScope] = useState<MapPrintScope>('all_halls_sectors');
+  const [mapScope, setMapScope] = useState<MapPrintScope>('all_halls_two_sectors');
   const [selectedHallId, setSelectedHallId] = useState<string>(participatingHalls[0]?.id ?? 'all');
   const [selectedSectorId, setSelectedSectorId] = useState<string>('all');
   const [rosterGroupBy, setRosterGroupBy] = useState<'hall' | 'class' | 'section'>('class');
@@ -103,41 +100,41 @@ export function ExamSeatingPrintCenter({
 
   const pages = useMemo<PrintablePageItem[]>(() => {
     if (printMode === 'sector_maps') {
-      if (mapScope === 'all_halls_sectors') {
+      if (mapScope === 'all_halls_two_sectors') {
         const items: PrintablePageItem[] = [];
         for (const h of participatingHalls) {
           const hallAssignments = assignments.filter((a) => a.hallId === h.id);
-          const sortedSecs = [...(h.sectors || [])].sort((a, b) => a.order - b.order);
-          for (const sec of sortedSecs) {
+          const sectorPairs = chunkHallSectorsForPrint(h, 2);
+          sectorPairs.forEach((pair, pairIdx) => {
+            const pairNames = pair.map((s) => s.name).join(' و ');
             items.push({
-              id: `map_${h.id}_${sec.id}`,
-              fileSlug: `خريطة-${h.name}-${sec.name}`,
-              title: `${h.name} – ${sec.name}`,
+              id: `map_${h.id}_p${pairIdx + 1}`,
+              fileSlug: `خريطة-${h.name}-${pair.map((s) => s.name).join('-')}`,
+              title: `${h.name} — ${pairNames}`,
               subtitle: examShortTitle,
               kind: 'map',
               hall: h,
               hallAssignments,
-              filterSectorId: sec.id,
+              filterSectorIds: pair.map((s) => s.id),
             });
-          }
+          });
         }
         return items;
       }
 
-      if (mapScope === 'hall_all_sectors' && selectedHallObj) {
+      if (mapScope === 'hall_two_sectors' && selectedHallObj) {
         const hallAssignments = assignments.filter((a) => a.hallId === selectedHallObj.id);
-        return [...(selectedHallObj.sectors || [])]
-          .sort((a, b) => a.order - b.order)
-          .map((sec) => ({
-            id: `map_${selectedHallObj.id}_${sec.id}`,
-            fileSlug: `خريطة-${selectedHallObj.name}-${sec.name}`,
-            title: `${selectedHallObj.name} – ${sec.name}`,
-            subtitle: examShortTitle,
-            kind: 'map',
-            hall: selectedHallObj,
-            hallAssignments,
-            filterSectorId: sec.id,
-          }));
+        const sectorPairs = chunkHallSectorsForPrint(selectedHallObj, 2);
+        return sectorPairs.map((pair, pairIdx) => ({
+          id: `map_${selectedHallObj.id}_p${pairIdx + 1}`,
+          fileSlug: `خريطة-${selectedHallObj.name}-${pair.map((s) => s.name).join('-')}`,
+          title: `${selectedHallObj.name} — ${pair.map((s) => s.name).join(' و ')}`,
+          subtitle: examShortTitle,
+          kind: 'map',
+          hall: selectedHallObj,
+          hallAssignments,
+          filterSectorIds: pair.map((s) => s.id),
+        }));
       }
 
       if (mapScope === 'single_sector' && selectedHallObj) {
@@ -154,7 +151,7 @@ export function ExamSeatingPrintCenter({
             kind: 'map',
             hall: selectedHallObj,
             hallAssignments: assignments.filter((a) => a.hallId === selectedHallObj.id),
-            filterSectorId: sec.id,
+            filterSectorIds: [sec.id],
           },
         ];
       }
@@ -170,32 +167,7 @@ export function ExamSeatingPrintCenter({
         kind: 'map',
         hall: h,
         hallAssignments: assignments.filter((a) => a.hallId === h.id),
-        filterSectorId: null,
-      }));
-    }
-
-    if (printMode === 'seat_cards') {
-      const hallFiltered =
-        selectedHallId === 'all'
-          ? sortedAllAssignments
-          : sortedAllAssignments.filter((a) => a.hallId === selectedHallId);
-      const sourceRows =
-        selectedHallId !== 'all' && selectedSectorId !== 'all'
-          ? hallFiltered.filter((a) => a.sectorId === selectedSectorId)
-          : hallFiltered;
-
-      const cardsPerPage = orientation === 'landscape' ? 6 : 8;
-      const chunks: ExamSeatAssignment[][] = [];
-      for (let i = 0; i < sourceRows.length; i += cardsPerPage) {
-        chunks.push(sourceRows.slice(i, i + cardsPerPage));
-      }
-      return chunks.map((chunk, idx) => ({
-        id: `cards_p${idx + 1}`,
-        fileSlug: `بطاقات-الجلوس-صفحة-${idx + 1}`,
-        title: `بطاقات الجلوس الامتحانية للقص واللصق (صفحة ${idx + 1})`,
-        subtitle: `${examShortTitle} (${chunk.length} بطاقة)`,
-        kind: 'cards',
-        cardsRows: chunk,
+        filterSectorIds: null,
       }));
     }
 
@@ -236,7 +208,6 @@ export function ExamSeatingPrintCenter({
     assignments,
     examShortTitle,
     mapScope,
-    orientation,
     participatingHalls,
     plan.hallSnapshots,
     printMode,
@@ -270,7 +241,7 @@ export function ExamSeatingPrintCenter({
     try {
       await exportElementsAsPdf(
         els,
-        `أماكن-الجلوس-${examShortTitle}-ملف-موحد.pdf`,
+        `خرائط-الجلوس-${examShortTitle}-ملف-موحد.pdf`,
         orientation
       );
     } finally {
@@ -302,7 +273,7 @@ export function ExamSeatingPrintCenter({
     if (els.length === 0) return;
     setExportingType('png');
     try {
-      await exportElementsAsPngFiles(els, `أماكن-الجلوس-${examShortTitle}`);
+      await exportElementsAsPngFiles(els, `خرائط-الجلوس-${examShortTitle}`);
     } finally {
       setExportingType(null);
     }
@@ -317,7 +288,7 @@ export function ExamSeatingPrintCenter({
     }
     if (
       next === 'sector_maps' &&
-      (mapScope === 'hall_all_sectors' || mapScope === 'single_sector') &&
+      (mapScope === 'hall_two_sectors' || mapScope === 'single_sector') &&
       selectedHallId === 'all' &&
       participatingHalls[0]
     ) {
@@ -327,17 +298,17 @@ export function ExamSeatingPrintCenter({
 
   return (
     <div className="space-y-4">
-      <style media="print">{`@page { size: A4 ${orientation}; margin: 7mm; }`}</style>
+      <style media="print">{`@page { size: A4 ${orientation}; margin: 6mm; }`}</style>
 
       {/* Print Controls Toolbar */}
       <section className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white">
-              مركز الطباعة والقص الشامل (A4) — {examShortTitle}
+              مركز طباعة الخرائط والكشوف (A4) — {examShortTitle}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              طباعة خرائط القطاعات والقاعات، أو استخراج بطاقات الطلبة المنفصلة بعلامات قص جاهزة للصق.
+              خرائط القاعات مصممة بحقول ثابتة الحجم تعرض قطاعين في كل صفحة A4 مع كشوف القاعات والصفوف.
             </p>
           </div>
 
@@ -394,10 +365,9 @@ export function ExamSeatingPrintCenter({
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
           {(
             [
-              { id: 'sector_maps', label: '1. طباعة خرائط القطاعات والقاعات', icon: MapIcon },
-              { id: 'seat_cards', label: '2. طباعة بطاقات الطلبة (قص ولصق)', icon: Ticket },
-              { id: 'hall_rosters', label: 'كشوف القاعات', icon: Layers },
-              { id: 'grouped_rosters', label: 'كشوف حسب الصف / الشعبة', icon: Layers },
+              { id: 'sector_maps', label: '1. طباعة خرائط القاعات والقطاعات', icon: MapIcon },
+              { id: 'hall_rosters', label: '2. كشوف القاعات', icon: Layers },
+              { id: 'grouped_rosters', label: '3. كشوف حسب الصف / الشعبة', icon: Layers },
             ] as const
           ).map((opt) => {
             const Icon = opt.icon;
@@ -437,7 +407,7 @@ export function ExamSeatingPrintCenter({
                     setOrientation('portrait');
                   }
                   if (
-                    (val === 'hall_all_sectors' || val === 'single_sector') &&
+                    (val === 'hall_two_sectors' || val === 'single_sector') &&
                     selectedHallId === 'all' &&
                     participatingHalls[0]
                   ) {
@@ -446,17 +416,16 @@ export function ExamSeatingPrintCenter({
                 }}
                 className="min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
               >
-                <option value="all_halls_sectors">جميع القاعات والقطاعات (كل قطاع في صفحة)</option>
-                <option value="hall_all_sectors">جميع قطاعات قاعة محددة (كل قطاع في صفحة)</option>
-                <option value="single_sector">قطاع واحد محدد</option>
-                <option value="hall_combined">قاعة كاملة (جميع القطاعات في صفحة واحدة)</option>
+                <option value="all_halls_two_sectors">جميع القاعات (قطاعين في كل صفحة)</option>
+                <option value="hall_two_sectors">قاعة محددة (قطاعين في كل صفحة)</option>
+                <option value="single_sector">قطاع واحد منفرد</option>
+                <option value="hall_combined">القاعة كاملة (جميع القطاعات في صفحة واحدة)</option>
               </select>
             </div>
           )}
 
-          {((printMode === 'sector_maps' && mapScope !== 'all_halls_sectors') ||
-            printMode === 'hall_rosters' ||
-            printMode === 'seat_cards') && (
+          {((printMode === 'sector_maps' && mapScope !== 'all_halls_two_sectors') ||
+            printMode === 'hall_rosters') && (
             <div>
               <label className="block text-[10px] font-bold text-slate-500 mb-1">القاعة</label>
               <select
@@ -480,26 +449,23 @@ export function ExamSeatingPrintCenter({
             </div>
           )}
 
-          {((printMode === 'sector_maps' && mapScope === 'single_sector') ||
-            (printMode === 'seat_cards' && selectedHallId !== 'all')) &&
-            selectedHallObj && (
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-1">القطاع</label>
-                <select
-                  aria-label="تحديد القطاع للطباعة"
-                  value={selectedSectorId}
-                  onChange={(e) => setSelectedSectorId(e.target.value)}
-                  className="min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                >
-                  {printMode === 'seat_cards' && <option value="all">جميع قطاعات القاعة</option>}
-                  {selectedHallObj.sectors.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+          {printMode === 'sector_maps' && mapScope === 'single_sector' && selectedHallObj && (
+            <div>
+              <label className="block text-[10px] font-bold text-slate-500 mb-1">القطاع</label>
+              <select
+                aria-label="تحديد القطاع للطباعة"
+                value={selectedSectorId}
+                onChange={(e) => setSelectedSectorId(e.target.value)}
+                className="min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+              >
+                {selectedHallObj.sectors.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {printMode === 'grouped_rosters' && (
             <div>
@@ -556,10 +522,10 @@ export function ExamSeatingPrintCenter({
                       pageRefs.current[page.id] = el;
                     }}
                     dir="rtl"
-                    className={`print-sheet ${sheetClass} mx-auto border-2 border-[#0B1F3A] p-4 print:p-2.5 shadow-md bg-white text-black flex flex-col`}
+                    className={`print-sheet ${sheetClass} mx-auto border-2 border-[#0B1F3A] p-3 print:p-2 shadow-md bg-white text-black flex flex-col`}
                   >
-                    <div className="border border-[#0B1F3A] p-3.5 print:p-2 flex-1 flex flex-col justify-between gap-3">
-                      <div className="space-y-3">
+                    <div className="border border-[#0B1F3A] p-2.5 print:p-1.5 flex-1 flex flex-col justify-between gap-2">
+                      <div className="space-y-2">
                         <OfficialSheetHeader
                           density="roster"
                           republicHeader={settings.republicHeader}
@@ -588,8 +554,8 @@ export function ExamSeatingPrintCenter({
                             hall={page.hall}
                             mode="print"
                             assignments={page.hallAssignments ?? []}
-                            filterSectorId={page.filterSectorId}
-                            compactPrint={orientation === 'landscape'}
+                            filterSectorIds={page.filterSectorIds}
+                            printOrientation={orientation}
                           />
                         )}
 
@@ -631,99 +597,10 @@ export function ExamSeatingPrintCenter({
                             </tbody>
                           </table>
                         )}
-
-                        {page.kind === 'cards' && page.cardsRows && (
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between text-[10px] font-bold text-slate-600 px-1">
-                              <span className="inline-flex items-center gap-1">
-                                <Scissors className="w-3 h-3 text-[#0B1F3A]" />
-                                <span>قص البطاقات على امتداد الحدود المنقطة ولصقها على مكان الطالب</span>
-                              </span>
-                              <span className="tabular-nums">{page.cardsRows.length} بطاقة</span>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-3">
-                              {page.cardsRows.map((card) => {
-                                const longName = card.studentFullName.length > 26;
-                                return (
-                                  /* Dashed Cut-Guide Perimeter around Each Desk Card */
-                                  <div
-                                    key={card.id}
-                                    className="relative border border-dashed border-slate-400 p-2 bg-white break-inside-avoid"
-                                  >
-                                    {/* Corner Cut Marks */}
-                                    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 border-t-2 border-r-2 border-black" />
-                                    <span className="absolute -top-0.5 -left-0.5 w-2 h-2 border-t-2 border-l-2 border-black" />
-                                    <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 border-b-2 border-r-2 border-black" />
-                                    <span className="absolute -bottom-0.5 -left-0.5 w-2 h-2 border-b-2 border-l-2 border-black" />
-
-                                    <div className="border-2 border-[#0B1F3A] bg-white text-black flex flex-col justify-between min-h-[168px]">
-                                      {/* Card Top Navy Header */}
-                                      <div className="bg-[#0B1F3A] text-white px-2.5 py-1.5 flex items-center justify-between gap-2 border-b-2 border-[#C59B27]">
-                                        <div className="flex items-center gap-1.5 min-w-0">
-                                          {settings.emblemUrl ? (
-                                            <img
-                                              src={settings.emblemUrl}
-                                              alt={settings.schoolName}
-                                              referrerPolicy="no-referrer"
-                                              className="w-6 h-6 rounded bg-white p-0.5 object-contain shrink-0"
-                                            />
-                                          ) : (
-                                            <ShieldCheck className="w-4 h-4 text-[#C59B27] shrink-0" />
-                                          )}
-                                          <span className="text-[10px] font-extrabold truncate">
-                                            {settings.schoolName}
-                                          </span>
-                                        </div>
-                                        <span className="text-[9.5px] font-bold text-[#C59B27] shrink-0">
-                                          {card.examTitle} · {settings.academicYear}
-                                        </span>
-                                      </div>
-
-                                      {/* Card Body: Name, Class/Section, Prominent Exam Seat Number */}
-                                      <div className="p-2.5 text-center space-y-1.5 flex-1 flex flex-col justify-center">
-                                        <h4
-                                          className={`font-display font-extrabold text-[#0B1F3A] leading-snug text-balance ${
-                                            longName ? 'text-xs' : 'text-sm'
-                                          }`}
-                                        >
-                                          {card.studentFullName}
-                                        </h4>
-                                        <p className="text-[11px] font-bold text-slate-700">
-                                          {card.className} — شعبة {card.sectionName}
-                                        </p>
-
-                                        <div className="pt-1 flex items-center justify-center">
-                                          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-md border-2 border-[#C59B27] bg-[#FBF7EB]">
-                                            <span className="text-[10px] font-extrabold text-[#0B1F3A]">
-                                              الرقم الامتحاني
-                                            </span>
-                                            <span className="font-mono text-xl font-extrabold text-[#0B1F3A] tabular-nums leading-none">
-                                              {card.examSeatNumber || '—'}
-                                            </span>
-                                          </div>
-                                        </div>
-                                      </div>
-
-                                      {/* Card Bottom Desk Location Strip (Hall · Sector · Column) */}
-                                      <div className="px-2.5 py-1 bg-slate-100 border-t border-slate-300 flex items-center justify-center gap-2 text-[10px] font-bold text-[#0B1F3A]">
-                                        <span>{card.hallName}</span>
-                                        <span aria-hidden="true">·</span>
-                                        <span>{card.sectorName}</span>
-                                        <span aria-hidden="true">·</span>
-                                        <span>{card.columnName}</span>
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
                       </div>
 
-                      <div className="pt-2 border-t border-[#0B1F3A] flex items-end justify-between gap-4">
-                        <div className="space-y-0.5 text-[10.5px] text-neutral-700 font-semibold">
+                      <div className="pt-1.5 border-t border-[#0B1F3A] flex items-end justify-between gap-4">
+                        <div className="space-y-0.5 text-[10px] text-neutral-700 font-semibold">
                           <p>{settings.footerText}</p>
                           <p className="tabular-nums">
                             تاريخ الطباعة: {new Date().toLocaleDateString('ar-IQ')}

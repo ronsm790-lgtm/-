@@ -754,7 +754,7 @@
     },
     "/exam_seat_assignments/{assignmentId}": {
       "schema": { "$ref": "#/entities/ExamSeatAssignment" },
-      "description": "Student seat placements and unique exam seat numbers isolated strictly per student on inquiry."
+      "description": "Student seat placements and unique exam seat numbers; verified signed-in students can view published placements within their exam hall while parents and guests remain excluded."
     }
   }
 }

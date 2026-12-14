@@ -121,7 +121,7 @@ export function ExamSeatingTab({
     { id: 'distributor', label: 'التوزيع وأرقام الجلوس', icon: Users },
     { id: 'maps', label: 'خرائط القاعات', icon: MapIcon },
     { id: 'designer', label: 'مصمم القاعات', icon: Building2 },
-    { id: 'print', label: 'مركز الطباعة والقص', icon: Printer },
+    { id: 'print', label: 'طباعة الخرائط والكشوف', icon: Printer },
   ];
 
   return (
@@ -192,7 +192,6 @@ export function ExamSeatingTab({
           currentAdmin={currentAdmin}
           halls={hallTemplates}
           canManage={canManage}
-          onSelectExamKind={setExamKind}
         />
       )}
 
@@ -221,7 +220,7 @@ export function ExamSeatingTab({
               className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] text-xs font-extrabold cursor-pointer"
             >
               <Printer className="w-4 h-4" />
-              <span>الانتقال لطباعة الخرائط والبطاقات A4</span>
+              <span>طباعة الخرائط (قطاعين / صفحة A4)</span>
             </button>
           </div>
 
@@ -246,6 +245,9 @@ export function ExamSeatingTab({
                       <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                         الموزعون: {stats.occupiedSeats} / {stats.totalSeats} (الشاغر:{' '}
                         {stats.vacantSeats})
+                        {stats.byClass.length > 0
+                          ? ` — ${stats.byClass.map((bc) => `${bc.className}: ${bc.count}`).join(' | ')}`
+                          : ''}
                       </p>
                     </div>
                   </div>
