@@ -210,39 +210,39 @@ export function ExamHallMapView({
       );
     }
 
-    // Print mode & compactPrint student A4 sheet: strictly fixed horizontal rectangular card in pure B&W
+    // Student view mode: show student and peers without cluttering vacant slots
     if (isPrintLike) {
       const isStudentMine = isStudentHighlight && studentSeatSlotKey === slotKey;
       const effectiveSeatNumber = isStudentMine
         ? studentExamSeatNumber || occupant?.examSeatNumber || '—'
         : occupant?.examSeatNumber || '—';
 
+      if (!occupant && !isStudentMine) {
+        return null; // Do not render empty vacant slots on student's interactive map view
+      }
+
       return (
         <div
           key={slotKey}
           aria-current={isStudentMine ? 'true' : undefined}
           style={{ height: '42px', minHeight: '42px', maxHeight: '42px', width: '100%' }}
-          className={`shrink-0 overflow-hidden border border-black px-1.5 py-0.5 flex flex-row items-center justify-between text-right bg-white text-black`}
+          className={`shrink-0 overflow-hidden border px-2 py-0.5 flex flex-row items-center justify-between text-right ${
+            isStudentMine
+              ? 'border-2 border-emerald-600 bg-emerald-100 text-emerald-950 shadow-xs'
+              : 'border-black bg-white text-black'
+          }`}
         >
-          {occupant || isStudentMine ? (
-            <>
-              <div className="min-w-0 flex-1 pr-1">
-                <p className="font-display font-extrabold text-[9.5px] leading-tight truncate text-black">
-                  {occupant?.studentFullName || 'طالب امتحاني'}
-                </p>
-                <p className="text-[8px] font-bold text-neutral-700 truncate">
-                  {occupant ? `${occupant.className} / ${occupant.sectionName}` : 'موقعك'}
-                </p>
-              </div>
-              <div className="border border-black px-1.5 py-0.5 bg-white text-black font-mono text-[10px] font-extrabold tabular-nums shrink-0">
-                {effectiveSeatNumber}
-              </div>
-            </>
-          ) : (
-            <div className="w-full text-center">
-              <span className="text-[9px] font-semibold text-neutral-500">شاغر</span>
-            </div>
-          )}
+          <div className="min-w-0 flex-1 pr-1.5 flex flex-col justify-center">
+            <p className="font-display font-extrabold text-[11px] leading-tight truncate text-black">
+              {occupant?.studentFullName || 'موقعك الامتحاني'}
+            </p>
+            <p className="text-[9px] font-bold text-neutral-800 truncate leading-none pt-0.5">
+              {occupant ? `${occupant.className} — شعبة ${occupant.sectionName}` : 'موقعك الحالي'}
+            </p>
+          </div>
+          <div className="border border-black px-2 py-0.5 bg-white text-black font-mono text-[11.5px] font-extrabold tabular-nums shrink-0 ml-1">
+            {effectiveSeatNumber}
+          </div>
         </div>
       );
     }
