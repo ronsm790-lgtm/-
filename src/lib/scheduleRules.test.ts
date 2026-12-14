@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildExamMaterialSheetRows,
   buildExamScheduleConfigId,
+  buildExamScheduleEntryId,
   buildExamScheduleSubjectRows,
   calculateWeeklyPeriodTimes,
   canEditExamMaterial,
@@ -24,6 +25,11 @@ import {
   planConsecutiveWeeklySlots,
   planCopyWeeklyDaySlots,
   planCopyWeeklySectionSlots,
+  prepareExamScheduleConfigForFirestore,
+  prepareExamScheduleForFirestore,
+  prepareScheduleRevisionForFirestore,
+  prepareWeeklyScheduleConfigForFirestore,
+  prepareWeeklyScheduleForFirestore,
   resolveEligibleTeachersForSubject,
   resolveExamInstructions,
   selectStudentHomeScheduleSummary,
@@ -821,6 +827,157 @@ test('exam material (syllabus) rules enforce admin-only editing, clean normaliza
   assert.equal(rows[1].subjectName, 'الرياضيات');
   assert.equal(rows[1].hasDefinedMaterial, true);
   assert.equal(rows[1].examMaterial, 'الفصل الأول والفصل الثاني');
+});
+
+function assertNoUndefinedOrNestedArrays(val: unknown, path = 'root'): void {
+  assert.notEqual(val, undefined, `Expected no undefined at ${path}`);
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i += 1) {
+      assert.equal(Array.isArray(val[i]), false, `Nested array found at ${path}[${i}]`);
+      assertNoUndefinedOrNestedArrays(val[i], `${path}[${i}]`);
+    }
+    return;
+  }
+  if (val && typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) {
+      assertNoUndefinedOrNestedArrays(v, `${path}.${k}`);
+    }
+  }
+}
+
+test('dynamic deterministic exam IDs distinguish all days/classes/sections and Firestore serializers eliminate undefined/nested arrays', () => {
+  const idClass4SecA = buildExamScheduleEntryId({
+    academicYearId: 1,
+    examId: 10,
+    examTitle: 'نصف السنة',
+    classId: 4,
+    sectionId: 1,
+    subjectId: 2,
+    subdivisionKey: null,
+  });
+  const idClass5SecB = buildExamScheduleEntryId({
+    academicYearId: 1,
+    examId: 10,
+    examTitle: 'نصف السنة',
+    classId: 5,
+    sectionId: 2,
+    subjectId: 2,
+    subdivisionKey: null,
+  });
+  const idCustomSubdiv = buildExamScheduleEntryId({
+    academicYearId: 1,
+    examId: null,
+    examTitle: 'امتحان الشهر الثاني',
+    classId: 6,
+    sectionId: null,
+    subjectId: 2,
+    subdivisionKey: 'grammar',
+  });
+  const idDuplicateRow = buildExamScheduleEntryId({
+    academicYearId: 1,
+    examId: 10,
+    examTitle: 'نصف السنة',
+    classId: 4,
+    sectionId: 1,
+    subjectId: 2,
+    duplicateIndex: 1,
+  });
+
+  assert.notEqual(idClass4SecA, idClass5SecB);
+  assert.notEqual(idClass4SecA, idDuplicateRow);
+  assert.match(idClass4SecA, /^[a-zA-Z0-9_-]+$/);
+  assert.match(idCustomSubdiv, /^[a-zA-Z0-9_-]+$/);
+
+  // Weekly Thursday / Tuesday / Class 5 Section B payload sanitization
+  const cleanWeekly = prepareWeeklyScheduleForFirestore({
+    id: 'w_y1_c5_s2_thu_p4',
+    academicYearId: 1,
+    classId: 5,
+    className: 'الخامس العلمي',
+    sectionId: 2,
+    sectionName: 'ب',
+    dayOfWeek: 'thursday',
+    periodNumber: 4,
+    startTime: '',
+    endTime: '',
+    subjectId: 15,
+    subjectName: 'الكيمياء',
+    teacherUsername: '',
+    teacherName: '',
+    isPublished: true,
+    updatedBy: 'admin',
+    createdAt: '2026-12-12T00:00:00Z',
+    updatedAt: '2026-12-12T00:00:00Z',
+  });
+  assertNoUndefinedOrNestedArrays(cleanWeekly, 'weekly');
+  assert.equal(cleanWeekly.dayOfWeek, 'thursday');
+  assert.equal(cleanWeekly.sectionId, 2);
+
+  const cleanWeeklyCfg = prepareWeeklyScheduleConfigForFirestore({
+    id: 'wcfg_y1_c5_s2',
+    academicYearId: 1,
+    classId: 5,
+    sectionId: 2,
+    shift: 'morning',
+    shiftStartTime: '08:00',
+    lessonDurationMinutes: 45,
+    breakDurationMinutes: 5,
+    lessonsCount: 7,
+    formNumber: '5',
+    updatedBy: 'admin',
+    updatedAt: '2026-12-12T00:00:00Z',
+  });
+  assertNoUndefinedOrNestedArrays(cleanWeeklyCfg, 'weeklyCfg');
+
+  const cleanExam = prepareExamScheduleForFirestore({
+    id: idClass5SecB,
+    academicYearId: 1,
+    examType: 'midyear',
+    examTitle: 'امتحان نصف السنة',
+    classId: 5,
+    className: 'الخامس العلمي',
+    sectionId: 2,
+    sectionName: 'ب',
+    subjectId: 2,
+    subjectName: 'اللغة العربية',
+    examDate: '2026-12-20',
+    startTime: '',
+    endTime: '',
+    status: 'scheduled',
+    isPublished: true,
+    updatedBy: 'admin',
+    createdAt: '2026-12-12T00:00:00Z',
+    updatedAt: '2026-12-12T00:00:00Z',
+  });
+  assertNoUndefinedOrNestedArrays(cleanExam, 'exam');
+
+  const cleanExamCfg = prepareExamScheduleConfigForFirestore({
+    id: 'excfg_y1_default',
+    academicYearId: 1,
+    scopeKey: 'default',
+    examTitle: null,
+    instructions: 'الحضور قبل الامتحان بنصف ساعة',
+    updatedBy: 'admin',
+    updatedAt: '2026-12-12T00:00:00Z',
+  });
+  assertNoUndefinedOrNestedArrays(cleanExamCfg, 'examCfg');
+
+  const cleanRev = prepareScheduleRevisionForFirestore({
+    id: 'rev_1',
+    academicYearId: 1,
+    scheduleKind: 'weekly',
+    action: 'created',
+    entityId: 'w_y1_c5_s2_thu_p4',
+    classId: 5,
+    className: 'الخامس العلمي',
+    sectionId: 2,
+    sectionName: 'ب',
+    summary: 'إضافة حصة يوم الخميس',
+    actorUsername: 'admin',
+    actorName: 'المدير',
+    createdAt: '2026-12-12T00:00:00Z',
+  });
+  assertNoUndefinedOrNestedArrays(cleanRev, 'revision');
 });
 
 

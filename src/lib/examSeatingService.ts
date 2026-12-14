@@ -1,3 +1,4 @@
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -25,6 +26,9 @@ import {
   DEFAULT_SEAT_NUMBER_CONFIG,
   filterEligibleClassesForExamSeating,
   filterHallsForDesignerExam,
+  prepareExamHallTemplateForFirestore,
+  prepareExamSeatAssignmentForFirestore,
+  prepareExamSeatingPlanForFirestore,
   resolveStudentPublishedSeating,
 } from './examSeatingRules.ts';
 import {
@@ -98,9 +102,15 @@ function dispatchSeatingEvent(name: string): void {
   }
 }
 
-function isPermissionError(err: unknown): boolean {
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return msg.includes('permission') || msg.includes('insufficient');
+async function requireOnlineFirebaseAuthOrThrow(actionLabel: string): Promise<boolean> {
+  if (isClientOffline()) return false;
+  const user = await waitForFirebaseAuthUser(1800);
+  if (!user) {
+    throw new Error(
+      `تعذر ${actionLabel} في Cloud Firestore: جلسة حساب Google غير نشطة حالياً. يرجى تسجيل الدخول بحساب Google المصرّح به وإعادة المحاولة.`
+    );
+  }
+  return true;
 }
 
 // ============================================================================
@@ -127,7 +137,9 @@ export function subscribeToExamHallTemplates(
 
   let syncing = false;
   const runSync = async () => {
-    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
+    if (disposed || syncing || isClientOffline()) return;
+    const user = await waitForFirebaseAuthUser(2000);
+    if (disposed || !user) return;
     const epoch = getLocalCacheEpoch();
     syncing = true;
     try {
@@ -155,6 +167,9 @@ export function subscribeToExamHallTemplates(
   };
 
   void runSync();
+  const unsubAuth = onAuthStateChanged(auth, (u) => {
+    if (u && !disposed) void runSync();
+  });
   const unsubMeta = subscribeToSyncMeta(() => {
     void runSync();
   });
@@ -164,6 +179,7 @@ export function subscribeToExamHallTemplates(
     if (typeof window !== 'undefined') {
       window.removeEventListener(SEATING_HALLS_EVENT, onLocal);
     }
+    unsubAuth();
     unsubMeta();
   };
 }
@@ -191,7 +207,9 @@ export function subscribeToExamSeatingPlans(
 
   let syncing = false;
   const runSync = async () => {
-    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
+    if (disposed || syncing || isClientOffline()) return;
+    const user = await waitForFirebaseAuthUser(2000);
+    if (disposed || !user) return;
     const epoch = getLocalCacheEpoch();
     syncing = true;
     try {
@@ -234,6 +252,9 @@ export function subscribeToExamSeatingPlans(
   };
 
   void runSync();
+  const unsubAuth = onAuthStateChanged(auth, (u) => {
+    if (u && !disposed) void runSync();
+  });
   const unsubMeta = subscribeToSyncMeta(() => {
     void runSync();
   });
@@ -243,6 +264,7 @@ export function subscribeToExamSeatingPlans(
     if (typeof window !== 'undefined') {
       window.removeEventListener(SEATING_PLANS_EVENT, onLocal);
     }
+    unsubAuth();
     unsubMeta();
   };
 }
@@ -265,7 +287,9 @@ export function subscribeToExamSeatAssignments(
 
   let syncing = false;
   const runSync = async () => {
-    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
+    if (disposed || syncing || isClientOffline()) return;
+    const user = await waitForFirebaseAuthUser(2000);
+    if (disposed || !user) return;
     const epoch = getLocalCacheEpoch();
     syncing = true;
     try {
@@ -293,6 +317,9 @@ export function subscribeToExamSeatAssignments(
   };
 
   void runSync();
+  const unsubAuth = onAuthStateChanged(auth, (u) => {
+    if (u && !disposed) void runSync();
+  });
   const unsubMeta = subscribeToSyncMeta(() => {
     void runSync();
   });
@@ -302,6 +329,7 @@ export function subscribeToExamSeatAssignments(
     if (typeof window !== 'undefined') {
       window.removeEventListener(SEATING_ASSIGNMENTS_EVENT, onLocal);
     }
+    unsubAuth();
     unsubMeta();
   };
 }
@@ -433,12 +461,30 @@ export async function saveExamHallTemplate(
   const nowIso = new Date().toISOString();
   const normalized: ExamHallTemplate = {
     ...cloneHallTemplate(hall),
+    code: String(hall.code || '').trim() || '1',
     createdBy: hall.createdBy || actor.username,
     createdAt: hall.createdAt || nowIso,
     updatedAt: nowIso,
   };
   if (!normalized.examKind) {
     delete normalized.examKind;
+  }
+
+  const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حفظ تصميم القاعة');
+  if (onlineAuthenticated || isClientOffline()) {
+    try {
+      const clean = sanitizeForFirestore(prepareExamHallTemplateForFirestore(normalized));
+      await firestoreCommitOfflineSafe(
+        setDoc(doc(db, 'exam_hall_templates', normalized.id), clean, { merge: true })
+      );
+      if (onlineAuthenticated) {
+        await bumpSyncMetaSection('exam_seating');
+      }
+    } catch (err) {
+      if (!isFirestoreOfflineError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `exam_hall_templates/${normalized.id}`);
+      }
+    }
   }
 
   removeDeletedId(DELETED_HALLS_KEY, normalized.id);
@@ -451,40 +497,15 @@ export async function saveExamHallTemplate(
   });
   saveOfflineExamHallTemplates(next);
   dispatchSeatingEvent(SEATING_HALLS_EVENT);
-
-  if (auth.currentUser || !isClientOffline()) {
-    try {
-      const user = await waitForFirebaseAuthUser(1500);
-      if (user || !isClientOffline()) {
-        const clean = sanitizeForFirestore(normalized);
-        await firestoreCommitOfflineSafe(
-          setDoc(doc(db, 'exam_hall_templates', normalized.id), clean, { merge: true })
-        );
-        await bumpSyncMetaSection('exam_seating');
-      }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `exam_hall_templates/${normalized.id}`);
-        throw err;
-      }
-    }
-  }
   return normalized;
 }
 
 export async function deleteExamHallTemplate(hallId: string): Promise<void> {
-  addDeletedIds(DELETED_HALLS_KEY, [hallId]);
-  const prev = loadOfflineExamHallTemplates() ?? [];
-  saveOfflineExamHallTemplates(prev.filter((h) => h.id !== hallId));
-  dispatchSeatingEvent(SEATING_HALLS_EVENT);
-
-  if (auth.currentUser || !isClientOffline()) {
+  const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حذف القاعة');
+  if (onlineAuthenticated || isClientOffline()) {
     try {
-      const user = await waitForFirebaseAuthUser(1500);
-      if (user || !isClientOffline()) {
-        await firestoreCommitOfflineSafe(
-          deleteDoc(doc(db, 'exam_hall_templates', hallId))
-        );
+      await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'exam_hall_templates', hallId)));
+      if (onlineAuthenticated) {
         await bumpSyncMetaSection('exam_seating', [hallId]);
       }
     } catch (err) {
@@ -493,6 +514,11 @@ export async function deleteExamHallTemplate(hallId: string): Promise<void> {
       }
     }
   }
+
+  addDeletedIds(DELETED_HALLS_KEY, [hallId]);
+  const prev = loadOfflineExamHallTemplates() ?? [];
+  saveOfflineExamHallTemplates(prev.filter((h) => h.id !== hallId));
+  dispatchSeatingEvent(SEATING_HALLS_EVENT);
 }
 
 export function buildExamSeatingPlanId(
@@ -510,8 +536,9 @@ export function createInitialExamSeatingPlan(params: {
   classes: SchoolClass[];
   halls: ExamHallTemplate[];
   actor: Pick<AdminUser, 'username'>;
+  nowIso?: string;
 }): ExamSeatingPlan {
-  const nowIso = new Date().toISOString();
+  const nowIso = params.nowIso ?? new Date().toISOString();
   const eligible = filterEligibleClassesForExamSeating(params.classes, params.examKind);
   const matchingHalls = filterHallsForDesignerExam(params.halls, params.examKind);
   const hallSnapshots: Record<string, ExamHallTemplate> = {};
@@ -553,6 +580,23 @@ export async function saveExamSeatingPlan(
     updatedAt: nowIso,
   };
 
+  const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حفظ خطة الجلوس');
+  if (onlineAuthenticated || isClientOffline()) {
+    try {
+      const clean = sanitizeForFirestore(prepareExamSeatingPlanForFirestore(next));
+      await firestoreCommitOfflineSafe(
+        setDoc(doc(db, 'exam_seating_plans', next.id), clean, { merge: true })
+      );
+      if (onlineAuthenticated) {
+        await bumpSyncMetaSection('exam_seating');
+      }
+    } catch (err) {
+      if (!isFirestoreOfflineError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `exam_seating_plans/${next.id}`);
+      }
+    }
+  }
+
   removeDeletedId(DELETED_PLANS_KEY, next.id);
   const prev = loadOfflineExamSeatingPlans() ?? [];
   saveOfflineExamSeatingPlans(
@@ -564,24 +608,6 @@ export async function saveExamSeatingPlan(
     })
   );
   dispatchSeatingEvent(SEATING_PLANS_EVENT);
-
-  if (auth.currentUser || !isClientOffline()) {
-    try {
-      const user = await waitForFirebaseAuthUser(1500);
-      if (user || !isClientOffline()) {
-        const clean = sanitizeForFirestore(next);
-        await firestoreCommitOfflineSafe(
-          setDoc(doc(db, 'exam_seating_plans', next.id), clean, { merge: true })
-        );
-        await bumpSyncMetaSection('exam_seating');
-      }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `exam_seating_plans/${next.id}`);
-        throw err;
-      }
-    }
-  }
   return next;
 }
 
@@ -616,7 +642,51 @@ export async function commitPlanAndAssignments(params: {
     updatedAt: nowIso,
   };
 
-  // 1. Update local IndexedDB state cleanly
+  // 1. Persist to Firestore first (batched chunks <= 420 ops per batch)
+  const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حفظ وتوزيع أماكن الجلوس');
+  if (onlineAuthenticated || isClientOffline()) {
+    try {
+      const cleanPlan = sanitizeForFirestore(prepareExamSeatingPlanForFirestore(nextPlan));
+      await firestoreCommitOfflineSafe(
+        setDoc(doc(db, 'exam_seating_plans', nextPlan.id), cleanPlan, { merge: true })
+      );
+
+      type BatchOp =
+        | { kind: 'set'; item: ExamSeatAssignment }
+        | { kind: 'del'; id: string };
+      const ops: BatchOp[] = [
+        ...normalizedAssignments.map((item) => ({ kind: 'set' as const, item })),
+        ...deletedIds.map((id) => ({ kind: 'del' as const, id })),
+      ];
+
+      for (let i = 0; i < ops.length; i += 420) {
+        const chunk = ops.slice(i, i + 420);
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          const ref = doc(db, 'exam_seat_assignments', op.kind === 'set' ? op.item.id : op.id);
+          if (op.kind === 'set') {
+            const cleanAssignment = sanitizeForFirestore(
+              prepareExamSeatAssignmentForFirestore(op.item)
+            );
+            batch.set(ref, cleanAssignment, { merge: true });
+          } else {
+            batch.delete(ref);
+          }
+        }
+        await firestoreCommitOfflineSafe(batch.commit());
+      }
+
+      if (onlineAuthenticated) {
+        await bumpSyncMetaSection('exam_seating', deletedIds);
+      }
+    } catch (err) {
+      if (!isFirestoreOfflineError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, `exam_seating_plans/${nextPlan.id}`);
+      }
+    }
+  }
+
+  // 2. Update local IndexedDB state cleanly after confirmed write (or offline queue)
   removeDeletedId(DELETED_PLANS_KEY, nextPlan.id);
   for (const nid of nextIds) removeDeletedId(DELETED_ASSIGNMENTS_KEY, nid);
   if (deletedIds.length > 0) addDeletedIds(DELETED_ASSIGNMENTS_KEY, deletedIds);
@@ -636,48 +706,6 @@ export async function commitPlanAndAssignments(params: {
 
   dispatchSeatingEvent(SEATING_PLANS_EVENT);
   dispatchSeatingEvent(SEATING_ASSIGNMENTS_EVENT);
-
-  // 2. Persist to Firestore in batched chunks (<= 420 ops per batch)
-  if (auth.currentUser || !isClientOffline()) {
-    try {
-      const user = await waitForFirebaseAuthUser(1500);
-      if (user || !isClientOffline()) {
-        const cleanPlan = sanitizeForFirestore(nextPlan);
-        await firestoreCommitOfflineSafe(
-          setDoc(doc(db, 'exam_seating_plans', nextPlan.id), cleanPlan, { merge: true })
-        );
-
-        type BatchOp =
-          | { kind: 'set'; item: ExamSeatAssignment }
-          | { kind: 'del'; id: string };
-        const ops: BatchOp[] = [
-          ...normalizedAssignments.map((item) => ({ kind: 'set' as const, item })),
-          ...deletedIds.map((id) => ({ kind: 'del' as const, id })),
-        ];
-
-        for (let i = 0; i < ops.length; i += 420) {
-          const chunk = ops.slice(i, i + 420);
-          const batch = writeBatch(db);
-          for (const op of chunk) {
-            const ref = doc(db, 'exam_seat_assignments', op.kind === 'set' ? op.item.id : op.id);
-            if (op.kind === 'set') {
-              batch.set(ref, sanitizeForFirestore(op.item), { merge: true });
-            } else {
-              batch.delete(ref);
-            }
-          }
-          await firestoreCommitOfflineSafe(batch.commit());
-        }
-
-        await bumpSyncMetaSection('exam_seating', deletedIds);
-      }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `exam_seating_plans/${nextPlan.id}`);
-        throw err;
-      }
-    }
-  }
 
   return { plan: nextPlan, assignments: normalizedAssignments };
 }

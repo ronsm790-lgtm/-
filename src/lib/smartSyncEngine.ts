@@ -87,6 +87,47 @@ export function advanceSyncCursor(currentIso?: string | null, candidateIso?: str
 }
 
 /**
+ * Rewinds the local cursor by a small overlap window (default 10s) when querying
+ * Firestore deltas so writes happening in the same millisecond or under slight
+ * client clock skew are never skipped. Deduplication is handled by mergeDeltaRecords.
+ */
+export function computeSafeDeltaQueryCursor(
+  localCursor: string | null | undefined,
+  overlapMs = 10_000
+): string {
+  const raw = String(localCursor || '').trim();
+  if (!raw) return '';
+  const parsedMs = Date.parse(raw);
+  if (!Number.isFinite(parsedMs)) return '';
+  const safeOverlap = Math.max(0, Number.isFinite(overlapMs) ? overlapMs : 10_000);
+  const adjustedMs = Math.max(0, parsedMs - safeOverlap);
+  return new Date(adjustedMs).toISOString();
+}
+
+/**
+ * Chooses the next local sync cursor using the newest timestamp seen across the
+ * fetched snapshot and the remote sync_meta section timestamp.
+ */
+export function resolveNextSyncCursor(
+  docsUpdatedAts: Array<string | null | undefined>,
+  remoteUpdatedAt?: string | null
+): string {
+  let maxMs = 0;
+  let maxIso = '';
+  const candidates = [...docsUpdatedAts, remoteUpdatedAt];
+  for (const val of candidates) {
+    const clean = String(val || '').trim();
+    if (!clean) continue;
+    const ms = Date.parse(clean);
+    if (Number.isFinite(ms) && ms > maxMs) {
+      maxMs = ms;
+      maxIso = clean;
+    }
+  }
+  return maxIso || new Date().toISOString();
+}
+
+/**
  * Determines whether a Firestore delta pull is needed for a given section.
  * Returns `false` (serve 100% from IndexedDB with zero Firestore reads) when
  * local data is already cached and remote `lastUpdated <= localCursor`.

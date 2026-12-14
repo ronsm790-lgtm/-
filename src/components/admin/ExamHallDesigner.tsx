@@ -35,6 +35,7 @@ import {
   deleteExamHallTemplate,
   saveExamHallTemplate,
 } from '../../lib/examSeatingService.ts';
+import { formatFirestoreUiError } from '../../lib/firebase.ts';
 import type {
   AdminUser,
   ExamHallTemplate,
@@ -76,6 +77,7 @@ export function ExamHallDesigner({
   const [selectedHallId, setSelectedHallId] = useState<string>('');
   const [draft, setDraft] = useState<ExamHallTemplate | null>(null);
   const [isNewUnsaved, setIsNewUnsaved] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
 
   // Batch column editor controls
   const [batchTargetSectorId, setBatchTargetSectorId] = useState('');
@@ -97,20 +99,26 @@ export function ExamHallDesigner({
       setSelectedHallId('');
       setDraft(null);
       setIsNewUnsaved(false);
+      setIsDirty(false);
       return;
     }
     if (isNewUnsaved) return;
     if (visibleHalls.length === 0) {
       setSelectedHallId('');
       setDraft(null);
+      setIsDirty(false);
+      return;
+    }
+    if (isDirty && selectedHallId && visibleHalls.some((h) => h.id === selectedHallId)) {
       return;
     }
     const found = visibleHalls.find((h) => h.id === selectedHallId) ?? visibleHalls[0];
     if (found) {
       setSelectedHallId(found.id);
       setDraft(cloneHallTemplate(found));
+      setIsDirty(false);
     }
-  }, [isNewUnsaved, selectedExamKind, selectedHallId, visibleHalls]);
+  }, [isDirty, isNewUnsaved, selectedExamKind, selectedHallId, visibleHalls]);
 
   useEffect(() => {
     if (!draft || draft.sectors.length === 0) return;
@@ -138,9 +146,15 @@ export function ExamHallDesigner({
     [draft]
   );
 
+  const mutateDraft = (updater: (prev: ExamHallTemplate) => ExamHallTemplate) => {
+    setIsDirty(true);
+    setDraft((prev) => (prev ? updater(prev) : prev));
+  };
+
   const handleChooseExamKind = (kind: ExamSeatingExamKind) => {
     setSelectedExamKind(kind);
     setIsNewUnsaved(false);
+    setIsDirty(false);
     setSelectedHallId('');
     setDraft(null);
     setMessage(null);
@@ -164,6 +178,7 @@ export function ExamHallDesigner({
       createdBy: currentAdmin.username,
     });
     setIsNewUnsaved(true);
+    setIsDirty(true);
     setSelectedHallId(fresh.id);
     setDraft(fresh);
   };
@@ -182,12 +197,14 @@ export function ExamHallDesigner({
     });
     copy.sectors = cloneHallTemplate(draft).sectors;
     setIsNewUnsaved(true);
+    setIsDirty(true);
     setSelectedHallId(copy.id);
     setDraft(copy);
   };
 
   const handleSelectSavedHall = (hall: ExamHallTemplate) => {
     setIsNewUnsaved(false);
+    setIsDirty(false);
     setSelectedHallId(hall.id);
     setDraft(cloneHallTemplate(hall));
     setMessage(null);
@@ -204,12 +221,15 @@ export function ExamHallDesigner({
     setError(null);
     setMessage(null);
     try {
+      const cloned = cloneHallTemplate(draft);
       const toSave: ExamHallTemplate = {
-        ...cloneHallTemplate(draft),
-        examKind: isNewUnsaved ? (draft.examKind ?? selectedExamKind) : draft.examKind,
+        ...cloned,
+        code: String(cloned.code || '').trim() || '1',
+        examKind: isNewUnsaved ? (cloned.examKind ?? selectedExamKind) : cloned.examKind,
       };
       const saved = await saveExamHallTemplate(toSave, currentAdmin);
       setIsNewUnsaved(false);
+      setIsDirty(false);
       setSelectedHallId(saved.id);
       setDraft(cloneHallTemplate(saved));
       const examLabel = saved.examKind
@@ -219,7 +239,7 @@ export function ExamHallDesigner({
         `تم حفظ تصميم (${saved.name}) لـ «${examLabel}» بسعة إجمالية (${computeHallCapacity(saved).seatsCount} طالب) بنجاح.`
       );
     } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ تصميم القاعة.');
+      setError(formatFirestoreUiError(err, 'تعذر حفظ تصميم القاعة.'));
     } finally {
       setSaving(false);
     }
@@ -233,9 +253,10 @@ export function ExamHallDesigner({
     try {
       await deleteExamHallTemplate(hallId);
       setIsNewUnsaved(false);
+      setIsDirty(false);
       setMessage('تم حذف تصميم القاعة بنجاح.');
     } catch (err: any) {
-      setError(err?.message || 'تعذر حذف تصميم القاعة.');
+      setError(formatFirestoreUiError(err, 'تعذر حذف تصميم القاعة.'));
     } finally {
       setSaving(false);
     }
@@ -467,7 +488,7 @@ export function ExamHallDesigner({
         </div>
       )}
       {error && (
-        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold">
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold whitespace-pre-line">
           {error}
         </div>
       )}
@@ -484,7 +505,7 @@ export function ExamHallDesigner({
               <input
                 type="text"
                 value={draft.name}
-                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                onChange={(e) => mutateDraft((prev) => ({ ...prev, name: e.target.value }))}
                 placeholder="مثال: قاعة رقم (1)"
                 className="min-h-[40px] w-full px-3 py-1.5 text-xs font-extrabold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
               />
@@ -497,7 +518,7 @@ export function ExamHallDesigner({
               <input
                 type="text"
                 value={draft.code}
-                onChange={(e) => setDraft({ ...draft, code: e.target.value })}
+                onChange={(e) => mutateDraft((prev) => ({ ...prev, code: e.target.value }))}
                 placeholder="مثال: 1"
                 className="min-h-[40px] w-full px-3 py-1.5 text-xs font-mono font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
               />
@@ -512,8 +533,7 @@ export function ExamHallDesigner({
                 value={draft.examKind ?? ''}
                 onChange={(e) => {
                   const val = e.target.value as ExamSeatingExamKind | '';
-                  setDraft((prev) => {
-                    if (!prev) return prev;
+                  mutateDraft((prev) => {
                     if (!val) {
                       const next = { ...prev };
                       delete next.examKind;
@@ -537,7 +557,7 @@ export function ExamHallDesigner({
               <input
                 type="text"
                 value={draft.frontLabel}
-                onChange={(e) => setDraft({ ...draft, frontLabel: e.target.value })}
+                onChange={(e) => mutateDraft((prev) => ({ ...prev, frontLabel: e.target.value }))}
                 placeholder={DEFAULT_FRONT_LABEL}
                 className="min-h-[40px] w-full px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
               />
@@ -550,7 +570,7 @@ export function ExamHallDesigner({
               <input
                 type="text"
                 value={draft.notes || ''}
-                onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                onChange={(e) => mutateDraft((prev) => ({ ...prev, notes: e.target.value }))}
                 placeholder="الطابق أو الموقع..."
                 className="min-h-[40px] w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
               />
@@ -575,7 +595,7 @@ export function ExamHallDesigner({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setDraft((prev) => (prev ? addSectorToHall(prev) : prev))}
+                  onClick={() => mutateDraft((prev) => addSectorToHall(prev))}
                   className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 text-xs font-bold text-[#0B1F3A] dark:text-white cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5 text-[#1E4E8C] dark:text-[#C59B27]" />
@@ -674,15 +694,13 @@ export function ExamHallDesigner({
                   type="button"
                   onClick={() => {
                     if (!batchTargetSectorId || !batchTargetColId) return;
-                    setDraft((prev) =>
-                      prev
-                        ? setColumnStudentSlotsCount(
-                            prev,
-                            batchTargetSectorId,
-                            batchTargetColId,
-                            batchStudentsCount
-                          )
-                        : prev
+                    mutateDraft((prev) =>
+                      setColumnStudentSlotsCount(
+                        prev,
+                        batchTargetSectorId,
+                        batchTargetColId,
+                        batchStudentsCount
+                      )
                     );
                   }}
                   className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0B1F3A] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
@@ -714,15 +732,13 @@ export function ExamHallDesigner({
                       type="button"
                       onClick={() => {
                         if (!batchTargetSectorId || !batchTargetColId || !moveColTargetSectorId) return;
-                        setDraft((prev) =>
-                          prev
-                            ? moveColumnAcrossSectors(
-                                prev,
-                                batchTargetSectorId,
-                                batchTargetColId,
-                                moveColTargetSectorId
-                              )
-                            : prev
+                        mutateDraft((prev) =>
+                          moveColumnAcrossSectors(
+                            prev,
+                            batchTargetSectorId,
+                            batchTargetColId,
+                            moveColTargetSectorId
+                          )
                         );
                       }}
                       className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-[#0B1F3A] text-xs font-bold cursor-pointer whitespace-nowrap"
@@ -742,47 +758,47 @@ export function ExamHallDesigner({
             mode="designer"
             onRenameSector={
               canManage
-                ? (secId, name) => setDraft((p) => (p ? renameSectorInHall(p, secId, name) : p))
+                ? (secId, name) => mutateDraft((p) => renameSectorInHall(p, secId, name))
                 : undefined
             }
             onRemoveSector={
               canManage
-                ? (secId) => setDraft((p) => (p ? removeSectorFromHall(p, secId) : p))
+                ? (secId) => mutateDraft((p) => removeSectorFromHall(p, secId))
                 : undefined
             }
             onMoveSector={
               canManage
-                ? (from, to) => setDraft((p) => (p ? reorderSectorsInHall(p, from, to) : p))
+                ? (from, to) => mutateDraft((p) => reorderSectorsInHall(p, from, to))
                 : undefined
             }
             onAddColumn={
               canManage
-                ? (secId) => setDraft((p) => (p ? addColumnToSector(p, secId) : p))
+                ? (secId) => mutateDraft((p) => addColumnToSector(p, secId))
                 : undefined
             }
             onRenameColumn={
               canManage
                 ? (secId, colId, name) =>
-                    setDraft((p) => (p ? renameColumnInSector(p, secId, colId, name) : p))
+                    mutateDraft((p) => renameColumnInSector(p, secId, colId, name))
                 : undefined
             }
             onRemoveColumn={
               canManage
                 ? (secId, colId) =>
-                    setDraft((p) => (p ? removeColumnFromSector(p, secId, colId) : p))
+                    mutateDraft((p) => removeColumnFromSector(p, secId, colId))
                 : undefined
             }
             onMoveColumnOrder={
               canManage
                 ? (secId, from, to) =>
-                    setDraft((p) => (p ? reorderColumnsInSector(p, secId, from, to) : p))
+                    mutateDraft((p) => reorderColumnsInSector(p, secId, from, to))
                 : undefined
             }
             onChangeColumnCapacity={
               canManage
                 ? (secId, colId, nextCount) =>
-                    setDraft((p) =>
-                      p ? setColumnStudentSlotsCount(p, secId, colId, nextCount) : p
+                    mutateDraft((p) =>
+                      setColumnStudentSlotsCount(p, secId, colId, nextCount)
                     )
                 : undefined
             }

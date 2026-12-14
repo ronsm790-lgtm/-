@@ -1106,3 +1106,182 @@ export function buildExamMaterialSheetRows(entries: ExamScheduleEntry[]): ExamMa
     };
   });
 }
+
+function stableAsciiHash(input: string): string {
+  let h1 = 2166136261;
+  let h2 = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch * (i + 1);
+    h2 = Math.imul(h2, 16777619);
+  }
+  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
+}
+
+/**
+ * Generates a deterministic ASCII Firestore document ID scoped dynamically to
+ * academic year, exam, class, section, subject, and optional subdivision/index.
+ */
+export function buildExamScheduleEntryId(params: {
+  academicYearId: number;
+  examId?: number | null;
+  examTitle: string;
+  classId: number;
+  sectionId: number | null;
+  subjectId: number;
+  subdivisionKey?: string | null;
+  duplicateIndex?: number;
+}): string {
+  const examToken = params.examId
+    ? `e${params.examId}`
+    : `t${stableAsciiHash(params.examTitle.trim().replace(/\s+/g, ' '))}`;
+  const cleanSubdiv = String(params.subdivisionKey || '').trim();
+  const subdivPart = cleanSubdiv ? `_sd${stableAsciiHash(cleanSubdiv)}` : '';
+  const dupPart =
+    typeof params.duplicateIndex === 'number' && params.duplicateIndex > 0
+      ? `_d${params.duplicateIndex}`
+      : '';
+  const raw = `ex_y${params.academicYearId}_${examToken}_c${params.classId}_s${
+    params.sectionId ?? 'all'
+  }_sub${params.subjectId}${subdivPart}${dupPart}`;
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+}
+
+export function prepareWeeklyScheduleForFirestore(
+  entry: WeeklyScheduleEntry
+): Record<string, unknown> {
+  return {
+    id: String(entry.id),
+    academicYearId: Number(entry.academicYearId),
+    classId: Number(entry.classId),
+    className: String(entry.className || 'صف').slice(0, 120) || 'صف',
+    sectionId: entry.sectionId ?? null,
+    sectionName: entry.sectionName != null ? String(entry.sectionName).slice(0, 80) : null,
+    shift: entry.shift === 'afternoon' ? 'afternoon' : 'morning',
+    dayOfWeek: entry.dayOfWeek,
+    periodNumber: Number(entry.periodNumber),
+    startTime: String(entry.startTime ?? '').slice(0, 16),
+    endTime: String(entry.endTime ?? '').slice(0, 16),
+    subjectId: Number(entry.subjectId),
+    subjectName: String(entry.subjectName || 'مادة').slice(0, 120) || 'مادة',
+    teacherUsername: String(entry.teacherUsername ?? '').slice(0, 80),
+    teacherName: String(entry.teacherName ?? '').slice(0, 200),
+    room: String(entry.room ?? '').slice(0, 80),
+    isPublished: Boolean(entry.isPublished),
+    notes: String(entry.notes ?? '').slice(0, 500),
+    updatedBy: String(entry.updatedBy || 'system').slice(0, 80) || 'system',
+    updatedByName: String(entry.updatedByName ?? '').slice(0, 200),
+    createdAt: String(entry.createdAt || entry.updatedAt || new Date().toISOString()).slice(0, 64),
+    updatedAt: String(entry.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export function prepareWeeklyScheduleConfigForFirestore(
+  config: WeeklyScheduleConfig
+): Record<string, unknown> {
+  return {
+    id: String(config.id),
+    academicYearId: Number(config.academicYearId),
+    classId: Number(config.classId),
+    sectionId: config.sectionId ?? null,
+    shift: config.shift === 'afternoon' ? 'afternoon' : 'morning',
+    shiftStartTime: String(config.shiftStartTime || DEFAULT_MORNING_START_TIME).slice(0, 16),
+    lessonDurationMinutes: Number(config.lessonDurationMinutes) || DEFAULT_LESSON_DURATION_MINUTES,
+    breakDurationMinutes: Number.isFinite(Number(config.breakDurationMinutes))
+      ? Number(config.breakDurationMinutes)
+      : DEFAULT_BREAK_DURATION_MINUTES,
+    lessonsCount: Number(config.lessonsCount) || DEFAULT_LESSONS_COUNT,
+    formNumber: String(config.formNumber ?? '1').slice(0, 40),
+    updatedBy: String(config.updatedBy || 'system').slice(0, 80) || 'system',
+    updatedAt: String(config.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export function prepareExamScheduleForFirestore(
+  entry: ExamScheduleEntry
+): Record<string, unknown> {
+  return {
+    id: String(entry.id),
+    academicYearId: Number(entry.academicYearId),
+    examId: entry.examId ?? null,
+    examType: entry.examType,
+    examTitle: String(entry.examTitle || 'امتحان').slice(0, 200) || 'امتحان',
+    classId: Number(entry.classId),
+    className: String(entry.className || 'صف').slice(0, 120) || 'صف',
+    sectionId: entry.sectionId ?? null,
+    sectionName: entry.sectionName != null ? String(entry.sectionName).slice(0, 80) : null,
+    subjectId: Number(entry.subjectId),
+    subjectName: String(entry.subjectName || 'مادة').slice(0, 120) || 'مادة',
+    subdivisionKey:
+      entry.subdivisionKey != null ? String(entry.subdivisionKey).slice(0, 80) || null : null,
+    examDate: String(entry.examDate || '').slice(0, 32),
+    startTime: String(entry.startTime ?? '').slice(0, 16),
+    endTime: String(entry.endTime ?? '').slice(0, 16),
+    room: String(entry.room ?? '').slice(0, 80),
+    status: entry.status || 'scheduled',
+    postponementReason:
+      entry.postponementReason != null
+        ? String(entry.postponementReason).slice(0, 500) || null
+        : null,
+    newExamDate:
+      entry.newExamDate != null ? String(entry.newExamDate).slice(0, 32) || null : null,
+    isPublished: Boolean(entry.isPublished),
+    isArchived: Boolean(entry.isArchived),
+    notes: String(entry.notes ?? '').slice(0, 500),
+    examMaterial:
+      entry.examMaterial != null ? normalizeExamMaterialInput(entry.examMaterial) || null : null,
+    updatedBy: String(entry.updatedBy || 'system').slice(0, 80) || 'system',
+    updatedByName: String(entry.updatedByName ?? '').slice(0, 200),
+    createdAt: String(entry.createdAt || entry.updatedAt || new Date().toISOString()).slice(0, 64),
+    updatedAt: String(entry.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export function prepareExamScheduleConfigForFirestore(
+  config: ExamScheduleConfig
+): Record<string, unknown> {
+  return {
+    id: String(config.id),
+    academicYearId: Number(config.academicYearId),
+    scopeKey: String(config.scopeKey || 'default').slice(0, 120) || 'default',
+    examTitle: config.examTitle != null ? String(config.examTitle).slice(0, 200) || null : null,
+    instructions: String(config.instructions ?? '').slice(0, 3000),
+    updatedBy: String(config.updatedBy || 'system').slice(0, 80) || 'system',
+    updatedByName: String(config.updatedByName ?? '').slice(0, 200),
+    updatedAt: String(config.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export function prepareScheduleRevisionForFirestore(entry: {
+  id: string;
+  academicYearId: number;
+  scheduleKind: 'weekly' | 'exam';
+  action: ScheduleRevisionAction;
+  entityId: string;
+  classId: number;
+  className: string;
+  sectionId: number | null;
+  sectionName: string | null;
+  summary: string;
+  actorUsername: string;
+  actorName: string;
+  createdAt: string;
+}): Record<string, unknown> {
+  return {
+    id: String(entry.id),
+    academicYearId: Number(entry.academicYearId),
+    scheduleKind: entry.scheduleKind,
+    action: entry.action,
+    entityId: String(entry.entityId || 'entity').slice(0, 128) || 'entity',
+    classId: Number(entry.classId || 0),
+    className: String(entry.className || 'المدرسة').slice(0, 120) || 'المدرسة',
+    sectionId: entry.sectionId ?? null,
+    sectionName: entry.sectionName != null ? String(entry.sectionName).slice(0, 80) : null,
+    summary: String(entry.summary || 'تحديث').slice(0, 800) || 'تحديث',
+    actorUsername: String(entry.actorUsername || 'admin').slice(0, 80) || 'admin',
+    actorName: String(entry.actorName || entry.actorUsername || 'الإدارة').slice(0, 200) || 'الإدارة',
+    createdAt: String(entry.createdAt || new Date().toISOString()).slice(0, 64),
+  };
+}

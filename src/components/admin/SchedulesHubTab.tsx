@@ -34,6 +34,7 @@ import {
   exportElementsAsPngFiles,
   printElementsAsImages,
 } from '../../lib/exportImage.ts';
+import { formatFirestoreUiError } from '../../lib/firebase.ts';
 import { auditTeacherAndScheduleIntegrity } from '../../lib/validationRules.ts';
 import { ExamMaterialSheet } from '../ExamMaterialSheet.tsx';
 import { OfficialSheetHeader, PrincipalSignature } from '../ReportCard.tsx';
@@ -243,9 +244,10 @@ export function SchedulesHubTab({
   const [materialDrafts, setMaterialDrafts] = useState<Record<string, string>>({});
   const [materialNotifyStudents, setMaterialNotifyStudents] = useState(true);
 
-  // Exam List Filters (Active vs Archived)
+  // Exam List Filters (Active vs Archived) — kept separate from Exam Batch Builder class state
   const [examArchiveFilter, setExamArchiveFilter] = useState<'active' | 'archived'>('active');
   const [filterExamName, setFilterExamName] = useState<string>('all');
+  const [filterDirectoryClassId, setFilterDirectoryClassId] = useState<string>('');
 
   // Postpone / Cancel Modal State
   const [actionModalExam, setActionModalExam] = useState<{
@@ -367,10 +369,15 @@ export function SchedulesHubTab({
     }
   }, [filterClassId, isManager, weeklySectionsForFilterClass, filterSectionId]);
 
+  const resolvedFilterSectionId = useMemo(
+    () => (filterSectionId && filterSectionId !== 'all' ? Number(filterSectionId) : null),
+    [filterSectionId]
+  );
+
   // Resolve persisted WeeklyScheduleConfig for active (year, class, section)
   const persistedScopeConfig = useMemo(() => {
     const clsId = Number(filterClassId);
-    const secId = filterSectionId === 'all' ? null : Number(filterSectionId);
+    const secId = resolvedFilterSectionId;
     if (!clsId) return null;
     const exact = weeklyConfigs.find(
       (c) =>
@@ -386,7 +393,7 @@ export function SchedulesHubTab({
         c.sectionId === null
     );
     return classWide ?? buildDefaultWeeklyConfig({ academicYearId: effectiveYearId, classId: clsId, sectionId: secId });
-  }, [effectiveYearId, filterClassId, filterSectionId, weeklyConfigs]);
+  }, [effectiveYearId, filterClassId, resolvedFilterSectionId, weeklyConfigs]);
 
   useEffect(() => {
     if (!persistedScopeConfig) return;
@@ -459,12 +466,12 @@ export function SchedulesHubTab({
   const visibleWeekly = useMemo(() => {
     return roleScopedWeekly.filter((w) => {
       if (isManager && filterClassId && w.classId !== Number(filterClassId)) return false;
-      if (isManager && filterSectionId) {
-        if (w.sectionId !== Number(filterSectionId)) return false;
+      if (isManager && resolvedFilterSectionId !== null) {
+        if (w.sectionId !== resolvedFilterSectionId) return false;
       }
       return true;
     });
-  }, [filterClassId, filterSectionId, isManager, roleScopedWeekly]);
+  }, [filterClassId, isManager, resolvedFilterSectionId, roleScopedWeekly]);
 
   // Comprehensive schedule & subject integrity audit
   const scheduleIntegrityIssues = useMemo(() => {
@@ -517,11 +524,11 @@ export function SchedulesHubTab({
       const archived = Boolean(ex.isArchived);
       if (examArchiveFilter === 'active' && archived) return false;
       if (examArchiveFilter === 'archived' && !archived) return false;
-      if (isManager && exClassId && ex.classId !== Number(exClassId)) return false;
+      if (isManager && filterDirectoryClassId && ex.classId !== Number(filterDirectoryClassId)) return false;
       if (filterExamName !== 'all' && ex.examTitle !== filterExamName) return false;
       return true;
     });
-  }, [exClassId, examArchiveFilter, filterExamName, isManager, roleScopedExams]);
+  }, [examArchiveFilter, filterDirectoryClassId, filterExamName, isManager, roleScopedExams]);
 
   const distinctExamNames = useMemo(
     () => Array.from(new Set(roleScopedExams.map((e) => e.examTitle))),
@@ -573,8 +580,8 @@ export function SchedulesHubTab({
     const cls = classes.find((c) => c.id === Number(filterClassId));
     if (!cls) return;
     const sec =
-      filterSectionId && filterSectionId !== 'all'
-        ? sections.find((s) => s.id === Number(filterSectionId)) || null
+      resolvedFilterSectionId !== null
+        ? sections.find((s) => s.id === resolvedFilterSectionId) || null
         : null;
     const id = `wcfg_y${effectiveYearId}_c${cls.id}_s${sec ? sec.id : 'all'}`;
     await upsertWeeklyScheduleConfig({
@@ -607,7 +614,7 @@ export function SchedulesHubTab({
       await saveScopeConfig(normalizedForm, cfgLessonsCount);
       setMessage(`تم حفظ النموذج رقم (${normalizedForm}) وعدد الحصص (${cfgLessonsCount}) بنجاح.`);
     } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ إعدادات النموذج.');
+      setError(formatFirestoreUiError(err, 'تعذر حفظ إعدادات النموذج.'));
     } finally {
       setSaving(false);
     }
@@ -635,14 +642,14 @@ export function SchedulesHubTab({
     if (!directCellModal) return;
     const { day, periodNumber, existingSlot, subjectId, formNumber } = directCellModal;
     const clsId = Number(filterClassId);
-    const secId = filterSectionId ? Number(filterSectionId) : null;
+    const secId = resolvedFilterSectionId;
     const subId = Number(subjectId);
     if (!clsId || !subId) {
       setError('يرجى اختيار الصف والمادة الدراسية.');
       return;
     }
     const cls = classes.find((c) => c.id === clsId);
-    const sec = secId ? sections.find((s) => s.id === secId) || null : null;
+    const sec = secId !== null ? sections.find((s) => s.id === secId) || null : null;
     const sub = subjects.find((s) => s.id === subId);
 
     setSaving(true);
@@ -687,7 +694,7 @@ export function SchedulesHubTab({
       );
       setDirectCellModal(null);
     } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ الحصة في الجدول.');
+      setError(formatFirestoreUiError(err, 'تعذر حفظ الحصة في الجدول.'));
     } finally {
       setSaving(false);
     }
@@ -707,7 +714,25 @@ export function SchedulesHubTab({
       setMessage('تم حذف الحصة من الجدول بنجاح.');
       setDirectCellModal(null);
     } catch (err: any) {
-      setError(err?.message || 'تعذر حذف الحصة.');
+      setError(formatFirestoreUiError(err, 'تعذر حذف الحصة.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleInlineDeleteWeeklySlot = async (slot: WeeklyScheduleEntry) => {
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await deleteWeeklyScheduleSlot({
+        slot,
+        actor: currentAdmin,
+        notifyStudents: true,
+      });
+      setMessage(`تم حذف حصة (${slot.subjectName}) من يوم ${DAY_OF_WEEK_LABELS[slot.dayOfWeek]} بنجاح.`);
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر حذف الحصة من الجدول.'));
     } finally {
       setSaving(false);
     }
@@ -727,8 +752,8 @@ export function SchedulesHubTab({
     }
     const cls = classes.find((c) => c.id === Number(filterClassId));
     const sec =
-      filterSectionId && filterSectionId !== 'all'
-        ? sections.find((s) => s.id === Number(filterSectionId)) || null
+      resolvedFilterSectionId !== null
+        ? sections.find((s) => s.id === resolvedFilterSectionId) || null
         : null;
     if (!cls) return;
 
@@ -762,6 +787,8 @@ export function SchedulesHubTab({
       setMessage(
         `تم نسخ ${planned.length} حصص من يوم ${DAY_OF_WEEK_LABELS[copyFromDay]} إلى يوم ${DAY_OF_WEEK_LABELS[copyToDay]}.`
       );
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر نسخ حصص اليوم.'));
     } finally {
       setSaving(false);
     }
@@ -771,8 +798,8 @@ export function SchedulesHubTab({
     const cls = classes.find((c) => c.id === Number(filterClassId));
     if (!cls) return;
     const sec =
-      filterSectionId && filterSectionId !== 'all'
-        ? sections.find((s) => s.id === Number(filterSectionId)) || null
+      resolvedFilterSectionId !== null
+        ? sections.find((s) => s.id === resolvedFilterSectionId) || null
         : null;
 
     setSaving(true);
@@ -798,6 +825,8 @@ export function SchedulesHubTab({
             : `تم إيقاف نشر الجدول الأسبوعي مؤقتاً (${count} حصة).`
         );
       }
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر تحديث حالة نشر الجدول الأسبوعي.'));
     } finally {
       setSaving(false);
     }
@@ -990,7 +1019,7 @@ export function SchedulesHubTab({
         };
       });
 
-      await saveExamScheduleBatch({
+      const savedBatch = await saveExamScheduleBatch({
         entries: entriesPayload,
         actor: currentAdmin,
         notifyStudents: publishState && exNotifyStudents,
@@ -999,13 +1028,25 @@ export function SchedulesHubTab({
           : `حفظ مسودة جدول ${resolvedExamTitle} (${entriesPayload.length} مواد) لـ ${cls.name}${sec ? ` شعبة ${sec.name}` : ''}`,
       });
 
+      setExBatchRows((prev) =>
+        prev.map((row, idx) => {
+          const matched = savedBatch[idx];
+          if (!matched) return row;
+          return {
+            ...row,
+            existingId: matched.id,
+            existingCreatedAt: matched.createdAt,
+          };
+        })
+      );
+
       setMessage(
         publishState
           ? `تم نشر جدول ${resolvedExamTitle} بالكامل (${entriesPayload.length} مواد) وإرسال إشعار للطلبة.`
           : `تم حفظ جدول ${resolvedExamTitle} كمسودة (${entriesPayload.length} مواد) بنجاح.`
       );
     } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ جدول الامتحان.');
+      setError(formatFirestoreUiError(err, 'تعذر حفظ جدول الامتحان.'));
     } finally {
       setSaving(false);
     }
@@ -1018,6 +1059,7 @@ export function SchedulesHubTab({
     sectionId: number | null;
     entries: ExamScheduleEntry[];
   }) => {
+    setError(null);
     if (group.examId && activeExamsForYear.some((e) => e.id === group.examId)) {
       setExSelectedExamId(String(group.examId));
     } else {
@@ -1046,6 +1088,125 @@ export function SchedulesHubTab({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleInlinePublishExamGroup = async (
+    group: {
+      examId: number | null;
+      examTitle: string;
+      classId: number;
+      className: string;
+      sectionId: number | null;
+      sectionName: string | null;
+    },
+    publishState: boolean
+  ) => {
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const count = await publishExamScheduleGroup({
+        academicYearId: effectiveYearId,
+        examId: group.examId,
+        examTitle: group.examTitle,
+        classId: group.classId,
+        className: group.className,
+        sectionId: group.sectionId,
+        sectionName: group.sectionName,
+        publishState,
+        actor: currentAdmin,
+        notifyStudents: true,
+      });
+      setMessage(
+        publishState
+          ? `تم نشر جدول (${group.examTitle}) بالكامل (${count} مواد) بنجاح.`
+          : `تم إخفاء جدول (${group.examTitle}) من عرض الطلبة (${count} مواد).`
+      );
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر تحديث حالة نشر جدول الامتحان.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleInlineArchiveExamGroup = async (
+    group: {
+      examId: number | null;
+      examTitle: string;
+      classId: number;
+      className: string;
+      sectionId: number | null;
+      sectionName: string | null;
+    },
+    archiveState: boolean
+  ) => {
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await archiveExamScheduleGroup({
+        academicYearId: effectiveYearId,
+        examId: group.examId,
+        examTitle: group.examTitle,
+        classId: group.classId,
+        className: group.className,
+        sectionId: group.sectionId,
+        sectionName: group.sectionName,
+        archiveState,
+        actor: currentAdmin,
+      });
+      setMessage(
+        archiveState
+          ? `تمت أرشفة جدول (${group.examTitle}) بنجاح.`
+          : `تمت استعادة جدول (${group.examTitle}) من الأرشيف بنجاح.`
+      );
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر أرشفة أو استعادة جدول الامتحان.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleInlineToggleExamPublish = async (ex: ExamScheduleEntry) => {
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const nextPublished = !ex.isPublished;
+      await toggleExamSchedulePublish({
+        entry: ex,
+        isPublished: nextPublished,
+        actor: currentAdmin,
+        notifyStudents: true,
+      });
+      setMessage(
+        nextPublished
+          ? `تم نشر امتحان مادة (${ex.subjectName}) بنجاح.`
+          : `تم إخفاء امتحان مادة (${ex.subjectName}) بنجاح.`
+      );
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر تغيير حالة نشر مادة الامتحان.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleInlineDeleteExamEntry = async (ex: ExamScheduleEntry) => {
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await deleteExamScheduleEntry({
+        entry: ex,
+        actor: currentAdmin,
+        notifyStudents: true,
+      });
+      setMessage(`تم حذف امتحان مادة (${ex.subjectName}) بنجاح.`);
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر حذف مادة الامتحان.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSaveSingleExamEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingExamEntry) return;
@@ -1065,6 +1226,7 @@ export function SchedulesHubTab({
 
     setSaving(true);
     setError(null);
+    setMessage(null);
     try {
       await upsertExamScheduleEntry({
         entry: {
@@ -1099,6 +1261,8 @@ export function SchedulesHubTab({
       });
       setMessage(`تم تحديث موعد مادة ${editingExamEntry.subjectName} وتسجيل التعديل.`);
       setEditingExamEntry(null);
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر حفظ تعديل مادة الامتحان.'));
     } finally {
       setSaving(false);
     }
@@ -1153,7 +1317,7 @@ export function SchedulesHubTab({
       );
       setMaterialEditorGroup(null);
     } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ المادة الداخلة في الامتحان.');
+      setError(formatFirestoreUiError(err, 'تعذر حفظ المادة الداخلة في الامتحان.'));
     } finally {
       setSaving(false);
     }
@@ -1192,6 +1356,8 @@ export function SchedulesHubTab({
       );
       setActionModalExam(null);
       setActionReason('');
+    } catch (err: any) {
+      setError(formatFirestoreUiError(err, 'تعذر تنفيذ إجراء تأجيل أو إلغاء الامتحان.'));
     } finally {
       setSaving(false);
     }
@@ -1277,7 +1443,7 @@ export function SchedulesHubTab({
           : `تم حفظ تعليمات (${instructionsScopeTitle}) بنجاح.`
       );
     } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ التعليمات.');
+      setError(formatFirestoreUiError(err, 'تعذر حفظ التعليمات.'));
     } finally {
       setSaving(false);
     }
@@ -1494,7 +1660,7 @@ export function SchedulesHubTab({
         </div>
       )}
       {error && (
-        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold">
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold whitespace-pre-line">
           {error}
         </div>
       )}
@@ -1760,15 +1926,10 @@ export function SchedulesHubTab({
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            void deleteWeeklyScheduleSlot({
-                                              slot,
-                                              actor: currentAdmin,
-                                              notifyStudents: true,
-                                            })
-                                          }
+                                          disabled={saving}
+                                          onClick={() => void handleInlineDeleteWeeklySlot(slot)}
                                           aria-label={`حذف حصة ${slot.subjectName}`}
-                                          className="p-1 rounded hover:bg-rose-100 text-rose-600 cursor-pointer"
+                                          className="p-1 rounded hover:bg-rose-100 text-rose-600 cursor-pointer disabled:opacity-50"
                                         >
                                           <Trash2 className="w-3.5 h-3.5" />
                                         </button>
@@ -1944,6 +2105,11 @@ export function SchedulesHubTab({
                 </div>
 
                 <div className="p-5 space-y-4">
+                  {error && (
+                    <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold whitespace-pre-line">
+                      {error}
+                    </div>
+                  )}
                   {/* Subject Selection Only */}
                   <div className="space-y-1.5">
                     <label className="block text-xs font-bold text-[#0B1F3A]">
@@ -2587,8 +2753,8 @@ export function SchedulesHubTab({
                 {isManager && (
                   <select
                     aria-label="تصفية حسب الصف"
-                    value={exClassId}
-                    onChange={(e) => setExClassId(e.target.value)}
+                    value={filterDirectoryClassId}
+                    onChange={(e) => setFilterDirectoryClassId(e.target.value)}
                     className="min-h-[38px] px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 bg-slate-50"
                   >
                     <option value="">كل الصفوف</option>
@@ -2699,21 +2865,8 @@ export function SchedulesHubTab({
                               <button
                                 type="button"
                                 disabled={saving}
-                                onClick={() =>
-                                  void publishExamScheduleGroup({
-                                    academicYearId: effectiveYearId,
-                                    examId: group.examId,
-                                    examTitle: group.examTitle,
-                                    classId: group.classId,
-                                    className: group.className,
-                                    sectionId: group.sectionId,
-                                    sectionName: group.sectionName,
-                                    publishState: !allPublished,
-                                    actor: currentAdmin,
-                                    notifyStudents: true,
-                                  })
-                                }
-                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#C59B27] text-[#0B1F3A] text-xs font-extrabold cursor-pointer"
+                                onClick={() => void handleInlinePublishExamGroup(group, !allPublished)}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#C59B27] text-[#0B1F3A] text-xs font-extrabold cursor-pointer disabled:opacity-50"
                               >
                                 {allPublished ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                                 <span>{allPublished ? 'إخفاء الكل' : 'نشر الكل'}</span>
@@ -2725,20 +2878,8 @@ export function SchedulesHubTab({
                             <button
                               type="button"
                               disabled={saving}
-                              onClick={() =>
-                                void archiveExamScheduleGroup({
-                                  academicYearId: effectiveYearId,
-                                  examId: group.examId,
-                                  examTitle: group.examTitle,
-                                  classId: group.classId,
-                                  className: group.className,
-                                  sectionId: group.sectionId,
-                                  sectionName: group.sectionName,
-                                  archiveState: !group.isArchived,
-                                  actor: currentAdmin,
-                                })
-                              }
-                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+                              onClick={() => void handleInlineArchiveExamGroup(group, !group.isArchived)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                             >
                               {group.isArchived ? (
                                 <>
@@ -2840,21 +2981,16 @@ export function SchedulesHubTab({
                                       <div className="flex flex-wrap items-center justify-end gap-1.5">
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            void toggleExamSchedulePublish({
-                                              entry: ex,
-                                              isPublished: !ex.isPublished,
-                                              actor: currentAdmin,
-                                              notifyStudents: true,
-                                            })
-                                          }
-                                          className="px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 font-bold text-slate-700 cursor-pointer"
+                                          disabled={saving}
+                                          onClick={() => void handleInlineToggleExamPublish(ex)}
+                                          className="px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 font-bold text-slate-700 cursor-pointer disabled:opacity-50"
                                         >
                                           {ex.isPublished ? 'إخفاء' : 'نشر'}
                                         </button>
                                         <button
                                           type="button"
                                           onClick={() => {
+                                            setError(null);
                                             setEditingExamEntry(ex);
                                             setEditSingleDate(ex.examDate);
                                             setEditSingleStart(ex.startTime || '');
@@ -2870,6 +3006,7 @@ export function SchedulesHubTab({
                                         <button
                                           type="button"
                                           onClick={() => {
+                                            setError(null);
                                             setActionModalExam({ entry: ex, mode: 'postponed' });
                                             setActionNewDate(ex.newExamDate || ex.examDate);
                                             setActionNewStartTime(ex.startTime || '');
@@ -2883,6 +3020,7 @@ export function SchedulesHubTab({
                                         <button
                                           type="button"
                                           onClick={() => {
+                                            setError(null);
                                             setActionModalExam({ entry: ex, mode: 'cancelled' });
                                             setActionReason('');
                                           }}
@@ -2892,15 +3030,10 @@ export function SchedulesHubTab({
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            void deleteExamScheduleEntry({
-                                              entry: ex,
-                                              actor: currentAdmin,
-                                              notifyStudents: true,
-                                            })
-                                          }
+                                          disabled={saving}
+                                          onClick={() => void handleInlineDeleteExamEntry(ex)}
                                           aria-label={`حذف امتحان ${ex.subjectName}`}
-                                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                          className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
                                         >
                                           <Trash2 className="w-3.5 h-3.5" />
                                         </button>
@@ -3009,6 +3142,12 @@ export function SchedulesHubTab({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {error && (
+              <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold whitespace-pre-line">
+                {error}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="sm:col-span-2">
@@ -3131,6 +3270,12 @@ export function SchedulesHubTab({
               </button>
             </div>
 
+            {error && (
+              <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold whitespace-pre-line">
+                {error}
+              </div>
+            )}
+
             {actionModalExam.mode === 'postponed' && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-3">
@@ -3252,6 +3397,11 @@ export function SchedulesHubTab({
             </div>
 
             <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+              {error && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold whitespace-pre-line">
+                  {error}
+                </div>
+              )}
               <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
                 حدد لكل مادة الجزء أو الفصول الداخلة في هذا الامتحان (مثال: الفصل الأول والفصل الثاني). يظهر هذا الجدول بشكل مستقل للطالب والمدرس مع إمكانية الطباعة.
               </p>

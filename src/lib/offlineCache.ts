@@ -353,54 +353,72 @@ const SCHEDULE_REVISIONS_KEY = `${KEY_PREFIX}schedule_revisions_v1`;
 
 export function saveOfflineWeeklySchedules(entries: WeeklyScheduleEntry[]): void {
   saveOfflineScopedData(WEEKLY_SCHEDULES_KEY, entries);
+  setLocalBucket('weekly_schedules', entries);
 }
 
 export function loadOfflineWeeklySchedules(): WeeklyScheduleEntry[] | null {
-  return loadOfflineScopedData<WeeklyScheduleEntry[]>(WEEKLY_SCHEDULES_KEY);
+  return (
+    loadOfflineScopedData<WeeklyScheduleEntry[]>(WEEKLY_SCHEDULES_KEY) ??
+    getLocalBucketSync<WeeklyScheduleEntry>('weekly_schedules')
+  );
 }
 
 export function saveOfflineWeeklyScheduleConfigs(
   configs: import('../types/school.ts').WeeklyScheduleConfig[]
 ): void {
   saveOfflineScopedData(WEEKLY_SCHEDULE_CONFIGS_KEY, configs);
+  setLocalBucket('weekly_schedule_configs', configs);
 }
 
 export function loadOfflineWeeklyScheduleConfigs():
   | import('../types/school.ts').WeeklyScheduleConfig[]
   | null {
-  return loadOfflineScopedData<import('../types/school.ts').WeeklyScheduleConfig[]>(
-    WEEKLY_SCHEDULE_CONFIGS_KEY
+  return (
+    loadOfflineScopedData<import('../types/school.ts').WeeklyScheduleConfig[]>(
+      WEEKLY_SCHEDULE_CONFIGS_KEY
+    ) ?? getLocalBucketSync<import('../types/school.ts').WeeklyScheduleConfig>('weekly_schedule_configs')
   );
 }
 
 export function saveOfflineExamSchedules(entries: ExamScheduleEntry[]): void {
   saveOfflineScopedData(EXAM_SCHEDULES_KEY, entries);
+  setLocalBucket('exam_schedules', entries);
 }
 
 export function loadOfflineExamSchedules(): ExamScheduleEntry[] | null {
-  return loadOfflineScopedData<ExamScheduleEntry[]>(EXAM_SCHEDULES_KEY);
+  return (
+    loadOfflineScopedData<ExamScheduleEntry[]>(EXAM_SCHEDULES_KEY) ??
+    getLocalBucketSync<ExamScheduleEntry>('exam_schedules')
+  );
 }
 
 export function saveOfflineExamScheduleConfigs(
   configs: import('../types/school.ts').ExamScheduleConfig[]
 ): void {
   saveOfflineScopedData(EXAM_SCHEDULE_CONFIGS_KEY, configs);
+  setLocalBucket('exam_schedule_configs', configs);
 }
 
 export function loadOfflineExamScheduleConfigs():
   | import('../types/school.ts').ExamScheduleConfig[]
   | null {
-  return loadOfflineScopedData<import('../types/school.ts').ExamScheduleConfig[]>(
-    EXAM_SCHEDULE_CONFIGS_KEY
+  return (
+    loadOfflineScopedData<import('../types/school.ts').ExamScheduleConfig[]>(
+      EXAM_SCHEDULE_CONFIGS_KEY
+    ) ?? getLocalBucketSync<import('../types/school.ts').ExamScheduleConfig>('exam_schedule_configs')
   );
 }
 
 export function saveOfflineScheduleRevisions(logs: ScheduleRevisionLog[]): void {
   saveOfflineScopedData(SCHEDULE_REVISIONS_KEY, logs);
+  setLocalBucket('schedule_revisions', logs);
 }
 
 export function loadOfflineScheduleRevisions(): ScheduleRevisionLog[] | null {
-  return loadOfflineScopedData<ScheduleRevisionLog[]>(SCHEDULE_REVISIONS_KEY);
+  return (
+    loadOfflineScopedData<ScheduleRevisionLog[]>(SCHEDULE_REVISIONS_KEY) ??
+    getLocalBucketSync<ScheduleRevisionLog>('schedule_revisions')
+  );
 }
 
 const PRIVATE_INQUIRIES_KEY = `${KEY_PREFIX}private_inquiries_v1`;
@@ -497,26 +515,42 @@ const EXAM_SEATING_STUDENT_PREFIX = `${KEY_PREFIX}exam_seating_student_v1:`;
 
 export function saveOfflineExamHallTemplates(halls: ExamHallTemplate[]): void {
   saveOfflineScopedData(EXAM_SEATING_HALLS_KEY, halls);
+  setLocalBucket('exam_hall_templates', halls);
 }
 
 export function loadOfflineExamHallTemplates(): ExamHallTemplate[] | null {
-  return loadOfflineScopedData<ExamHallTemplate[]>(EXAM_SEATING_HALLS_KEY);
+  return (
+    loadOfflineScopedData<ExamHallTemplate[]>(EXAM_SEATING_HALLS_KEY) ??
+    getLocalBucketSync<ExamHallTemplate>('exam_hall_templates')
+  );
 }
 
 export function saveOfflineExamSeatingPlans(plans: ExamSeatingPlan[]): void {
   saveOfflineScopedData(EXAM_SEATING_PLANS_KEY, plans);
+  setLocalBucket('exam_seating_plans', plans);
+  setLocalBucket(
+    'exam_seating_plans_pub',
+    plans.filter((p) => p.status === 'published')
+  );
 }
 
 export function loadOfflineExamSeatingPlans(): ExamSeatingPlan[] | null {
-  return loadOfflineScopedData<ExamSeatingPlan[]>(EXAM_SEATING_PLANS_KEY);
+  return (
+    loadOfflineScopedData<ExamSeatingPlan[]>(EXAM_SEATING_PLANS_KEY) ??
+    getLocalBucketSync<ExamSeatingPlan>('exam_seating_plans')
+  );
 }
 
 export function saveOfflineExamSeatAssignments(assignments: ExamSeatAssignment[]): void {
   saveOfflineScopedData(EXAM_SEATING_ASSIGNMENTS_KEY, assignments);
+  setLocalBucket('exam_seat_assignments', assignments);
 }
 
 export function loadOfflineExamSeatAssignments(): ExamSeatAssignment[] | null {
-  return loadOfflineScopedData<ExamSeatAssignment[]>(EXAM_SEATING_ASSIGNMENTS_KEY);
+  return (
+    loadOfflineScopedData<ExamSeatAssignment[]>(EXAM_SEATING_ASSIGNMENTS_KEY) ??
+    getLocalBucketSync<ExamSeatAssignment>('exam_seat_assignments')
+  );
 }
 
 export function saveOfflineStudentExamSeatAssignments(

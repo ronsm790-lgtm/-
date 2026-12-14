@@ -86,6 +86,7 @@ export function ExamSeatingTab({
       classes,
       halls: hallTemplates,
       actor: currentAdmin,
+      nowIso: '1970-01-01T00:00:00.000Z',
     });
   }, [classes, currentAdmin, effectiveYearId, examKind, hallTemplates, plans, targetPlanId]);
 

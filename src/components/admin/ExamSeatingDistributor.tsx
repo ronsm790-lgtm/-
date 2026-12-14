@@ -34,6 +34,7 @@ import {
   commitPlanAndAssignments,
   setExamSeatingPlanPublishStatus,
 } from '../../lib/examSeatingService.ts';
+import { formatFirestoreUiError } from '../../lib/firebase.ts';
 import type {
   AdminUser,
   ExamHallSeatSlot,
@@ -75,15 +76,28 @@ export function ExamSeatingDistributor({
   activePlan,
   planAssignments,
 }: ExamSeatingDistributorProps) {
-  // Working draft state synchronized cleanly until user clicks Save or Auto-Distribute
+  const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
+  const [seatNumberEditDrafts, setSeatNumberEditDrafts] = useState<Record<number, string>>({});
+
+  // Working draft state synchronized cleanly when switching plan/exam or receiving fresh non-dirty updates
   const [draftPlan, setDraftPlan] = useState<ExamSeatingPlan>(() => activePlan);
   const [draftAssignments, setDraftAssignments] = useState<ExamSeatAssignment[]>(() => planAssignments);
+  const [hasDirtyDraft, setHasDirtyDraft] = useState(false);
+  const [lastSyncedPlanId, setLastSyncedPlanId] = useState<string>(activePlan.id);
   const [syncedPlanSig, setSyncedPlanSig] = useState<string>(
     `${activePlan.id}:${activePlan.updatedAt}:${planAssignments.length}`
   );
 
   const incomingSig = `${activePlan.id}:${activePlan.updatedAt}:${planAssignments.length}`;
-  if (incomingSig !== syncedPlanSig) {
+  if (activePlan.id !== lastSyncedPlanId) {
+    setLastSyncedPlanId(activePlan.id);
+    setSyncedPlanSig(incomingSig);
+    setDraftPlan(activePlan);
+    setDraftAssignments(planAssignments);
+    setHasDirtyDraft(false);
+    setSelectedStudentId(null);
+    setSeatNumberEditDrafts({});
+  } else if (!hasDirtyDraft && incomingSig !== syncedPlanSig) {
     setSyncedPlanSig(incomingSig);
     setDraftPlan(activePlan);
     setDraftAssignments(planAssignments);
@@ -94,14 +108,12 @@ export function ExamSeatingDistributor({
   const [activeHallId, setActiveHallId] = useState<string>(
     activePlan.participatingHallIds[0] ?? hallTemplates[0]?.id ?? ''
   );
-  const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
   const [studentFilterClassId, setStudentFilterClassId] = useState<string>('all');
   const [studentFilterSectionId, setStudentFilterSectionId] = useState<string>('all');
   const [studentListFilterMode, setStudentListFilterMode] = useState<'unseated' | 'all'>('unseated');
   const [studentSearch, setStudentSearch] = useState('');
   const [addHallTemplateId, setAddHallTemplateId] = useState<string>(hallTemplates[0]?.id ?? '');
   const [tableSearch, setTableSearch] = useState('');
-  const [seatNumberEditDrafts, setSeatNumberEditDrafts] = useState<Record<number, string>>({});
 
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -238,6 +250,7 @@ export function ExamSeatingDistributor({
         [tpl.id]: cloneHallTemplate(tpl),
       },
     }));
+    setHasDirtyDraft(true);
     setActiveHallId(tpl.id);
     setMessage(`تمت إضافة (${tpl.name}) إلى خطة توزيع ${EXAM_SEATING_EXAM_KIND_LABELS[examKind]}.`);
   };
@@ -252,6 +265,7 @@ export function ExamSeatingDistributor({
         [hallId]: cloneHallTemplate(tpl),
       },
     }));
+    setHasDirtyDraft(true);
     setMessage(`تم تحديث مخطط (${tpl.name}) من مصمم القاعات داخل هذه الخطة.`);
   };
 
@@ -266,6 +280,7 @@ export function ExamSeatingDistributor({
       };
     });
     setDraftAssignments((prev) => prev.filter((a) => a.hallId !== hallId));
+    setHasDirtyDraft(true);
     setMessage('تم استبعاد القاعة وإزالة توزيع طلبتها من المسودة.');
   };
 
@@ -291,6 +306,7 @@ export function ExamSeatingDistributor({
       actorUsername: currentAdmin.username,
     });
     setDraftAssignments(result.assignments);
+    setHasDirtyDraft(true);
     setSeatNumberEditDrafts({});
     if (result.unplacedStudents.length > 0) {
       setMessage(
@@ -319,6 +335,7 @@ export function ExamSeatingDistributor({
       actorUsername: currentAdmin.username,
     });
     setDraftAssignments(updated);
+    setHasDirtyDraft(true);
     setSeatNumberEditDrafts({});
     setMessage(
       preserveManual
@@ -364,6 +381,7 @@ export function ExamSeatingDistributor({
       return;
     }
     setDraftAssignments(res.assignments);
+    setHasDirtyDraft(true);
     setSelectedStudentId(null);
     setMessage(
       occupant
@@ -375,6 +393,7 @@ export function ExamSeatingDistributor({
   const handleUnassignSeat = (assignment: ExamSeatAssignment) => {
     if (!canManage) return;
     setDraftAssignments((prev) => prev.filter((a) => a.studentId !== assignment.studentId));
+    setHasDirtyDraft(true);
     setMessage(`تم إزالة (${assignment.studentFullName}) من التوزيع الحالي.`);
   };
 
@@ -405,6 +424,7 @@ export function ExamSeatingDistributor({
           : a
       )
     );
+    setHasDirtyDraft(true);
     setSeatNumberEditDrafts((prev) => {
       const next = { ...prev };
       delete next[studentId];
@@ -430,9 +450,10 @@ export function ExamSeatingDistributor({
       setDraftPlan(res.plan);
       setDraftAssignments(res.assignments);
       setSyncedPlanSig(`${res.plan.id}:${res.plan.updatedAt}:${res.assignments.length}`);
+      setHasDirtyDraft(false);
       setMessage(`تم حفظ خطة الجلوس وتثبيت توزيع ${res.assignments.length} طالباً في قاعدة البيانات بنجاح.`);
     } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ خطة الجلوس.');
+      setError(formatFirestoreUiError(err, 'تعذر حفظ خطة الجلوس.'));
     } finally {
       setSaving(false);
     }
@@ -456,13 +477,14 @@ export function ExamSeatingDistributor({
       setDraftPlan(res.plan);
       setDraftAssignments(res.assignments);
       setSyncedPlanSig(`${res.plan.id}:${res.plan.updatedAt}:${res.assignments.length}`);
+      setHasDirtyDraft(false);
       setMessage(
         nextPublish
           ? 'تم نشر أماكن الجلوس للطلبة بنجاح (يظهر للطلبة فقط ولا يظهر لولي الأمر).'
           : 'تم إيقاف نشر أماكن الجلوس مؤقتاً وإرجاعها لحالة المسودة.'
       );
     } catch (err: any) {
-      setError(err?.message || 'تعذر تغيير حالة النشر.');
+      setError(formatFirestoreUiError(err, 'تعذر تغيير حالة النشر.'));
     } finally {
       setSaving(false);
     }
@@ -590,7 +612,7 @@ export function ExamSeatingDistributor({
         </div>
       )}
       {error && (
-        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold">
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold whitespace-pre-line">
           {error}
         </div>
       )}
@@ -754,12 +776,13 @@ export function ExamSeatingDistributor({
                 <input
                   type="text"
                   value={draftPlan.seatNumberConfig.prefix}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setHasDirtyDraft(true);
                     setDraftPlan((p) => ({
                       ...p,
                       seatNumberConfig: { ...p.seatNumberConfig, prefix: e.target.value },
-                    }))
-                  }
+                    }));
+                  }}
                   placeholder="مثال: م-"
                   className="min-h-[34px] w-full px-2 py-1 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                 />
@@ -769,15 +792,16 @@ export function ExamSeatingDistributor({
                 <input
                   type="number"
                   value={draftPlan.seatNumberConfig.startNumber}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setHasDirtyDraft(true);
                     setDraftPlan((p) => ({
                       ...p,
                       seatNumberConfig: {
                         ...p.seatNumberConfig,
                         startNumber: Number(e.target.value) || 1,
                       },
-                    }))
-                  }
+                    }));
+                  }}
                   className="min-h-[34px] w-full px-2 py-1 text-xs font-mono font-bold text-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 tabular-nums"
                 />
               </div>
@@ -787,15 +811,16 @@ export function ExamSeatingDistributor({
                   type="number"
                   min={1}
                   value={draftPlan.seatNumberConfig.step}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setHasDirtyDraft(true);
                     setDraftPlan((p) => ({
                       ...p,
                       seatNumberConfig: {
                         ...p.seatNumberConfig,
                         step: Math.max(1, Number(e.target.value) || 1),
                       },
-                    }))
-                  }
+                    }));
+                  }}
                   className="min-h-[34px] w-full px-2 py-1 text-xs font-mono font-bold text-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 tabular-nums"
                 />
               </div>

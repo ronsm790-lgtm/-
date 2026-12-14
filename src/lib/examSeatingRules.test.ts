@@ -17,6 +17,9 @@ import {
   groupAssignmentsForPrint,
   moveColumnAcrossSectors,
   placeOrMoveStudentToSeat,
+  prepareExamHallTemplateForFirestore,
+  prepareExamSeatAssignmentForFirestore,
+  prepareExamSeatingPlanForFirestore,
   removeBenchFromColumn,
   removeSectorFromHall,
   reorderBenchesInColumn,
@@ -380,4 +383,85 @@ test('hall designer filtering scopes halls by chosen examKind while preserving s
     finalVisible.map((h) => h.id),
     ['h_fin', 'h_shared']
   );
+});
+
+function assertFlatAndDefined(val: unknown, path = 'root'): void {
+  assert.notEqual(val, undefined, `Unexpected undefined at ${path}`);
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i += 1) {
+      assert.equal(Array.isArray(val[i]), false, `Nested array at ${path}[${i}]`);
+      assertFlatAndDefined(val[i], `${path}[${i}]`);
+    }
+    return;
+  }
+  if (val && typeof val === 'object') {
+    for (const [k, v] of Object.entries(val)) {
+      assertFlatAndDefined(v, `${path}.${k}`);
+    }
+  }
+}
+
+test('Firestore exam seating serializers eliminate undefined, normalize empty hallCode/sectionName/isManualSeatNumber, and preserve flat structure', () => {
+  const hall = createDefaultHallTemplate({
+    id: 'hall_clean',
+    name: 'قاعة (1)',
+    code: '',
+    examKind: 'midyear',
+  });
+  const cleanHall = prepareExamHallTemplateForFirestore(hall);
+  assertFlatAndDefined(cleanHall, 'hall');
+  assert.equal(cleanHall.code, '1');
+  assert.equal(cleanHall.examKind, 'midyear');
+
+  const plan: ExamSeatingPlan = {
+    id: 'plan_y1_midyear',
+    academicYearId: 1,
+    examKind: 'midyear',
+    examId: null,
+    examTitle: 'امتحان نصف السنة',
+    eligibleClassIds: [1, 2, 3],
+    participatingHallIds: [hall.id],
+    hallSnapshots: { [hall.id]: hall },
+    occupiedSlotKeysByHall: { [hall.id]: ['hall_clean::sec_1::col_1::bn_1::1'] },
+    seatNumberConfig: { prefix: 'م-', startNumber: 1, step: 1, zeroPad: 0 },
+    status: 'draft',
+    updatedBy: 'owner',
+    createdAt: '2026-12-12T00:00:00Z',
+    updatedAt: '2026-12-12T00:00:00Z',
+  };
+  const cleanPlan = prepareExamSeatingPlanForFirestore(plan);
+  assertFlatAndDefined(cleanPlan, 'plan');
+
+  const cleanAssignment = prepareExamSeatAssignmentForFirestore({
+    id: 'plan_y1_midyear__stu_101',
+    planId: plan.id,
+    academicYearId: 1,
+    examKind: 'midyear',
+    examTitle: plan.examTitle,
+    planStatus: 'draft',
+    studentId: 101,
+    studentNationalId: 'ID101',
+    studentFullName: 'أحمد علي',
+    classId: 1,
+    className: 'الرابع العلمي',
+    sectionId: 1,
+    sectionName: '',
+    hallId: hall.id,
+    hallName: hall.name,
+    hallCode: '',
+    sectorId: 'sec_1',
+    sectorName: 'القطاع رقم (1)',
+    columnId: 'col_1',
+    columnName: 'السرة اليمنى',
+    benchId: 'bn_1',
+    benchNumber: 1,
+    seatIndex: 1,
+    seatSlotKey: 'hall_clean::sec_1::col_1::bn_1::1',
+    examSeatNumber: '1',
+    updatedBy: 'owner',
+    updatedAt: '2026-12-12T00:00:00Z',
+  });
+  assertFlatAndDefined(cleanAssignment, 'assignment');
+  assert.equal(cleanAssignment.sectionName, '—');
+  assert.equal(cleanAssignment.isManualSeatNumber, false);
 });

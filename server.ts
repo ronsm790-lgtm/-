@@ -68,6 +68,7 @@ import {
   type BackupPolicy,
 } from './server/backupManager.ts';
 import {
+  closeDbHandle,
   createBackupSnapshot,
   deletePublishLink,
   ensurePublishLink,
@@ -532,15 +533,8 @@ function createArabicWorksheet(
 }
 
 async function startServer() {
-  // Initialize SQLite database & seed defaults
-  const db = getDb();
-  await autoHydrateFromExternalCloudOnBoot();
-  try {
-    await syncFirestoreOnBoot(db);
-    console.log('[Firestore] Boot synchronization completed.');
-  } catch (fsErr) {
-    console.warn('[Firestore] Boot synchronization warning:', fsErr);
-  }
+  // Initialize SQLite database & seed defaults synchronously (fast local check)
+  getDb();
 
   const app = express();
   const httpServer = http.createServer(app);
@@ -779,8 +773,12 @@ async function startServer() {
   });
 
   // =========================================================================
-  // PUBLIC ROUTES (Student Results Portal + Announcements + Live Sync Feed)
+  // PUBLIC ROUTES (Health + Student Results Portal + Announcements + Live Sync Feed)
   // =========================================================================
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, status: 'ready' });
+  });
 
   app.get('/api/public/bootstrap', (req, res) => {
     const academicYears = listAcademicYears(true);
@@ -10218,12 +10216,45 @@ async function startServer() {
     res.sendFile(path.resolve(process.cwd(), 'public/firebase-messaging-sw.js'));
   });
 
+  let viteInstance: Awaited<ReturnType<typeof createViteServer>> | null = null;
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const viteReadyPromise = createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        watch:
+          process.env.DISABLE_HMR === 'true'
+            ? null
+            : {
+                ignored: ['**/data/**', '**/backups/**', '**/.git/**', '**/dist/**'],
+              },
+      },
       appType: 'spa',
+    })
+      .then((vite) => {
+        viteInstance = vite;
+        return vite;
+      })
+      .catch((err) => {
+        console.error('Failed to initialize Vite dev middleware:', err);
+        throw err;
+      });
+
+    app.use((req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
+        next();
+        return;
+      }
+      if (viteInstance) {
+        viteInstance.middlewares(req, res, next);
+        return;
+      }
+      viteReadyPromise
+        .then((vite) => {
+          vite.middlewares(req, res, next);
+        })
+        .catch(next);
     });
-    app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -10244,8 +10275,6 @@ async function startServer() {
       console.error('Scheduled verified backup failed:', err);
     });
   };
-  // Initial baseline snapshot check cleanly on startup if needed
-  triggerAutoBackupSnapshot(false);
   initMutationCheckpointListener();
 
   let autoBackupTimer: ReturnType<typeof setInterval> | null = null;
@@ -10263,9 +10292,69 @@ async function startServer() {
   rescheduleAutoBackupTimer(getBackupPolicy());
 
   const PORT = 3000;
+  httpServer.on('error', (err) => {
+    console.error(`HTTP server error on port ${PORT}:`, err);
+    process.exit(1);
+  });
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Al-Muntadhar School Portal running on http://0.0.0.0:${PORT}`);
+
+    // Run baseline snapshot + external cloud hydration + Firestore boot sync in the background
+    // so port 3000 binds immediately without waiting on remote network I/O.
+    setImmediate(() => {
+      try {
+        triggerAutoBackupSnapshot(false);
+      } catch (snapErr) {
+        console.warn('Startup auto-backup snapshot warning:', snapErr);
+      }
+      void (async () => {
+        try {
+          await autoHydrateFromExternalCloudOnBoot();
+        } catch (hydrateErr) {
+          console.warn('[Auto-Hydration] Boot warning:', hydrateErr);
+        }
+        try {
+          await syncFirestoreOnBoot(getDb());
+          broadcastSettingsSync();
+          console.log('[Firestore] Boot synchronization completed.');
+        } catch (fsErr) {
+          console.warn('[Firestore] Boot synchronization warning:', fsErr);
+        }
+      })();
+    });
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    if (autoBackupTimer) {
+      clearInterval(autoBackupTimer);
+      autoBackupTimer = null;
+    }
+    void Promise.allSettled([
+      new Promise<void>((resolve) => {
+        wss.close(() => resolve());
+      }),
+      viteInstance ? viteInstance.close() : Promise.resolve(),
+      new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+      }),
+    ]).finally(() => {
+      try {
+        closeDbHandle();
+      } catch {
+        // ignore
+      }
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

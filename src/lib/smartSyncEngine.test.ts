@@ -4,11 +4,13 @@ import {
   advanceSyncCursor,
   buildAnnouncementScopeTargetKeys,
   collectDeletedIdsSince,
+  computeSafeDeltaQueryCursor,
   filterAnnouncementsForRoleScope,
   isPersistentSessionValid,
   isStudentRecordInScope,
   mergeDeltaRecords,
   pruneOldTombstones,
+  resolveNextSyncCursor,
   shouldSyncSection,
 } from './smartSyncEngine.ts';
 import type { Announcement } from '../types/school.ts';
@@ -194,4 +196,27 @@ test('isPersistentSessionValid keeps sessions permanently valid until explicit m
   );
   assert.equal(isPersistentSessionValid({ username: 'admin2023', isActive: false }), false);
   assert.equal(isPersistentSessionValid(null), false);
+});
+
+test('computeSafeDeltaQueryCursor rewinds safely and resolveNextSyncCursor advances to newest document or remote timestamp', () => {
+  assert.equal(computeSafeDeltaQueryCursor(''), '');
+  assert.equal(computeSafeDeltaQueryCursor(null), '');
+  assert.equal(computeSafeDeltaQueryCursor('invalid-date'), '');
+
+  const cursor = '2026-12-12T10:00:00.000Z';
+  const rewound = computeSafeDeltaQueryCursor(cursor, 10_000);
+  assert.equal(rewound, '2026-12-12T09:59:50.000Z');
+
+  // Chooses newest timestamp across fetched docs and remoteUpdatedAt
+  assert.equal(
+    resolveNextSyncCursor(
+      ['2026-12-12T10:01:00.000Z', '2026-12-12T10:03:00.000Z'],
+      '2026-12-12T10:02:00.000Z'
+    ),
+    '2026-12-12T10:03:00.000Z'
+  );
+  assert.equal(
+    resolveNextSyncCursor(['2026-12-12T10:01:00.000Z'], '2026-12-12T10:05:00.000Z'),
+    '2026-12-12T10:05:00.000Z'
+  );
 });

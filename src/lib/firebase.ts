@@ -570,6 +570,32 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatFirestoreUiError(
+  error: unknown,
+  fallback = 'فشلت عملية الحفظ في Cloud Firestore.'
+): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<FirestoreErrorInfo>;
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        const pathLabel = parsed.path ? ` (${parsed.path})` : '';
+        return `${fallback}${pathLabel}\nالسبب: ${parsed.error}`;
+      }
+    } catch {
+      // fall through to raw message
+    }
+  }
+
+  if (trimmed === fallback || trimmed.includes(fallback)) {
+    return trimmed;
+  }
+  return `${fallback}\nالسبب: ${trimmed}`;
+}
+
 export async function testFirestoreConnection(): Promise<{
   ok: boolean;
   latencyMs: number;

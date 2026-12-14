@@ -146,7 +146,7 @@ async function listCollectionDocs(collectionName: string): Promise<{ ok: boolean
     do {
       const tokenQs = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
       const url = `${FS_BASE}/${collectionName}?key=${FIREBASE_API_KEY}&pageSize=300${tokenQs}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(12_000) });
       if (!res.ok) {
         return { ok: false, docs };
       }
@@ -169,6 +169,7 @@ async function runQueryByInquiryCode(collectionName: string, inquiryCode: string
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(12_000),
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: collectionName }],
@@ -197,6 +198,7 @@ async function patchFsDoc(collectionName: string, docId: string, fields: Record<
     const res = await fetch(url, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(12_000),
       body: JSON.stringify({ fields }),
     });
     if (!res.ok) {
@@ -213,7 +215,7 @@ async function patchFsDoc(collectionName: string, docId: string, fields: Record<
 async function getFsDoc(collectionName: string, docId: string): Promise<Record<string, any> | null> {
   try {
     const url = `${FS_BASE}/${collectionName}/${encodeURIComponent(docId)}?key=${FIREBASE_API_KEY}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(12_000) });
     if (!res.ok) return null;
     const json = (await res.json()) as any;
     return json?.fields || null;
@@ -225,7 +227,7 @@ async function getFsDoc(collectionName: string, docId: string): Promise<Record<s
 async function deleteFsDoc(collectionName: string, docId: string): Promise<boolean> {
   try {
     const url = `${FS_BASE}/${collectionName}/${encodeURIComponent(docId)}?key=${FIREBASE_API_KEY}`;
-    const res = await fetch(url, { method: 'DELETE' });
+    const res = await fetch(url, { method: 'DELETE', signal: AbortSignal.timeout(12_000) });
     return res.ok || res.status === 404;
   } catch (error) {
     console.error(`deleteFsDoc(${collectionName}/${docId}) error:`, error);

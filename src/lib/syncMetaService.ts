@@ -28,9 +28,11 @@ import {
 import {
   advanceSyncCursor,
   collectDeletedIdsSince,
+  computeSafeDeltaQueryCursor,
   createEmptySyncMeta,
   mergeDeltaRecords,
   pruneOldTombstones,
+  resolveNextSyncCursor,
   shouldSyncSection,
   type DeletionTombstone,
   type SyncMetaState,
@@ -280,14 +282,15 @@ export async function syncCollectionWithDelta<T>(params: {
     return params.postFilter ? params.postFilter(localItems) : localItems;
   }
 
-  const isDeltaPull = hasLocalData && Boolean(localCursor);
+  const safeDeltaCursor = computeSafeDeltaQueryCursor(localCursor, 10_000);
+  const isDeltaPull = hasLocalData && Boolean(safeDeltaCursor);
   let snap = null;
 
   try {
     if (isDeltaPull) {
       const deltaQuery = params.buildDeltaQuery
-        ? params.buildDeltaQuery(localCursor)
-        : query(collection(db, params.collectionName), where('updatedAt', '>', localCursor));
+        ? params.buildDeltaQuery(safeDeltaCursor)
+        : query(collection(db, params.collectionName), where('updatedAt', '>', safeDeltaCursor));
       snap = await resilientGetDocs(deltaQuery);
     } else {
       const fullQuery = params.buildFullQuery
@@ -311,8 +314,16 @@ export async function syncCollectionWithDelta<T>(params: {
   }
 
   const fetchedItems: T[] = [];
+  const fetchedTimestamps: string[] = [];
   snap.forEach((d) => {
     const raw = d.data() as Record<string, unknown>;
+    const ts =
+      typeof raw.updatedAt === 'string' && raw.updatedAt
+        ? raw.updatedAt
+        : typeof raw.createdAt === 'string'
+          ? raw.createdAt
+          : '';
+    if (ts) fetchedTimestamps.push(ts);
     const normalized = params.normalize(d.id, raw);
     if (normalized) {
       fetchedItems.push(normalized);
@@ -342,7 +353,7 @@ export async function syncCollectionWithDelta<T>(params: {
 
   if (epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
     setLocalBucket(params.bucketKey, nextItems, epoch);
-    const nextCursor = remoteUpdatedAt || new Date().toISOString();
+    const nextCursor = resolveNextSyncCursor(fetchedTimestamps, remoteUpdatedAt);
     setSectionSyncCursor(params.section, nextCursor, scopeSuffix, epoch);
   }
 

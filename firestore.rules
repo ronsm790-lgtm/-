@@ -356,7 +356,7 @@ service cloud.firestore {
         data.lessonDurationMinutes is number && data.lessonDurationMinutes >= 10 && data.lessonDurationMinutes <= 180 &&
         data.breakDurationMinutes is number && data.breakDurationMinutes >= 0 && data.breakDurationMinutes <= 60 &&
         data.lessonsCount is number && data.lessonsCount >= 1 && data.lessonsCount <= 10 &&
-        (!('formNumber' in data) || (data.formNumber is string && data.formNumber.size() <= 40)) &&
+        (!('formNumber' in data) || data.formNumber == null || (data.formNumber is string && data.formNumber.size() <= 40)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
         data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
     }
@@ -370,7 +370,7 @@ service cloud.firestore {
         (!('examTitle' in data) || data.examTitle == null || (data.examTitle is string && data.examTitle.size() <= 200)) &&
         data.instructions is string && data.instructions.size() <= 3000 &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
-        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
+        (!('updatedByName' in data) || data.updatedByName == null || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
         data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
     }
 
@@ -392,20 +392,20 @@ service cloud.firestore {
         data.className is string && data.className.size() >= 1 && data.className.size() <= 120 &&
         (!('sectionId' in data) || data.sectionId == null || data.sectionId is number) &&
         (!('sectionName' in data) || data.sectionName == null || (data.sectionName is string && data.sectionName.size() <= 80)) &&
-        (!('shift' in data) || data.shift in ['morning', 'afternoon']) &&
+        (!('shift' in data) || data.shift == null || data.shift in ['morning', 'afternoon']) &&
         data.dayOfWeek in ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'saturday'] &&
         data.periodNumber is number && data.periodNumber >= 1 && data.periodNumber <= 12 &&
         data.startTime is string && data.startTime.size() >= 0 && data.startTime.size() <= 16 &&
         data.endTime is string && data.endTime.size() >= 0 && data.endTime.size() <= 16 &&
         data.subjectId is number &&
         data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
-        (!('teacherUsername' in data) || (data.teacherUsername is string && data.teacherUsername.size() <= 80)) &&
-        (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 200)) &&
-        (!('room' in data) || (data.room is string && data.room.size() <= 80)) &&
+        (!('teacherUsername' in data) || data.teacherUsername == null || (data.teacherUsername is string && data.teacherUsername.size() <= 80)) &&
+        (!('teacherName' in data) || data.teacherName == null || (data.teacherName is string && data.teacherName.size() <= 200)) &&
+        (!('room' in data) || data.room == null || (data.room is string && data.room.size() <= 80)) &&
         data.isPublished is bool &&
-        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
-        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
+        (!('updatedByName' in data) || data.updatedByName == null || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
         data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
         data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
     }
@@ -437,16 +437,16 @@ service cloud.firestore {
         data.examDate is string && data.examDate.size() >= 8 && data.examDate.size() <= 32 &&
         data.startTime is string && data.startTime.size() <= 16 &&
         data.endTime is string && data.endTime.size() <= 16 &&
-        (!('room' in data) || (data.room is string && data.room.size() <= 80)) &&
+        (!('room' in data) || data.room == null || (data.room is string && data.room.size() <= 80)) &&
         data.status in ['scheduled', 'postponed', 'cancelled', 'completed'] &&
         (!('postponementReason' in data) || data.postponementReason == null || (data.postponementReason is string && data.postponementReason.size() <= 500)) &&
         (!('newExamDate' in data) || data.newExamDate == null || (data.newExamDate is string && data.newExamDate.size() <= 32)) &&
         data.isPublished is bool &&
-        (!('isArchived' in data) || data.isArchived is bool) &&
-        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('isArchived' in data) || data.isArchived == null || data.isArchived is bool) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500)) &&
         (!('examMaterial' in data) || data.examMaterial == null || (data.examMaterial is string && data.examMaterial.size() <= 500)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
-        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
+        (!('updatedByName' in data) || data.updatedByName == null || (data.updatedByName is string && data.updatedByName.size() <= 200)) &&
         data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64 &&
         data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
     }
@@ -787,10 +787,10 @@ service cloud.firestore {
         data.classId is number &&
         data.className is string && data.className.size() >= 1 && data.className.size() <= 120 &&
         data.sectionId is number &&
-        data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 80 &&
+        data.sectionName is string && data.sectionName.size() >= 0 && data.sectionName.size() <= 80 &&
         data.hallId is string && data.hallId.size() >= 1 && data.hallId.size() <= 128 &&
         data.hallName is string && data.hallName.size() >= 1 && data.hallName.size() <= 160 &&
-        (!('hallCode' in data) || (data.hallCode is string && data.hallCode.size() <= 40)) &&
+        (!('hallCode' in data) || data.hallCode == null || (data.hallCode is string && data.hallCode.size() <= 40)) &&
         data.sectorId is string && data.sectorId.size() >= 1 && data.sectorId.size() <= 128 &&
         data.sectorName is string && data.sectorName.size() >= 1 && data.sectorName.size() <= 120 &&
         data.columnId is string && data.columnId.size() >= 1 && data.columnId.size() <= 128 &&
@@ -800,7 +800,7 @@ service cloud.firestore {
         data.seatIndex is number && data.seatIndex >= 1 && data.seatIndex <= 20 &&
         data.seatSlotKey is string && data.seatSlotKey.size() >= 5 && data.seatSlotKey.size() <= 250 &&
         data.examSeatNumber is string && data.examSeatNumber.size() <= 64 &&
-        (!('isManualSeatNumber' in data) || data.isManualSeatNumber is bool) &&
+        (!('isManualSeatNumber' in data) || data.isManualSeatNumber == null || data.isManualSeatNumber is bool) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
         data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
     }
@@ -1270,9 +1270,6 @@ service cloud.firestore {
       allow create, update, delete: if true;
     }
     match /admin_notes/{noteId} {
-      allow get, list, create, update, delete: if true;
-    }
-    match /adminNotes/{noteId} {
       allow get, list, create, update, delete: if true;
     }
     match /sync_events/{eventId} {

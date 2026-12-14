@@ -891,12 +891,12 @@ export function autoDistributeStudentsToHalls(params: {
       ).trim(),
       studentFullName: st.fullName,
       classId: st.classId,
-      className: st.className || '',
+      className: String(st.className || 'صف').trim() || 'صف',
       sectionId: st.sectionId,
-      sectionName: st.sectionName || '',
+      sectionName: String(st.sectionName || '').trim() || '—',
       hallId: slot.hallId,
       hallName: slot.hallName,
-      hallCode: slot.hallCode,
+      hallCode: String(slot.hallCode || ''),
       sectorId: slot.sectorId,
       sectorName: slot.sectorName,
       columnId: slot.columnId,
@@ -1001,12 +1001,12 @@ export function placeOrMoveStudentToSeat(params: {
     ).trim(),
     studentFullName: params.student.fullName,
     classId: params.student.classId,
-    className: cls.name || params.student.className || '',
+    className: String(cls.name || params.student.className || 'صف').trim() || 'صف',
     sectionId: params.student.sectionId,
-    sectionName: params.student.sectionName || '',
+    sectionName: String(params.student.sectionName || '').trim() || '—',
     hallId: params.targetSlot.hallId,
     hallName: params.targetSlot.hallName,
-    hallCode: params.targetSlot.hallCode,
+    hallCode: String(params.targetSlot.hallCode || ''),
     sectorId: params.targetSlot.sectorId,
     sectorName: params.targetSlot.sectorName,
     columnId: params.targetSlot.columnId,
@@ -1016,7 +1016,7 @@ export function placeOrMoveStudentToSeat(params: {
     seatIndex: params.targetSlot.seatIndex,
     seatSlotKey: params.targetSlot.seatSlotKey,
     examSeatNumber: currentForStudent?.examSeatNumber || '',
-    isManualSeatNumber: currentForStudent?.isManualSeatNumber,
+    isManualSeatNumber: Boolean(currentForStudent?.isManualSeatNumber),
     updatedBy: params.actorUsername,
     updatedAt: nowIso,
   };
@@ -1276,4 +1276,116 @@ export function groupAssignmentsForPrint(
       return compareArabicNames(a.studentFullName, b.studentFullName);
     }),
   }));
+}
+
+export function prepareExamHallTemplateForFirestore(
+  hall: ExamHallTemplate
+): Record<string, unknown> {
+  const cleanHall = cloneHallTemplate(hall);
+  const nowIso = new Date().toISOString();
+  return {
+    id: String(cleanHall.id),
+    name: String(cleanHall.name || 'قاعة امتحانية').trim().slice(0, 160) || 'قاعة امتحانية',
+    code: String(cleanHall.code || '1').trim().slice(0, 40) || '1',
+    frontLabel:
+      String(cleanHall.frontLabel || 'السبورة — مقدمة القاعة').trim().slice(0, 200) ||
+      'السبورة — مقدمة القاعة',
+    notes: String(cleanHall.notes ?? '').slice(0, 600),
+    examKind: cleanHall.examKind === 'midyear' || cleanHall.examKind === 'final' ? cleanHall.examKind : null,
+    sectors: (cleanHall.sectors || []).map((sec, sIdx) => ({
+      id: String(sec.id || `sec_${sIdx + 1}`),
+      name: String(sec.name || `قطاع ${sIdx + 1}`),
+      order: Number.isFinite(Number(sec.order)) ? Number(sec.order) : sIdx + 1,
+      columns: (sec.columns || []).map((col, cIdx) => ({
+        id: String(col.id || `col_${cIdx + 1}`),
+        name: String(col.name || `سرة ${cIdx + 1}`),
+        order: Number.isFinite(Number(col.order)) ? Number(col.order) : cIdx + 1,
+        benches: (col.benches || []).map((b, bIdx) => ({
+          id: String(b.id || `bench_${bIdx + 1}`),
+          benchNumber: Number.isFinite(Number(b.benchNumber)) ? Number(b.benchNumber) : bIdx + 1,
+          label: String(b.label ?? ''),
+          seatsCount: Math.max(1, Number(b.seatsCount) || 1),
+        })),
+      })),
+    })),
+    createdBy: String(cleanHall.createdBy || 'admin').slice(0, 80) || 'admin',
+    createdAt: String(cleanHall.createdAt || cleanHall.updatedAt || nowIso).slice(0, 64),
+    updatedAt: String(cleanHall.updatedAt || nowIso).slice(0, 64),
+  };
+}
+
+export function prepareExamSeatingPlanForFirestore(
+  plan: ExamSeatingPlan
+): Record<string, unknown> {
+  const nowIso = new Date().toISOString();
+  const hallSnapshotsOut: Record<string, unknown> = {};
+  for (const [hallId, hall] of Object.entries(plan.hallSnapshots || {})) {
+    if (!hall) continue;
+    hallSnapshotsOut[hallId] = prepareExamHallTemplateForFirestore(hall);
+  }
+  const occupiedOut: Record<string, string[]> = {};
+  for (const [hallId, keys] of Object.entries(plan.occupiedSlotKeysByHall || {})) {
+    if (Array.isArray(keys)) {
+      occupiedOut[hallId] = keys.map((k) => String(k));
+    }
+  }
+  return {
+    id: String(plan.id),
+    academicYearId: Number(plan.academicYearId),
+    examKind: plan.examKind === 'final' ? 'final' : 'midyear',
+    examId: plan.examId ?? null,
+    examTitle: String(plan.examTitle || 'خطة الجلوس').slice(0, 200) || 'خطة الجلوس',
+    eligibleClassIds: (plan.eligibleClassIds || []).map((id) => Number(id)),
+    participatingHallIds: (plan.participatingHallIds || []).map((id) => String(id)),
+    hallSnapshots: hallSnapshotsOut,
+    occupiedSlotKeysByHall: occupiedOut,
+    seatNumberConfig: {
+      prefix: String(plan.seatNumberConfig?.prefix ?? ''),
+      startNumber: Number(plan.seatNumberConfig?.startNumber ?? 1001),
+      step: Math.max(1, Number(plan.seatNumberConfig?.step ?? 1)),
+      zeroPad: Math.max(0, Number(plan.seatNumberConfig?.zeroPad ?? 0)),
+    },
+    status: plan.status === 'published' ? 'published' : 'draft',
+    publishedAt: plan.publishedAt != null ? String(plan.publishedAt).slice(0, 64) : null,
+    publishedBy: plan.publishedBy != null ? String(plan.publishedBy).slice(0, 128) : null,
+    updatedBy: String(plan.updatedBy || 'admin').slice(0, 80) || 'admin',
+    createdAt: String(plan.createdAt || plan.updatedAt || nowIso).slice(0, 64),
+    updatedAt: String(plan.updatedAt || nowIso).slice(0, 64),
+  };
+}
+
+export function prepareExamSeatAssignmentForFirestore(
+  assignment: ExamSeatAssignment
+): Record<string, unknown> {
+  const nowIso = new Date().toISOString();
+  return {
+    id: String(assignment.id),
+    planId: String(assignment.planId),
+    academicYearId: Number(assignment.academicYearId),
+    examKind: assignment.examKind === 'final' ? 'final' : 'midyear',
+    examTitle: String(assignment.examTitle || 'الامتحان').slice(0, 200) || 'الامتحان',
+    planStatus: assignment.planStatus === 'published' ? 'published' : 'draft',
+    studentId: Number(assignment.studentId),
+    studentNationalId: String(assignment.studentNationalId || String(assignment.studentId)).trim().slice(0, 64),
+    studentFullName: String(assignment.studentFullName || 'طالب').slice(0, 200) || 'طالب',
+    classId: Number(assignment.classId),
+    className: String(assignment.className || 'صف').slice(0, 120) || 'صف',
+    sectionId: Number(assignment.sectionId || 0),
+    sectionName: String(assignment.sectionName || '').trim().slice(0, 80) || '—',
+    hallId: String(assignment.hallId).slice(0, 128),
+    hallName: String(assignment.hallName || 'قاعة').slice(0, 160) || 'قاعة',
+    hallCode: String(assignment.hallCode ?? '').slice(0, 40),
+    sectorId: String(assignment.sectorId).slice(0, 128),
+    sectorName: String(assignment.sectorName || 'قطاع').slice(0, 120) || 'قطاع',
+    columnId: String(assignment.columnId).slice(0, 128),
+    columnName: String(assignment.columnName || 'سرة').slice(0, 120) || 'سرة',
+    benchId: String(assignment.benchId).slice(0, 128),
+    benchNumber: Math.max(1, Number(assignment.benchNumber) || 1),
+    seatIndex: Math.max(1, Number(assignment.seatIndex) || 1),
+    seatSlotKey: String(assignment.seatSlotKey).slice(0, 250),
+    examSeatNumber: String(assignment.examSeatNumber ?? '').slice(0, 64),
+    isManualSeatNumber: Boolean(assignment.isManualSeatNumber),
+    updatedBy: String(assignment.updatedBy || 'admin').slice(0, 80) || 'admin',
+    updatedAt: String(assignment.updatedAt || nowIso).slice(0, 64),
+  };
 }
