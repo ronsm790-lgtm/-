@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   doc,
   query,
@@ -48,7 +49,7 @@ const LOCAL_READ_IDS_KEY = 'almuntadhar_notifications_read_ids_v1';
 const LOCAL_NOTIFS_EVENT = 'almuntadhar_notifications_changed';
 const WS_NOTIFS_EVENT = 'almuntadhar_ws_notifications';
 const FCM_VAPID_KEY =
-  'BKelWOuJ6rE1eTLK4PKxa4nBdXn-FfmaNOQCcS8bVqE8vmc9RE_OPBD46F4wiSeeNf8uWEIrppTOTVxcYlzQtQw';
+  'BKeLWOuJ6rEleTLK4PKxa4nBdXn-FFmaNOQCcS8bVqE8vmc9RE_0PBD46F4wiSeeNf8uWEIrppTOTVxcYLzQtQw';
 
 const shownBrowserNotificationIds = new Set<string>();
 
@@ -593,6 +594,18 @@ async function acquireAndPersistPushToken(params: {
         { merge: true }
       )
     ).catch(() => {});
+  }
+
+  if (params.role === 'student' && params.recipientKey) {
+    try {
+      await firestoreCommitOfflineSafe(
+        setDoc(
+          doc(db, 'students', String(params.recipientKey)),
+          { fcmTokens: arrayUnion(token) },
+          { merge: true }
+        )
+      );
+    } catch {}
   }
 
   return { hasRealFcmToken, token };

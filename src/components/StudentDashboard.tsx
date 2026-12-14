@@ -28,6 +28,7 @@ import { buildAllPublishedReportCard } from '../lib/gradeRules.ts';
 import { fetchPrivateInquiries } from '../lib/inquiriesService.ts';
 import { countUnreadNotifications } from '../lib/notificationRules.ts';
 import {
+  registerPushNotificationsForUser,
   setupForegroundPushListener,
   subscribeToNotifications,
   syncPushNotificationsIfPermitted,
@@ -254,7 +255,7 @@ export function StudentDashboard({
     });
     window.addEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
 
-    void syncPushNotificationsIfPermitted({
+    void registerPushNotificationsForUser({
       recipientKey: session.nationalId,
       role: 'student',
       targetKeys: studentTargetKeys,

@@ -1,5 +1,5 @@
-importScripts('https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js');
-importScripts('https://www.gstatic.com/firebasejs/10.12.0/firebase-messaging-compat.js');
+importScripts('https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js');
+importScripts('https://www.gstatic.com/firebasejs/10.8.0/firebase-messaging-compat.js');
 
 firebase.initializeApp({
   apiKey: "AIzaSyDTGSx37dSpEhqYam465e3sncRBslNqpAU",
@@ -13,65 +13,32 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  const data = (payload && payload.data) || {};
-  const notif = (payload && payload.notification) || {};
-
-  const notificationTitle =
-    notif.title ||
-    data.title ||
-    'إشعار جديد من إعدادية المنتظر';
-
-  const notificationBody =
-    notif.body ||
-    data.body ||
-    'لديك تحديث جديد في النظام.';
-
-  const targetUrl = data.url || '/';
-  const navigationTarget = data.navigationTarget || 'home';
-  const notificationId = data.notificationId || data.tag || `fcm_${Date.now()}`;
-
-  return self.registration.showNotification(notificationTitle, {
-    body: notificationBody,
-    icon: '/icon-192.png',
-    badge: '/favicon.png',
+  const notificationTitle = payload.notification?.title || payload.data?.title || 'إعدادية المنتظر';
+  const notificationOptions = {
+    body: payload.notification?.body || payload.data?.body || 'لديك إشعار جديد من المدرسة',
+    icon: '/favicon.ico',
+    badge: '/favicon.ico',
     dir: 'rtl',
     lang: 'ar',
-    tag: String(data.tag || notificationId),
-    renotify: true,
-    requireInteraction: false,
-    data: {
-      url: targetUrl,
-      navigationTarget,
-      notificationId,
-    },
-  });
+    data: payload.data || {}
+  };
+
+  self.registration.showNotification(notificationTitle, notificationOptions);
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const data = (event.notification && event.notification.data) || {};
-  const targetUrl = String(data.url || '/');
-  const navigationTarget = String(data.navigationTarget || 'home');
-  const notificationId = String(data.notificationId || '');
-
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (let i = 0; i < windowClients.length; i++) {
+        const client = windowClients[i];
         if ('focus' in client) {
-          client.focus();
-          client.postMessage({
-            type: 'FCM_NOTIFICATION_CLICK',
-            url: targetUrl,
-            navigationTarget,
-            notificationId,
-          });
-          return client;
+          return client.focus();
         }
       }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
+      if (clients.openWindow) {
+        return clients.openWindow('/');
       }
-      return undefined;
     })
   );
 });
