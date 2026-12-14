@@ -131,7 +131,7 @@ export function createDefaultHallTemplate(params: {
         `القطاع رقم (${i + 1})`,
         i + 1,
         params.columnsPerSector ?? 3,
-        params.benchesPerColumn ?? 10,
+        params.benchesPerColumn ?? 4,
         params.seatsPerBench ?? 1
       )
     );

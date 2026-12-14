@@ -123,14 +123,11 @@ function getFixedPrintCardHeightClass(
   compactPrint: boolean
 ): string {
   if (printOrientation === 'landscape' || compactPrint) {
-    if (maxSlotsInHall <= 9) return 'h-[48px]';
-    if (maxSlotsInHall <= 12) return 'h-[40px]';
-    return 'h-[34px]';
+    if (maxSlotsInHall <= 9) return 'h-[38px]';
+    return 'h-[32px]';
   }
-  if (maxSlotsInHall <= 10) return 'h-[58px]';
-  if (maxSlotsInHall <= 12) return 'h-[50px]';
-  if (maxSlotsInHall <= 15) return 'h-[42px]';
-  return 'h-[36px]';
+  if (maxSlotsInHall <= 10) return 'h-[44px]';
+  return 'h-[38px]';
 }
 
 export function ExamHallMapView({
@@ -213,7 +210,7 @@ export function ExamHallMapView({
       );
     }
 
-    // Print mode & compactPrint student A4 sheet: strictly fixed cell geometry regardless of empty/occupied
+    // Print mode & compactPrint student A4 sheet: strictly fixed horizontal rectangular card in pure B&W
     if (isPrintLike) {
       const isStudentMine = isStudentHighlight && studentSeatSlotKey === slotKey;
       const effectiveSeatNumber = isStudentMine
@@ -224,49 +221,26 @@ export function ExamHallMapView({
         <div
           key={slotKey}
           aria-current={isStudentMine ? 'true' : undefined}
-          className={`${fixedPrintHeightClass} shrink-0 overflow-hidden border px-1.5 py-1 flex flex-col items-center justify-between text-center ${
-            isStudentMine
-              ? 'border-2 border-emerald-600 bg-emerald-50 text-emerald-950'
-              : occupant
-                ? 'border-[#0B1F3A] bg-white text-black'
-                : 'border-dashed border-slate-300 bg-slate-50/60 text-slate-400'
-          }`}
+          style={{ height: '42px', minHeight: '42px', maxHeight: '42px', width: '100%' }}
+          className={`shrink-0 overflow-hidden border border-black px-1.5 py-0.5 flex flex-row items-center justify-between text-right bg-white text-black`}
         >
           {occupant || isStudentMine ? (
             <>
-              <p
-                className={`font-display font-extrabold text-[10px] leading-[1.15] line-clamp-2 w-full ${
-                  isStudentMine ? 'text-emerald-950' : 'text-[#0B1F3A]'
-                }`}
-              >
-                {occupant?.studentFullName || 'موقعك الامتحاني'}
-              </p>
-              <div
-                className={`w-full pt-0.5 border-t flex items-center justify-between gap-1 ${
-                  isStudentMine ? 'border-emerald-200' : 'border-slate-200'
-                }`}
-              >
-                <span
-                  className={`text-[8.5px] font-bold truncate ${
-                    isStudentMine ? 'text-emerald-800' : 'text-slate-600'
-                  }`}
-                >
-                  {occupant ? `${occupant.className} / ${occupant.sectionName}` : 'مقعدك'}
-                </span>
-                <span
-                  className={`px-1.5 py-0.25 border font-mono text-[9.5px] font-extrabold tabular-nums leading-none shrink-0 ${
-                    isStudentMine
-                      ? 'border-emerald-500 bg-emerald-100 text-emerald-950'
-                      : 'border-[#C59B27] bg-[#FBF7EB] text-[#0B1F3A]'
-                  }`}
-                >
-                  {effectiveSeatNumber}
-                </span>
+              <div className="min-w-0 flex-1 pr-1">
+                <p className="font-display font-extrabold text-[9.5px] leading-tight truncate text-black">
+                  {occupant?.studentFullName || 'طالب امتحاني'}
+                </p>
+                <p className="text-[8px] font-bold text-neutral-700 truncate">
+                  {occupant ? `${occupant.className} / ${occupant.sectionName}` : 'موقعك'}
+                </p>
+              </div>
+              <div className="border border-black px-1.5 py-0.5 bg-white text-black font-mono text-[10px] font-extrabold tabular-nums shrink-0">
+                {effectiveSeatNumber}
               </div>
             </>
           ) : (
-            <div className="flex-1 w-full flex items-center justify-center">
-              <span className="text-[9.5px] font-semibold text-slate-400">شاغر</span>
+            <div className="w-full text-center">
+              <span className="text-[9px] font-semibold text-neutral-500">شاغر</span>
             </div>
           )}
         </div>
@@ -392,12 +366,8 @@ export function ExamHallMapView({
     );
   };
 
-  // Print Grid: place 2 sectors side-by-side cleanly inside a single hall map frame
-  const sectorsContainerClass = isPrintLike
-    ? sortedSectors.length >= 2
-      ? 'grid grid-cols-2 gap-2 items-stretch'
-      : 'grid grid-cols-1 gap-2 items-stretch'
-    : 'space-y-4';
+  // Print Grid: place sectors vertically (one above another, max 2 per page)
+  const sectorsContainerClass = isPrintLike ? 'space-y-2' : 'space-y-4';
 
   return (
     <div dir="rtl" className={isPrintLike ? 'space-y-1.5' : 'space-y-4'}>
