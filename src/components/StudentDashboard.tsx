@@ -1098,47 +1098,6 @@ export function StudentDashboard({
         {/* TAB 3: HOME FEED (الصفحة الرئيسية — التبليغات والمنشورات فقط) */}
         {activeTab === 'home' && (
           <div className="space-y-6">
-            {publishedSeatingBanner && (
-              <section className="no-print bg-[#0B1F3A] text-white rounded-2xl p-4 border border-[#C59B27]/60 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#C59B27] text-[#0B1F3A] flex items-center justify-center shrink-0">
-                    <Armchair className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-[#C59B27]">
-                      مكان جلوسك في {publishedSeatingBanner.assignment.examTitle}
-                    </p>
-                    <p className="text-xs sm:text-sm font-bold text-white truncate">
-                      {publishedSeatingBanner.assignment.hallName} —{' '}
-                      {publishedSeatingBanner.assignment.sectorName} —{' '}
-                      {publishedSeatingBanner.assignment.columnName} (رحلة{' '}
-                      <span className="tabular-nums">
-                        {publishedSeatingBanner.assignment.benchNumber}
-                      </span>{' '}
-                      / مقعد{' '}
-                      <span className="tabular-nums">
-                        {publishedSeatingBanner.assignment.seatIndex}
-                      </span>
-                      )
-                      {publishedSeatingBanner.assignment.examSeatNumber
-                        ? ` · رقم الجلوس: ${publishedSeatingBanner.assignment.examSeatNumber}`
-                        : ''}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSchedulesSubTab('seating');
-                    setActiveTab('schedules');
-                  }}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] text-xs font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>عرض مكاني على الخريطة</span>
-                </button>
-              </section>
-            )}
             <HomeFeedSection
               actor={studentHomeActor}
               settings={settings}
