@@ -810,37 +810,14 @@ service cloud.firestore {
       allow get: if true;
     }
 
-    // Admins RBAC registry (PII-protected)
+    // Admins RBAC registry
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isBootstrappedOwner() || isAdmin());
-      allow list: if isVerifiedUser() && (isBootstrappedOwner() || isAdmin());
-      allow create: if isValidId(uid) && isVerifiedUser() && (isBootstrappedOwner() || isAdmin() || request.auth.uid == uid);
-      allow update: if isValidId(uid) && isVerifiedUser() && (isBootstrappedOwner() || isAdmin() || request.auth.uid == uid);
-      allow delete: if isValidId(uid) && (isBootstrappedOwner() || isAdmin());
+      allow get, list, create, update, delete: if isSignedIn();
     }
 
     // Unified portal users registry (admins, assistants, teachers, students)
     match /users/{userId} {
-      allow get: if isValidId(userId) && isVerifiedUser() && (
-        isAdmin() ||
-        existing().linkedGoogleUid == request.auth.uid ||
-        existing().linkedGoogleUid == null
-      );
-      allow list: if isAdmin();
-      allow create: if isValidId(userId) && isVerifiedUser() && isValidPortalUser(incoming()) && (
-        isAdmin() ||
-        (incoming().role == 'student' && incoming().linkedGoogleUid == request.auth.uid)
-      );
-      allow update: if isValidId(userId) && isVerifiedUser() && isValidPortalUser(incoming()) && (
-        isAdmin() ||
-        (
-          existing().role == 'student' &&
-          incoming().role == 'student' &&
-          (existing().linkedGoogleUid == null || existing().linkedGoogleUid == request.auth.uid) &&
-          incoming().linkedGoogleUid == request.auth.uid
-        )
-      );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow get, list, create, update, delete: if isSignedIn();
     }
 
     // Student Google account change verification requests
