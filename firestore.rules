@@ -812,15 +812,11 @@ service cloud.firestore {
 
     // Admins RBAC registry (PII-protected)
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isBootstrappedOwner());
-      allow list: if false;
-      allow create: if isValidId(uid) && isBootstrappedOwner() && isValidAdminUser(incoming()) &&
-        incoming().uid == uid &&
-        (!('createdAt' in incoming()) || incoming().createdAt == request.time);
-      allow update: if isValidId(uid) && isBootstrappedOwner() && isValidAdminUser(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'email']);
-      allow delete: if isValidId(uid) && isBootstrappedOwner();
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isBootstrappedOwner() || isAdmin());
+      allow list: if isVerifiedUser() && (isBootstrappedOwner() || isAdmin());
+      allow create: if isValidId(uid) && isVerifiedUser() && (isBootstrappedOwner() || isAdmin() || request.auth.uid == uid);
+      allow update: if isValidId(uid) && isVerifiedUser() && (isBootstrappedOwner() || isAdmin() || request.auth.uid == uid);
+      allow delete: if isValidId(uid) && (isBootstrappedOwner() || isAdmin());
     }
 
     // Unified portal users registry (admins, assistants, teachers, students)
