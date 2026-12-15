@@ -8,6 +8,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
   isClientOffline,
   resilientGetDoc,
@@ -23,6 +24,13 @@ import {
   INITIAL_OWNER_USERNAME,
   verifyPasswordHash,
 } from './firestoreCrypto.ts';
+import {
+  buildStudentCompositeDocId,
+  buildStudentYearMapKey,
+  normalizeNationalId,
+  sanitizeDocIdSegment,
+  type AdminOwnerConfig,
+} from './studentYearUtils.ts';
 import { sortStudentsAlphabetically } from './gradeRules.ts';
 import {
   getLocalBucketSync,
@@ -801,18 +809,247 @@ function normalizeAdminRecord(raw: Record<string, unknown>, docId: string): Stor
   };
 }
 
+export interface PublicTeacherIndexEntry {
+  username: string;
+  fullName: string;
+  role: AdminRole;
+  isActive: boolean;
+  avatarUrl?: string | null;
+  assignments?: TeacherAssignment[];
+}
+
+export async function loadAdminOwnerConfig(): Promise<AdminOwnerConfig | null> {
+  const cached = getLocalKvSync<AdminOwnerConfig>('admin_owner_config_v1');
+  if (isClientOffline()) return cached ?? null;
+  const snap = await resilientGetDoc(doc(db, 'settings', 'adminConfig')).catch(() => null);
+  if (!snap?.exists()) return cached ?? null;
+  const data = snap.data() as Record<string, unknown>;
+  const cfg: AdminOwnerConfig = {
+    ownerEmail: data.ownerEmail ? String(data.ownerEmail).trim().toLowerCase() : null,
+    ownerUid: data.ownerUid ? String(data.ownerUid).trim() : null,
+    ownerUsername: String(data.ownerUsername || INITIAL_OWNER_USERNAME).trim().toLowerCase(),
+    previousOwnerEmail: data.previousOwnerEmail
+      ? String(data.previousOwnerEmail).trim().toLowerCase()
+      : null,
+    updatedAt: String(data.updatedAt || ''),
+  };
+  setLocalKv('admin_owner_config_v1', cfg);
+  return cfg;
+}
+
+export async function prepareOwnerGoogleRebindToken(params: {
+  admin: StoredAdminRecord;
+  oldUid?: string | null;
+  oldEmail?: string | null;
+}): Promise<{ token: string }> {
+  const token = generateRandomHex(20);
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  await setDoc(doc(db, 'settings', 'adminConfigRebind'), {
+    token,
+    ownerUsername: params.admin.username.trim().toLowerCase(),
+    oldUid: params.oldUid || auth.currentUser?.uid || null,
+    oldEmail:
+      (params.oldEmail || auth.currentUser?.email || params.admin.googleEmail || '')
+        .trim()
+        .toLowerCase() || null,
+    expiresAt,
+    updatedAt: now,
+  });
+  return { token };
+}
+
+export async function syncPublicTeachersIndex(adminsInput?: StoredAdminRecord[]): Promise<void> {
+  if (isClientOffline()) return;
+  const list = adminsInput ?? getLocalBucketSync<StoredAdminRecord>('school_admins_v1') ?? [];
+  if (list.length === 0) return;
+  const teachers: PublicTeacherIndexEntry[] = list
+    .filter((a) => a.isActive !== false)
+    .map((a) => ({
+      username: a.username,
+      fullName: a.fullName,
+      role: a.role,
+      isActive: a.isActive,
+      avatarUrl: a.avatarUrl ?? null,
+      assignments: a.assignments ?? [],
+    }));
+  const payload = { teachers, updatedAt: new Date().toISOString() };
+  setLocalKv('public_teachers_v1', payload);
+  await setDoc(doc(db, 'school_state', 'public_teachers'), payload, { merge: true }).catch(() => {});
+}
+
+export async function listPublicTeachersFromFirestore(): Promise<PublicTeacherIndexEntry[]> {
+  const cached = getLocalKvSync<{ teachers?: PublicTeacherIndexEntry[] }>('public_teachers_v1');
+  if (!isClientOffline()) {
+    const snap = await resilientGetDoc(doc(db, 'school_state', 'public_teachers')).catch(() => null);
+    if (snap?.exists()) {
+      const data = snap.data() as { teachers?: PublicTeacherIndexEntry[]; updatedAt?: string };
+      if (Array.isArray(data?.teachers)) {
+        setLocalKv('public_teachers_v1', data);
+        return data.teachers;
+      }
+    }
+  }
+  return cached?.teachers ?? [];
+}
+
+export async function transferOwnerGoogleAccountInFirestore(params: {
+  admin: StoredAdminRecord;
+  newEmail: string;
+  newUid: string;
+  rebindToken?: string | null;
+  sessionProof?: string | null;
+}): Promise<StoredAdminRecord> {
+  const cleanEmail = params.newEmail.trim().toLowerCase();
+  const cleanUid = params.newUid.trim();
+  const cleanUsername = params.admin.username.trim().toLowerCase();
+  const now = new Date().toISOString();
+  const existingConfig = await loadAdminOwnerConfig().catch(() => null);
+  const previousOwnerEmail =
+    existingConfig?.ownerEmail ??
+    (params.admin.googleEmail ? params.admin.googleEmail.trim().toLowerCase() : null);
+
+  await setDoc(doc(db, 'settings', 'adminConfig'), {
+    ownerEmail: cleanEmail,
+    ownerUid: cleanUid,
+    ownerUsername: cleanUsername,
+    previousOwnerEmail: previousOwnerEmail || null,
+    updatedAt: now,
+    ...(params.rebindToken ? { rebindToken: params.rebindToken } : {}),
+    ...(params.sessionProof ? { sessionProof: params.sessionProof } : {}),
+  });
+
+  setLocalKv('admin_owner_config_v1', {
+    ownerEmail: cleanEmail,
+    ownerUid: cleanUid,
+    ownerUsername: cleanUsername,
+    previousOwnerEmail: previousOwnerEmail || null,
+    updatedAt: now,
+  });
+
+  await setDoc(doc(db, 'admins', cleanUid), {
+    uid: cleanUid,
+    email: cleanEmail,
+    role: 'owner',
+    active: true,
+  });
+
+  const adminsSnap = await resilientGetDocs(collection(db, 'admins')).catch(() => null);
+  if (adminsSnap) {
+    const cleanups: Promise<unknown>[] = [];
+    adminsSnap.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      if (d.id !== cleanUid && data?.role === 'owner') {
+        cleanups.push(deleteDoc(d.ref).catch(() => {}));
+      }
+    });
+    if (cleanups.length > 0) await Promise.all(cleanups);
+  }
+
+  await deleteDoc(doc(db, 'settings', 'adminConfigRebind')).catch(() => {});
+  await setDoc(doc(db, 'settings', 'adminConfig'), {
+    ownerEmail: cleanEmail,
+    ownerUid: cleanUid,
+    ownerUsername: cleanUsername,
+    previousOwnerEmail: previousOwnerEmail || null,
+    updatedAt: now,
+  }).catch(() => {});
+
+  const updated: StoredAdminRecord = {
+    ...params.admin,
+    googleEmail: cleanEmail,
+  };
+  await saveStoredAdmin(updated);
+
+  await setDoc(
+    doc(db, 'users', `staff_${cleanUsername}`),
+    {
+      id: `staff_${cleanUsername}`,
+      role: 'admin',
+      fullName: updated.fullName,
+      username: cleanUsername,
+      isActive: true,
+      linkedGoogleEmail: cleanEmail,
+      linkedGoogleUid: cleanUid,
+      updatedAt: now,
+    },
+    { merge: true }
+  ).catch(() => {});
+
+  return updated;
+}
+
+export async function unlinkOwnerGoogleConfigInFirestore(params: {
+  admin: StoredAdminRecord;
+}): Promise<StoredAdminRecord> {
+  const cleanUsername = params.admin.username.trim().toLowerCase();
+  const previousEmail = params.admin.googleEmail
+    ? params.admin.googleEmail.trim().toLowerCase()
+    : null;
+  const now = new Date().toISOString();
+
+  const updated: StoredAdminRecord = {
+    ...params.admin,
+    googleEmail: null,
+  };
+  await saveStoredAdmin(updated);
+
+  await setDoc(
+    doc(db, 'users', `staff_${cleanUsername}`),
+    {
+      id: `staff_${cleanUsername}`,
+      role: 'admin',
+      fullName: updated.fullName,
+      username: cleanUsername,
+      isActive: true,
+      linkedGoogleEmail: null,
+      linkedGoogleUid: null,
+      updatedAt: now,
+    },
+    { merge: true }
+  ).catch(() => {});
+
+  const adminsSnap = await resilientGetDocs(collection(db, 'admins')).catch(() => null);
+  if (adminsSnap) {
+    const deletes: Promise<unknown>[] = [];
+    adminsSnap.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      if (data?.role === 'owner') {
+        deletes.push(deleteDoc(d.ref).catch(() => {}));
+      }
+    });
+    if (deletes.length > 0) await Promise.all(deletes);
+  }
+
+  await setDoc(doc(db, 'settings', 'adminConfig'), {
+    ownerEmail: null,
+    ownerUid: null,
+    ownerUsername: cleanUsername,
+    previousOwnerEmail: previousEmail,
+    updatedAt: now,
+  });
+
+  setLocalKv('admin_owner_config_v1', {
+    ownerEmail: null,
+    ownerUid: null,
+    ownerUsername: cleanUsername,
+    previousOwnerEmail: previousEmail,
+    updatedAt: now,
+  });
+
+  return updated;
+}
+
 export async function ensureInitialOwnerExists(): Promise<void> {
   if (isClientOffline()) return;
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
   if (!ownerSeedPromise) {
     ownerSeedPromise = (async () => {
-      const snap = await resilientGetDocs(collection(db, 'school_admins'));
-      if (!snap) return;
-      let hasOwner = false;
-      snap.forEach((d) => {
-        const data = d.data();
-        if (data?.role === 'owner') hasOwner = true;
-      });
-      if (!hasOwner) {
+      const [ownerDoc, ownerCfg] = await Promise.all([
+        resilientGetDoc(doc(db, 'school_admins', INITIAL_OWNER_USERNAME)).catch(() => null),
+        loadAdminOwnerConfig().catch(() => null),
+      ]);
+      if (!ownerDoc?.exists() && !ownerCfg) {
         const now = new Date().toISOString();
         const ownerRecord: StoredAdminRecord = {
           id: 1,
@@ -830,7 +1067,7 @@ export async function ensureInitialOwnerExists(): Promise<void> {
         };
         await setDoc(doc(db, 'school_admins', INITIAL_OWNER_USERNAME), ownerRecord, {
           merge: true,
-        });
+        }).catch(() => {});
       }
     })().finally(() => {
       ownerSeedPromise = null;
@@ -909,6 +1146,7 @@ export async function listStoredAdmins(): Promise<StoredAdminRecord[]> {
         setLocalBucket('school_admins_v1', list, epoch);
         setSectionSyncCursor('admins', remoteUpdatedAt || new Date().toISOString(), 'global', epoch);
       }
+      void syncPublicTeachersIndex(list).catch(() => {});
       return list;
     }
   }
@@ -927,8 +1165,39 @@ export async function findStoredAdminByUsername(username: string): Promise<Store
   if (direct?.exists()) {
     return normalizeAdminRecord(direct.data() as Record<string, unknown>, direct.id);
   }
-  const all = await listStoredAdmins();
-  return all.find((a) => a.username.toLowerCase() === clean) ?? null;
+  if (clean === INITIAL_OWNER_USERNAME) {
+    const ownerCfg = await loadAdminOwnerConfig().catch(() => null);
+    if (!ownerCfg) {
+      return {
+        id: 1,
+        username: INITIAL_OWNER_USERNAME,
+        fullName: 'المدير',
+        role: 'owner',
+        isActive: true,
+        passwordSalt: INITIAL_OWNER_SALT,
+        passwordHash: INITIAL_OWNER_HASH,
+        googleEmail: INITIAL_OWNER_EMAIL,
+        permissions: { ...OWNER_DEFAULT_PERMISSIONS },
+        assignments: [],
+        createdAt: new Date().toISOString(),
+        lastLoginAt: null,
+      };
+    }
+  }
+  if (cachedList) {
+    const cachedMatch = cachedList.find((a) => a.username.toLowerCase() === clean);
+    if (cachedMatch) return cachedMatch;
+  }
+  const snap = await resilientGetDocs(collection(db, 'school_admins')).catch(() => null);
+  if (snap) {
+    let found: StoredAdminRecord | null = null;
+    snap.forEach((d) => {
+      const rec = normalizeAdminRecord(d.data() as Record<string, unknown>, d.id);
+      if (rec.username.toLowerCase() === clean) found = rec;
+    });
+    if (found) return found;
+  }
+  return null;
 }
 
 export async function findStoredAdminById(id: number): Promise<StoredAdminRecord | null> {
@@ -939,8 +1208,31 @@ export async function findStoredAdminById(id: number): Promise<StoredAdminRecord
 export async function findStoredAdminByGoogleEmail(email: string): Promise<StoredAdminRecord | null> {
   const clean = email.trim().toLowerCase();
   if (!clean) return null;
-  const all = await listStoredAdmins();
-  return all.find((a) => a.googleEmail?.toLowerCase() === clean) ?? null;
+
+  const ownerCfg = await loadAdminOwnerConfig().catch(() => null);
+  if (ownerCfg?.ownerEmail && ownerCfg.ownerEmail === clean) {
+    const ownerRec = await findStoredAdminByUsername(ownerCfg.ownerUsername || INITIAL_OWNER_USERNAME);
+    if (ownerRec) return ownerRec;
+  }
+
+  if (!isClientOffline()) {
+    const emailSnap = await resilientGetDocs(
+      query(collection(db, 'school_admins'), where('googleEmail', '==', clean))
+    ).catch(() => null);
+    if (emailSnap && !emailSnap.empty) {
+      const d = emailSnap.docs[0];
+      return normalizeAdminRecord(d.data() as Record<string, unknown>, d.id);
+    }
+  }
+
+  const cachedList = getLocalBucketSync<StoredAdminRecord>('school_admins_v1');
+  const cachedMatch = cachedList?.find((a) => a.googleEmail?.toLowerCase() === clean) ?? null;
+  if (cachedMatch) return cachedMatch;
+
+  if (!ownerCfg && clean === INITIAL_OWNER_EMAIL) {
+    return findStoredAdminByUsername(INITIAL_OWNER_USERNAME);
+  }
+  return null;
 }
 
 export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> {
@@ -972,6 +1264,7 @@ export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> 
     .filter((a) => a.username.toLowerCase() !== key)
     .concat({ ...record, googleEmail: normalizedGoogleEmail });
   setLocalBucket('school_admins_v1', nextAdmins);
+  void syncPublicTeachersIndex(nextAdmins).catch(() => {});
   void bumpSyncMetaSection('admins').catch(() => {});
 }
 
@@ -1094,7 +1387,8 @@ export function normalizeStudentDoc(
   data: Record<string, unknown>,
   structure?: StoredStructure
 ): Student {
-  const code = String(data.inquiryCode || data.nationalId || docId.replace(/^student_/, '')).trim();
+  const fallbackIdFromDoc = docId.replace(/^student_/, '').split('_')[0];
+  const code = normalizeNationalId(String(data.inquiryCode || data.nationalId || fallbackIdFromDoc));
   const name = String(data.fullName || data.name || '').trim();
   if (!name || !code) {
     console.warn(`[StudentQuery] Warning: Student document ${docId} is missing fullName or inquiryCode/nationalId:`, data);
@@ -1160,14 +1454,15 @@ export async function listAllStudentsFromFirestore(
 
   const isDelta = Boolean(cached && localCursor);
   const studentMap = new Map<string, Student>();
-  const deletedCodes = isDelta
+  const deletedKeys = isDelta
     ? collectDeletedIdsSince(meta?.tombstones?.students, localCursor)
     : new Set<string>();
 
   if (cached && isDelta) {
     for (const s of cached) {
-      if (!deletedCodes.has(s.inquiryCode)) {
-        studentMap.set(s.inquiryCode, s);
+      const yrKey = buildStudentYearMapKey(s.academicYearId, s.inquiryCode);
+      if (!deletedKeys.has(yrKey) && !deletedKeys.has(s.inquiryCode)) {
+        studentMap.set(yrKey, s);
       }
     }
   }
@@ -1194,8 +1489,18 @@ export async function listAllStudentsFromFirestore(
       studentsSnap.forEach((d) => {
         const data = d.data() as Record<string, unknown>;
         const student = normalizeStudentDoc(d.id, data, stStruct);
-        if (student.inquiryCode && !deletedCodes.has(student.inquiryCode)) {
-          studentMap.set(student.inquiryCode, student);
+        const yrKey = buildStudentYearMapKey(student.academicYearId, student.inquiryCode);
+        if (student.inquiryCode && !deletedKeys.has(yrKey) && !deletedKeys.has(d.id)) {
+          const yearObj = stStruct.years.find((y) => y.id === student.academicYearId);
+          const expectedCompositeId = buildStudentCompositeDocId(
+            student.inquiryCode,
+            yearObj?.name,
+            student.academicYearId
+          );
+          // Prefer year-composite document over legacy fallback if both exist
+          if (!studentMap.has(yrKey) || d.id === expectedCompositeId) {
+            studentMap.set(yrKey, student);
+          }
         }
       });
     }
@@ -1207,8 +1512,9 @@ export async function listAllStudentsFromFirestore(
         const isStudentDoc = role === 'student' || d.id.startsWith('student_');
         if (isStudentDoc) {
           const student = normalizeStudentDoc(d.id, data, stStruct);
-          if (student.inquiryCode && !studentMap.has(student.inquiryCode)) {
-            studentMap.set(student.inquiryCode, student);
+          const yrKey = buildStudentYearMapKey(student.academicYearId, student.inquiryCode);
+          if (student.inquiryCode && !studentMap.has(yrKey) && !deletedKeys.has(yrKey)) {
+            studentMap.set(yrKey, student);
           }
         }
       });
@@ -1234,26 +1540,30 @@ export async function listYearStudentsFromFirestore(
 }
 
 /**
- * Fetches strictly a SINGLE student record by inquiryCode/nationalId without reading
- * any other student's records (enforced for student & parent privacy).
+ * Fetches strictly a SINGLE student record by inquiryCode/nationalId for a target year
+ * using direct document IDs (works for both authenticated users and unauthenticated parents).
  */
 export async function getSingleStudentFromFirestore(
   inquiryCode: string,
   yearId?: number | null,
   structure?: StoredStructure
 ): Promise<Student | null> {
-  const code = String(inquiryCode || '').trim();
+  const code = normalizeNationalId(inquiryCode);
   if (!code) return null;
   const stStruct = structure || (await loadSchoolStructure());
-  const bucketKey = `scoped_student:${code}`;
+  const bucketKey = `scoped_student:${code}:${yearId ?? 'any'}`;
   const cached = getLocalKvSync<Student>(bucketKey);
-  const localCursor = getSectionSyncCursor('students', `student_${code}`);
+  const scopeSuffix = `student_${code}_y${yearId ?? 'any'}`;
+  const localCursor = getSectionSyncCursor('students', scopeSuffix);
 
   if (!isClientOffline()) {
     const meta = await fetchSyncMetaFromFirestore().catch(() => null);
     const remoteUpdatedAt = meta?.sections?.students || '';
     const deleted = collectDeletedIdsSince(meta?.tombstones?.students, localCursor);
-    if (deleted.has(code)) {
+    if (
+      (yearId && deleted.has(buildStudentYearMapKey(yearId, code))) ||
+      (!yearId && deleted.has(code))
+    ) {
       return null;
     }
 
@@ -1265,34 +1575,62 @@ export async function getSingleStudentFromFirestore(
 
     if (!needsSync && cached) {
       if (!yearId || cached.academicYearId === yearId) return cached;
-      return cached;
     }
 
-    const directSnap = await resilientGetDoc(doc(db, 'students', code)).catch(() => null);
-    if (directSnap?.exists()) {
-      const stu = normalizeStudentDoc(directSnap.id, directSnap.data() as Record<string, unknown>, stStruct);
+    const saveMatch = (stu: Student) => {
       setLocalKv(bucketKey, stu);
-      setSectionSyncCursor('students', remoteUpdatedAt || new Date().toISOString(), `student_${code}`);
+      setSectionSyncCursor('students', remoteUpdatedAt || new Date().toISOString(), scopeSuffix);
       return stu;
+    };
+
+    const safeCode = sanitizeDocIdSegment(code, 'student');
+    const orderedYears = yearId
+      ? stStruct.years.filter((y) => y.id === yearId)
+      : [
+          ...stStruct.years.filter((y) => y.isCurrent),
+          ...stStruct.years.filter((y) => !y.isCurrent).sort((a, b) => b.id - a.id),
+        ];
+
+    const candidateDocIds = new Set<string>();
+    for (const yr of orderedYears) {
+      candidateDocIds.add(buildStudentCompositeDocId(code, yr.name, yr.id));
+      candidateDocIds.add(`${safeCode}_y${yr.id}`);
+    }
+    candidateDocIds.add(code);
+
+    for (const candidateId of candidateDocIds) {
+      const snap = await resilientGetDoc(doc(db, 'students', candidateId)).catch(() => null);
+      if (snap?.exists()) {
+        const stu = normalizeStudentDoc(snap.id, snap.data() as Record<string, unknown>, stStruct);
+        if (!yearId || stu.academicYearId === yearId) {
+          return saveMatch(stu);
+        }
+      }
     }
 
-    const qSnap = await resilientGetDocs(
-      query(collection(db, 'students'), where('inquiryCode', '==', code))
-    ).catch(() => null);
-    if (qSnap && !qSnap.empty) {
-      const d = qSnap.docs[0];
-      const stu = normalizeStudentDoc(d.id, d.data() as Record<string, unknown>, stStruct);
-      setLocalKv(bucketKey, stu);
-      setSectionSyncCursor('students', remoteUpdatedAt || new Date().toISOString(), `student_${code}`);
-      return stu;
-    }
+    if (auth.currentUser) {
+      const qSnap = await resilientGetDocs(
+        query(collection(db, 'students'), where('inquiryCode', '==', code))
+      ).catch(() => null);
+      if (qSnap && !qSnap.empty) {
+        const docs = qSnap.docs.map((d) =>
+          normalizeStudentDoc(d.id, d.data() as Record<string, unknown>, stStruct)
+        );
+        const exact = yearId
+          ? docs.find((s) => s.academicYearId === yearId)
+          : docs.sort((a, b) => b.academicYearId - a.academicYearId)[0];
+        if (exact) {
+          return saveMatch(exact);
+        }
+      }
 
-    const userSnap = await resilientGetDoc(doc(db, 'users', `student_${code}`)).catch(() => null);
-    if (userSnap?.exists()) {
-      const stu = normalizeStudentDoc(userSnap.id, userSnap.data() as Record<string, unknown>, stStruct);
-      setLocalKv(bucketKey, stu);
-      setSectionSyncCursor('students', remoteUpdatedAt || new Date().toISOString(), `student_${code}`);
-      return stu;
+      const userSnap = await resilientGetDoc(doc(db, 'users', `student_${code}`)).catch(() => null);
+      if (userSnap?.exists()) {
+        const stu = normalizeStudentDoc(userSnap.id, userSnap.data() as Record<string, unknown>, stStruct);
+        if (!yearId || stu.academicYearId === yearId) {
+          return saveMatch(stu);
+        }
+      }
     }
   }
 
@@ -1316,8 +1654,8 @@ export async function findStudentByInquiryCodeOrId(
     return candidates.find((s) => s.id === queryCodeOrId) ?? null;
   }
 
-  const raw = String(queryCodeOrId).trim();
-  const byCode = candidates.find((s) => s.inquiryCode === raw);
+  const raw = normalizeNationalId(String(queryCodeOrId));
+  const byCode = candidates.find((s) => normalizeNationalId(s.inquiryCode) === raw);
   if (byCode) return byCode;
 
   const num = Number(raw);
@@ -1340,9 +1678,11 @@ export async function upsertStudentDocInFirestore(params: {
   id?: number;
   structure?: StoredStructure;
 }): Promise<Student> {
-  const code = params.inquiryCode.trim();
-  const prevCode = params.previousInquiryCode?.trim();
+  const code = normalizeNationalId(params.inquiryCode);
+  const prevCode = params.previousInquiryCode ? normalizeNationalId(params.previousInquiryCode) : undefined;
   const stStruct = params.structure || (await loadSchoolStructure());
+  const yearObj = stStruct.years.find((y) => y.id === params.academicYearId);
+  const targetDocId = buildStudentCompositeDocId(code, yearObj?.name, params.academicYearId);
   const clsName = stStruct.classes.find((c) => c.id === params.classId)?.name || 'السادس العلمي';
   const secName = stStruct.sections.find((s) => s.id === params.sectionId)?.name || 'أ';
   const now = new Date().toISOString();
@@ -1352,9 +1692,11 @@ export async function upsertStudentDocInFirestore(params: {
   const docPayload = {
     id: numericId,
     inquiryCode: code,
+    nationalId: code,
     fullName: params.fullName.trim(),
     name: params.fullName.trim(),
     academicYearId: params.academicYearId,
+    academicYear: yearObj?.name || '',
     classId: params.classId,
     className: clsName,
     sectionId: params.sectionId,
@@ -1366,21 +1708,30 @@ export async function upsertStudentDocInFirestore(params: {
   };
 
   if (prevCode && prevCode !== code) {
-    // Re-key student & migrate child documents (grades, attendance, attendance_direct, qual, exemptions, objections)
-    await setDoc(doc(db, 'students', code), { ...docPayload, createdAt: now }, { merge: true });
-    await deleteDoc(doc(db, 'students', prevCode)).catch(() => {});
+    const prevCompositeId = buildStudentCompositeDocId(prevCode, yearObj?.name, params.academicYearId);
+    await setDoc(doc(db, 'students', targetDocId), { ...docPayload, createdAt: now }, { merge: true });
+    await deleteDoc(doc(db, 'students', prevCompositeId)).catch(() => {});
+
+    const legacyPrevSnap = await resilientGetDoc(doc(db, 'students', prevCode)).catch(() => null);
+    if (
+      legacyPrevSnap?.exists() &&
+      Number((legacyPrevSnap.data() as Record<string, unknown>)?.academicYearId || 1) === params.academicYearId
+    ) {
+      await deleteDoc(legacyPrevSnap.ref).catch(() => {});
+    }
 
     const yearPrefix = params.academicYearId > 1 ? `y${params.academicYearId}_` : '';
     const [gSnap, attSnap, dirSnap, qSnap] = await Promise.all([
       resilientGetDocs(query(collection(db, 'grades'), where('inquiryCode', '==', prevCode))),
       resilientGetDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', prevCode))),
-      resilientGetDoc(doc(db, 'attendance_direct', prevCode)),
+      resilientGetDoc(doc(db, 'attendance_direct', yearPrefix ? `${yearPrefix}${prevCode}` : prevCode)),
       resilientGetDoc(doc(db, 'grade6_qualifications', `${params.academicYearId}_${prevCode}`)),
     ]);
 
     const batch = writeBatch(db);
     gSnap?.docs.forEach((d) => {
       const gd = d.data();
+      if (Number(gd.academicYearId || 1) !== params.academicYearId) return;
       const newDocId = `${yearPrefix}${code}_${gd.subjectId}_${gd.examId}`;
       batch.set(
         doc(db, 'grades', newDocId),
@@ -1391,6 +1742,7 @@ export async function upsertStudentDocInFirestore(params: {
     });
     attSnap?.docs.forEach((d) => {
       const ad = d.data();
+      if (Number(ad.academicYearId || 1) !== params.academicYearId) return;
       const newDocId = `${yearPrefix}${code}_${ad.date}_${ad.lessonNumber}`;
       batch.set(
         doc(db, 'attendance', newDocId),
@@ -1399,7 +1751,7 @@ export async function upsertStudentDocInFirestore(params: {
       );
       batch.delete(d.ref);
     });
-    if (dirSnap?.exists()) {
+    if (dirSnap?.exists() && Number(dirSnap.data()?.academicYearId || 1) === params.academicYearId) {
       batch.set(
         doc(db, 'attendance_direct', yearPrefix ? `${yearPrefix}${code}` : code),
         { ...dirSnap.data(), inquiryCode: code, studentId: numericId, studentName: docPayload.fullName },
@@ -1417,15 +1769,23 @@ export async function upsertStudentDocInFirestore(params: {
     }
     await batch.commit();
   } else {
-    const existingSnap = await resilientGetDoc(doc(db, 'students', code));
+    const existingSnap = await resilientGetDoc(doc(db, 'students', targetDocId)).catch(() => null);
     await setDoc(
-      doc(db, 'students', code),
+      doc(db, 'students', targetDocId),
       {
         ...docPayload,
         ...(existingSnap?.exists() ? {} : { createdAt: now }),
       },
       { merge: true }
     );
+    const legacySnap = await resilientGetDoc(doc(db, 'students', code)).catch(() => null);
+    if (
+      legacySnap?.exists() &&
+      legacySnap.id !== targetDocId &&
+      Number((legacySnap.data() as Record<string, unknown>)?.academicYearId || 1) === params.academicYearId
+    ) {
+      await deleteDoc(legacySnap.ref).catch(() => {});
+    }
   }
 
   await setDoc(
@@ -1446,17 +1806,22 @@ export async function upsertStudentDocInFirestore(params: {
     { merge: true }
   ).catch(() => {});
 
-  const normalized = normalizeStudentDoc(code, docPayload, stStruct);
+  const normalized = normalizeStudentDoc(targetDocId, docPayload, stStruct);
   const cachedStudents = getLocalBucketSync<Student>('all_students_v1');
   if (cachedStudents) {
-    const filtered = cachedStudents.filter(
-      (s) => s.inquiryCode !== code && (!prevCode || s.inquiryCode !== prevCode)
-    );
+    const newYrKey = buildStudentYearMapKey(params.academicYearId, code);
+    const oldYrKey = prevCode ? buildStudentYearMapKey(params.academicYearId, prevCode) : newYrKey;
+    const filtered = cachedStudents.filter((s) => {
+      const k = buildStudentYearMapKey(s.academicYearId, s.inquiryCode);
+      return k !== newYrKey && k !== oldYrKey;
+    });
     setLocalBucket('all_students_v1', sortStudentsAlphabetically([...filtered, normalized]));
   }
   await bumpSyncMetaSection(
     'students',
-    prevCode && prevCode !== code ? [prevCode] : undefined
+    prevCode && prevCode !== code
+      ? [buildStudentYearMapKey(params.academicYearId, prevCode)]
+      : undefined
   ).catch(() => {});
 
   return normalized;
@@ -1466,26 +1831,53 @@ export async function deleteStudentCascadeFromFirestore(
   inquiryCode: string,
   academicYearId?: number
 ): Promise<void> {
-  const code = inquiryCode.trim();
+  const code = normalizeNationalId(inquiryCode);
   if (!code) return;
 
-  await deleteDoc(doc(db, 'students', code));
+  const stStruct = await loadSchoolStructure();
+  const yearObj = academicYearId ? stStruct.years.find((y) => y.id === academicYearId) : undefined;
+  const targetCompositeId = academicYearId
+    ? buildStudentCompositeDocId(code, yearObj?.name, academicYearId)
+    : code;
+
+  await deleteDoc(doc(db, 'students', targetCompositeId)).catch(() => {});
+  if (targetCompositeId !== code) {
+    const legacySnap = await resilientGetDoc(doc(db, 'students', code)).catch(() => null);
+    if (
+      legacySnap?.exists() &&
+      (!academicYearId ||
+        Number((legacySnap.data() as Record<string, unknown>)?.academicYearId || 1) === academicYearId)
+    ) {
+      await deleteDoc(legacySnap.ref).catch(() => {});
+    }
+  }
+
   const [gradesSnap, dailySnap, objSnap] = await Promise.all([
     resilientGetDocs(query(collection(db, 'grades'), where('inquiryCode', '==', code))),
     resilientGetDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', code))),
     resilientGetDocs(query(collection(db, 'objections'), where('inquiryCode', '==', code))),
   ]);
 
-  const deletedGradeIds = gradesSnap ? gradesSnap.docs.map((d) => String(deriveDeterministicStudentId(d.id))) : [];
-  const deletedDailyIds = dailySnap ? dailySnap.docs.map((d) => String(deriveDeterministicStudentId(d.id))) : [];
+  const matchesYear = (data: Record<string, unknown>) =>
+    !academicYearId || Number(data.academicYearId || 1) === academicYearId;
+
+  const matchingGrades = gradesSnap ? gradesSnap.docs.filter((d) => matchesYear(d.data())) : [];
+  const matchingDaily = dailySnap ? dailySnap.docs.filter((d) => matchesYear(d.data())) : [];
+  const matchingObjs = objSnap ? objSnap.docs.filter((d) => matchesYear(d.data())) : [];
+
+  const deletedGradeIds = matchingGrades.map((d) => String(deriveDeterministicStudentId(d.id)));
+  const deletedDailyIds = matchingDaily.map((d) => String(deriveDeterministicStudentId(d.id)));
 
   const docsToDelete = [
-    ...(gradesSnap ? gradesSnap.docs.map((d) => d.ref) : []),
-    ...(dailySnap ? dailySnap.docs.map((d) => d.ref) : []),
-    ...(objSnap ? objSnap.docs.map((d) => d.ref) : []),
+    ...matchingGrades.map((d) => d.ref),
+    ...matchingDaily.map((d) => d.ref),
+    ...matchingObjs.map((d) => d.ref),
   ];
-  const deletedDirectIds = [String(deriveDeterministicStudentId(code))];
-  docsToDelete.push(doc(db, 'attendance_direct', code));
+  const deletedDirectIds: string[] = [];
+  if (!academicYearId || academicYearId === 1) {
+    docsToDelete.push(doc(db, 'attendance_direct', code));
+    deletedDirectIds.push(String(deriveDeterministicStudentId(code)));
+  }
   if (academicYearId) {
     if (academicYearId > 1) {
       const yKey = `y${academicYearId}_${code}`;
@@ -1505,11 +1897,19 @@ export async function deleteStudentCascadeFromFirestore(
   if (cachedStudents) {
     setLocalBucket(
       'all_students_v1',
-      cachedStudents.filter((s) => s.inquiryCode !== code)
+      cachedStudents.filter((s) =>
+        academicYearId
+          ? buildStudentYearMapKey(s.academicYearId, s.inquiryCode) !==
+            buildStudentYearMapKey(academicYearId, code)
+          : normalizeNationalId(s.inquiryCode) !== code
+      )
     );
   }
+  const studentTombstone = academicYearId
+    ? buildStudentYearMapKey(academicYearId, code)
+    : code;
   await bumpSyncMetaSections(['students', 'grades', 'attendance'], {
-    students: [code],
+    students: [studentTombstone, targetCompositeId],
     grades: deletedGradeIds,
     attendance: [...deletedDailyIds, ...deletedDirectIds],
   }).catch(() => {});

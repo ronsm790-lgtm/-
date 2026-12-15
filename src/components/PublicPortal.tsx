@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   BookOpen,
   Briefcase,
   CalendarX2,
@@ -1607,12 +1608,12 @@ export function PublicPortal({
                             disabled={!inquiryCode.trim()}
                             onClick={() => {
                               setError(null);
+                              setAttendanceReport(null);
+                              setReport(null);
+                              setAllReport(null);
+                              setRegisteredStudentInfo(null);
+                              setInquiryMode('grades');
                               setParentGradesSubTab('daily_evaluation');
-                              window.requestAnimationFrame(() => {
-                                document
-                                  .getElementById('parent-grades-section')
-                                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                              });
                             }}
                             className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[#0B1F3A] font-extrabold text-xs sm:text-sm rounded-xl transition-colors cursor-pointer disabled:opacity-50"
                           >
@@ -1807,397 +1808,513 @@ export function PublicPortal({
         />
       )}
 
-      {/* Published Objection Results Notice (Rendered OUTSIDE the report card) */}
-      {(report || allReport) && objectionNotices.length > 0 && (
-        <section
-          aria-label="نتائج الاعتراضات"
-          className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-6"
-        >
-          <div className="bg-white border border-amber-300 rounded-xl p-4 sm:p-5 shadow-xs space-y-3">
-            <div className="flex items-center gap-2 text-[#0B1F3A]">
-              <MessageSquareWarning className="w-5 h-5 text-amber-600 shrink-0" />
-              <h3 className="font-display text-base sm:text-lg font-extrabold">
-                نتائج الاعتراضات المعلنة
-              </h3>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {objectionNotices.map((notice) => {
-                const isChanged = notice.status === 'mismatching';
-                return (
-                  <div
-                    key={notice.id}
-                    className={`rounded-lg border p-3.5 text-sm space-y-1.5 ${
-                      isChanged
-                        ? 'bg-amber-50/70 border-amber-300 text-amber-950'
-                        : 'bg-slate-50 border-slate-200 text-slate-800'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                      <span>
-                        {notice.subjectName} — {notice.examName}
-                      </span>
-                      <span
-                        className={isChanged ? 'text-amber-800' : 'text-emerald-800'}
+      {/* Full-Screen Parent Result / Absence / Daily Evaluation Workspace */}
+      {entryRole === 'parent' &&
+        (report ||
+          allReport ||
+          attendanceReport ||
+          registeredStudentInfo ||
+          (inquiryMode === 'grades' &&
+            parentGradesSubTab === 'daily_evaluation' &&
+            inquiryCode.trim().length > 0)) && (() => {
+          const activeStudentName =
+            report?.student.fullName ||
+            allReport?.student.fullName ||
+            attendanceReport?.student.fullName ||
+            registeredStudentInfo?.fullName ||
+            `طالب (${inquiryCode.trim()})`;
+          const activeClassSection = report?.student
+            ? `${report.student.className} — شعبة ${report.student.sectionName}`
+            : allReport?.student
+              ? `${allReport.student.className} — شعبة ${allReport.student.sectionName}`
+              : attendanceReport?.student
+                ? `${attendanceReport.student.className} — شعبة ${attendanceReport.student.sectionName}`
+                : registeredStudentInfo
+                  ? `${registeredStudentInfo.className} — شعبة ${registeredStudentInfo.sectionName}`
+                  : '';
+          const activeYearName =
+            academicYears.find((y) => y.id === (resultYearId ?? selectedYearId))?.name ??
+            settings.academicYear;
+
+          const closeParentFullscreen = () => {
+            setReport(null);
+            setReportExamId(null);
+            setAllReport(null);
+            setAttendanceReport(null);
+            setRegisteredStudentInfo(null);
+            setParentGradesSubTab('official');
+            setObjectionNotices([]);
+            setShowObjectionForm(false);
+            setSyncNotice(null);
+            setError(null);
+          };
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="عرض نتائج وغيابات الطالب بملء الشاشة"
+              className="fixed inset-0 z-50 overflow-y-auto bg-[#F8FAFC] dark:bg-[#071224] print:static print:inset-auto print:overflow-visible print:bg-white"
+            >
+              {/* Sticky Full-Screen Bar */}
+              <header className="no-print sticky top-0 z-30 bg-[#0B1F3A] text-white border-b border-[#C59B27]/50 shadow-md">
+                <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={closeParentFullscreen}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer shrink-0"
+                    >
+                      <ArrowRight className="w-4 h-4 text-[#C59B27]" />
+                      <span>عودة للاستعلام</span>
+                    </button>
+                    <div className="min-w-0">
+                      <h2 className="font-display text-sm sm:text-base font-extrabold text-white truncate">
+                        {activeStudentName}
+                      </h2>
+                      <p className="text-[11px] sm:text-xs text-slate-300 truncate tabular-nums">
+                        {activeClassSection ? `${activeClassSection} · ` : ''}
+                        <span className="font-mono text-[#F6E29D]">{inquiryCode.trim()}</span> ·{' '}
+                        {activeYearName}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => {
+                        setInquiryMode('grades');
+                        setParentGradesSubTab('official');
+                        if (!report && !allReport && inquiryCode.trim()) {
+                          void runInquiry(inquiryCode, selectedValue);
+                        }
+                      }}
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                        !attendanceReport && parentGradesSubTab === 'official'
+                          ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs'
+                          : 'bg-white/10 hover:bg-white/20 text-white'
+                      }`}
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>كشف الدرجات</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={loading || !inquiryCode.trim()}
+                      onClick={() => {
+                        setAttendanceReport(null);
+                        setInquiryMode('grades');
+                        setParentGradesSubTab('daily_evaluation');
+                      }}
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                        !attendanceReport && parentGradesSubTab === 'daily_evaluation'
+                          ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs'
+                          : 'bg-white/10 hover:bg-white/20 text-white'
+                      }`}
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" />
+                      <span>التقييم اليومي</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={loading || !inquiryCode.trim()}
+                      onClick={() => {
+                        setInquiryMode('attendance');
+                        setParentGradesSubTab('official');
+                        void runAttendanceInquiry(inquiryCode);
+                      }}
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                        Boolean(attendanceReport)
+                          ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs'
+                          : 'bg-white/10 hover:bg-white/20 text-white'
+                      }`}
+                    >
+                      <CalendarX2 className="w-3.5 h-3.5" />
+                      <span>الغيابات</span>
+                    </button>
+
+                    {parentSessionActive && (
+                      <button
+                        type="button"
+                        onClick={() => void handleParentLogout()}
+                        className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/35 border border-red-300/30 text-red-100 text-xs font-bold cursor-pointer"
+                        title="تسجيل الخروج"
                       >
-                        {isChanged ? 'غير مطابقة (تم التعديل)' : 'مطابقة'}
-                      </span>
-                    </div>
-                    <div className="text-xs text-slate-700 flex flex-wrap items-center gap-3 tabular-nums">
-                      <span>الدرجة السابقة: {notice.recordedScore ?? '—'}</span>
-                      {isChanged && notice.correctedScore !== null && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-bold text-amber-900">
-                            الدرجة المعدلة: {notice.correctedScore}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                    {notice.adminNote && (
-                      <p className="text-xs text-slate-600">ملاحظة اللجنة: {notice.adminNote}</p>
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">خروج</span>
+                      </button>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Parent Grades Sub-tab Switcher (Official Results vs Daily Evaluation) */}
-      {inquiryMode === 'grades' &&
-        inquiryCode.trim().length > 0 &&
-        (report || allReport || registeredStudentInfo || parentGradesSubTab === 'daily_evaluation') && (
-          <section
-            id="parent-grades-section"
-            aria-label="أقسام درجات ولي الأمر"
-            className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-6 scroll-mt-20"
-          >
-            <div className="bg-white border border-slate-200 rounded-2xl p-1.5 inline-flex flex-wrap items-center gap-1.5 shadow-xs">
-              <button
-                type="button"
-                onClick={() => setParentGradesSubTab('official')}
-                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
-                  parentGradesSubTab === 'official'
-                    ? 'bg-[#0B1F3A] text-white shadow-xs'
-                    : 'text-[#0B1F3A] hover:bg-slate-100'
-                }`}
-              >
-                <BookOpen className="w-4 h-4 text-[#C59B27]" />
-                <span>كشف الدرجات الرسمي</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setParentGradesSubTab('daily_evaluation')}
-                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
-                  parentGradesSubTab === 'daily_evaluation'
-                    ? 'bg-[#0B1F3A] text-white shadow-xs'
-                    : 'text-[#0B1F3A] hover:bg-slate-100'
-                }`}
-              >
-                <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
-                <span>التقييم اليومي</span>
-              </button>
-            </div>
-          </section>
-        )}
-
-      {/* Parent Daily Evaluation View */}
-      {inquiryMode === 'grades' &&
-        parentGradesSubTab === 'daily_evaluation' &&
-        inquiryCode.trim().length > 0 && (
-          <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6">
-            <StudentDailyEvaluationPanel
-              studentNationalId={inquiryCode.trim()}
-              studentName={
-                report?.student.fullName ||
-                allReport?.student.fullName ||
-                registeredStudentInfo?.fullName
-              }
-              academicYearId={resultYearId ?? selectedYearId}
-              academicYearLabel={
-                academicYears.find((y) => y.id === (resultYearId ?? selectedYearId))?.name ??
-                settings.academicYear
-              }
-              viewerMode="parent"
-            />
-          </section>
-        )}
-
-      {/* Registered Student Verification Card (no published grades yet) */}
-      {parentGradesSubTab === 'official' &&
-        registeredStudentInfo &&
-        !report &&
-        !allReport &&
-        !attendanceReport && (
-        <section
-          aria-label="بطاقة التحقق من تسجيل الطالب"
-          className="no-print max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8"
-        >
-          <div className="bg-white border-2 border-[#C59B27]/60 rounded-2xl p-6 shadow-md space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-                  <UserCheck className="w-6 h-6" />
                 </div>
-                <div>
-                  <h3 className="font-display text-lg font-extrabold text-[#0B1F3A]">
-                    {registeredStudentInfo.fullName}
-                  </h3>
-                  <p className="text-xs sm:text-sm text-slate-600 font-semibold tabular-nums">
-                    رقم الهوية: <span className="font-mono text-[#1E4E8C]">{registeredStudentInfo.inquiryCode}</span> ·{' '}
-                    {registeredStudentInfo.className} — شعبة {registeredStudentInfo.sectionName}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setRegisteredStudentInfo(null)}
-                aria-label="إغلاق البطاقة"
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-sm">
-              <Clock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-              <p className="leading-relaxed font-medium">{registeredStudentInfo.message}</p>
-            </div>
-          </div>
-        </section>
-      )}
+              </header>
 
-      {/* Rendered Individual Report Card */}
-      {parentGradesSubTab === 'official' && report && (
-        <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8 print:p-0 print:m-0 print:max-w-none">
-          <ReportCard
-            report={report}
-            pdfParams={{
-              inquiryCode: inquiryCode.trim(),
-              examId: reportExamId ?? selectedValue,
-              yearId: resultYearId ?? selectedYearId,
-              publishSlug: activeLink?.slug,
-            }}
-            onShowAllResults={() => {
-              setExamId('all');
-              void runInquiry(inquiryCode, 'all');
-            }}
-            onReset={() => {
-              setReport(null);
-              setReportExamId(null);
-              setAllReport(null);
-              setObjectionNotices([]);
-              setError(null);
-            }}
-          />
-        </section>
-      )}
-
-      {parentGradesSubTab === 'official' && allReport && (
-        <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8 print:p-0 print:m-0 print:max-w-none">
-          <AllResultsReportCard
-            allReport={allReport}
-            pdfParams={{
-              inquiryCode: inquiryCode.trim(),
-              examId: 'all',
-              yearId: resultYearId ?? selectedYearId,
-            }}
-            onReset={() => {
-              setReport(null);
-              setReportExamId(null);
-              setAllReport(null);
-              setAttendanceReport(null);
-              setObjectionNotices([]);
-              setError(null);
-            }}
-          />
-        </section>
-      )}
-
-      {attendanceReport && (
-        <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8 print:p-0 print:m-0 print:max-w-none">
-          <AttendanceReportCard
-            report={attendanceReport}
-            onSwitchToGrades={() => {
-              setInquiryMode('grades');
-              void runInquiry(inquiryCode, selectedValue);
-            }}
-            onReset={() => {
-              setAttendanceReport(null);
-              setError(null);
-            }}
-          />
-        </section>
-      )}
-
-      {/* Grade Objection Submission Card (Outside Report Card) */}
-      {(report || allReport) && publishedExamChoices.length > 0 && (
-        <section
-          aria-label="تقديم اعتراض على درجة"
-          className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pb-10"
-        >
-          <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <h3 className="font-display text-base font-extrabold text-[#0B1F3A]">
-                  تقديم اعتراض على درجة
-                </h3>
-                <p className="text-xs text-slate-600">
-                  في حال وجود ملاحظة على درجة مادة منشورة يمكنك إرسال طلب اعتراض للمراجعة الرسمية.
-                </p>
-              </div>
-              {!showObjectionForm && (
-                <button
-                  type="button"
-                  onClick={handleOpenObjectionForm}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 text-xs sm:text-sm font-bold text-[#0B1F3A] bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors cursor-pointer"
-                >
-                  <MessageSquareWarning className="w-4 h-4 text-amber-700" />
-                  <span>تقديم اعتراض على درجة</span>
-                </button>
-              )}
-            </div>
-
-            {objSuccess && (
-              <div
-                role="status"
-                className="flex items-start gap-2.5 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
-              >
-                <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-                <span>{objSuccess}</span>
-              </div>
-            )}
-
-            {showObjectionForm && (
-              <form
-                onSubmit={handleSubmitObjection}
-                className="space-y-4 pt-3 border-t border-slate-100"
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="objection-exam-select"
-                      className="block text-xs font-bold text-slate-700"
+              <div className="min-h-[calc(100vh-64px)] pb-12 print:pb-0">
+                {/* Auto-sync notice inside full-screen view */}
+                {syncNotice && (
+                  <div className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
+                    <div
+                      role="status"
+                      className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm"
                     >
-                      الامتحان المنشور
-                    </label>
-                    <select
-                      id="objection-exam-select"
-                      value={String(activeObjExam?.examId ?? '')}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setObjExamId(nextId);
-                        const found = publishedExamChoices.find(
-                          (ex) => String(ex.examId) === nextId
-                        );
-                        setObjSubjectId(
-                          found?.subjects[0] ? String(found.subjects[0].subjectId) : ''
-                        );
-                      }}
-                      className="w-full min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-                    >
-                      {publishedExamChoices.map((ex) => (
-                        <option key={ex.examId} value={ex.examId}>
-                          {ex.examName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="objection-subject-select"
-                      className="block text-xs font-bold text-slate-700"
-                    >
-                      المادة الدراسية
-                    </label>
-                    <select
-                      id="objection-subject-select"
-                      value={objSubjectId}
-                      onChange={(e) => setObjSubjectId(e.target.value)}
-                      className="w-full min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-                    >
-                      {(activeObjExam?.subjects || []).map((subj) => (
-                        <option key={subj.subjectId} value={subj.subjectId}>
-                          {subj.subjectName} (الدرجة المرصودة: {subj.score})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="objection-reason"
-                    className="block text-xs font-bold text-slate-700"
-                  >
-                    سبب الاعتراض (إلزامي)
-                  </label>
-                  <textarea
-                    id="objection-reason"
-                    rows={3}
-                    value={objReason}
-                    onChange={(e) => setObjReason(e.target.value)}
-                    placeholder="اذكر سبب الاعتراض بوضوح (مثال: عدم تطابق جمع الدفتر أو غياب غير مبرر)..."
-                    className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-none"
-                    required
-                  />
-                </div>
-
-                {objError && (
-                  <div
-                    role="alert"
-                    className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm"
-                  >
-                    {objError}
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span className="font-semibold">{syncNotice}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSyncNotice(null)}
+                        aria-label="إغلاق الإشعار"
+                        className="p-1 text-emerald-700 hover:text-emerald-950 rounded cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={objSubmitting}
-                    className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 text-sm font-bold text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] rounded-lg cursor-pointer disabled:opacity-60"
-                  >
-                    <Send className="w-4 h-4 text-[#C59B27]" />
-                    <span>{objSubmitting ? 'جاري الإرسال...' : 'إرسال الاعتراض'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowObjectionForm(false)}
-                    className="min-h-[44px] px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-                  >
-                    إلغاء
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </section>
-      )}
+                {error && (
+                  <div className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm"
+                    >
+                      <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <p className="leading-relaxed">{error}</p>
+                    </div>
+                  </div>
+                )}
 
-      {/* Auto-sync confirmation notice when open student card refreshed */}
-      {syncNotice && (
-        <div className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
-          <div
-            role="status"
-            className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm"
-          >
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span className="font-semibold">{syncNotice}</span>
+                {/* Published Objection Results Notice */}
+                {(report || allReport) && objectionNotices.length > 0 && (
+                  <section
+                    aria-label="نتائج الاعتراضات"
+                    className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-5"
+                  >
+                    <div className="bg-white border border-amber-300 rounded-xl p-4 sm:p-5 shadow-xs space-y-3">
+                      <div className="flex items-center gap-2 text-[#0B1F3A]">
+                        <MessageSquareWarning className="w-5 h-5 text-amber-600 shrink-0" />
+                        <h3 className="font-display text-base sm:text-lg font-extrabold">
+                          نتائج الاعتراضات المعلنة
+                        </h3>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {objectionNotices.map((notice) => {
+                          const isChanged = notice.status === 'mismatching';
+                          return (
+                            <div
+                              key={notice.id}
+                              className={`rounded-lg border p-3.5 text-sm space-y-1.5 ${
+                                isChanged
+                                  ? 'bg-amber-50/70 border-amber-300 text-amber-950'
+                                  : 'bg-slate-50 border-slate-200 text-slate-800'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                                <span>
+                                  {notice.subjectName} — {notice.examName}
+                                </span>
+                                <span
+                                  className={isChanged ? 'text-amber-800' : 'text-emerald-800'}
+                                >
+                                  {isChanged ? 'غير مطابقة (تم التعديل)' : 'مطابقة'}
+                                </span>
+                              </div>
+                              <div className="text-xs text-slate-700 flex flex-wrap items-center gap-3 tabular-nums">
+                                <span>الدرجة السابقة: {notice.recordedScore ?? '—'}</span>
+                                {isChanged && notice.correctedScore !== null && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-bold text-amber-900">
+                                      الدرجة المعدلة: {notice.correctedScore}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              {notice.adminNote && (
+                                <p className="text-xs text-slate-600">ملاحظة اللجنة: {notice.adminNote}</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {/* Parent Daily Evaluation View */}
+                {inquiryMode === 'grades' &&
+                  parentGradesSubTab === 'daily_evaluation' &&
+                  inquiryCode.trim().length > 0 && (
+                    <section
+                      id="parent-grades-section"
+                      className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6"
+                    >
+                      <StudentDailyEvaluationPanel
+                        studentNationalId={inquiryCode.trim()}
+                        studentName={
+                          report?.student.fullName ||
+                          allReport?.student.fullName ||
+                          registeredStudentInfo?.fullName
+                        }
+                        academicYearId={resultYearId ?? selectedYearId}
+                        academicYearLabel={activeYearName}
+                        viewerMode="parent"
+                      />
+                    </section>
+                  )}
+
+                {/* Registered Student Verification Card (no published grades yet) */}
+                {parentGradesSubTab === 'official' &&
+                  registeredStudentInfo &&
+                  !report &&
+                  !allReport &&
+                  !attendanceReport && (
+                    <section
+                      aria-label="بطاقة التحقق من تسجيل الطالب"
+                      className="no-print max-w-4xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-8"
+                    >
+                      <div className="bg-white border-2 border-[#C59B27]/60 rounded-2xl p-6 shadow-md space-y-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
+                              <UserCheck className="w-6 h-6" />
+                            </div>
+                            <div>
+                              <h3 className="font-display text-lg font-extrabold text-[#0B1F3A]">
+                                {registeredStudentInfo.fullName}
+                              </h3>
+                              <p className="text-xs sm:text-sm text-slate-600 font-semibold tabular-nums">
+                                رقم الهوية:{' '}
+                                <span className="font-mono text-[#1E4E8C]">
+                                  {registeredStudentInfo.inquiryCode}
+                                </span>{' '}
+                                · {registeredStudentInfo.className} — شعبة{' '}
+                                {registeredStudentInfo.sectionName}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setRegisteredStudentInfo(null)}
+                            aria-label="إغلاق البطاقة"
+                            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                          >
+                            <X className="w-5 h-5" />
+                          </button>
+                        </div>
+                        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-sm">
+                          <Clock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                          <p className="leading-relaxed font-medium">
+                            {registeredStudentInfo.message}
+                          </p>
+                        </div>
+                      </div>
+                    </section>
+                  )}
+
+                {/* Rendered Individual Report Card */}
+                {parentGradesSubTab === 'official' && report && (
+                  <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
+                    <ReportCard
+                      report={report}
+                      pdfParams={{
+                        inquiryCode: inquiryCode.trim(),
+                        examId: reportExamId ?? selectedValue,
+                        yearId: resultYearId ?? selectedYearId,
+                        publishSlug: activeLink?.slug,
+                      }}
+                      onShowAllResults={() => {
+                        setExamId('all');
+                        void runInquiry(inquiryCode, 'all');
+                      }}
+                      onReset={closeParentFullscreen}
+                    />
+                  </section>
+                )}
+
+                {parentGradesSubTab === 'official' && allReport && (
+                  <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
+                    <AllResultsReportCard
+                      allReport={allReport}
+                      pdfParams={{
+                        inquiryCode: inquiryCode.trim(),
+                        examId: 'all',
+                        yearId: resultYearId ?? selectedYearId,
+                      }}
+                      onReset={closeParentFullscreen}
+                    />
+                  </section>
+                )}
+
+                {attendanceReport && (
+                  <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
+                    <AttendanceReportCard
+                      report={attendanceReport}
+                      onSwitchToGrades={() => {
+                        setInquiryMode('grades');
+                        setParentGradesSubTab('official');
+                        void runInquiry(inquiryCode, selectedValue);
+                      }}
+                      onReset={closeParentFullscreen}
+                    />
+                  </section>
+                )}
+
+                {/* Grade Objection Submission Card */}
+                {(report || allReport) &&
+                  parentGradesSubTab === 'official' &&
+                  publishedExamChoices.length > 0 && (
+                    <section
+                      aria-label="تقديم اعتراض على درجة"
+                      className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pb-10"
+                    >
+                      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <h3 className="font-display text-base font-extrabold text-[#0B1F3A]">
+                              تقديم اعتراض على درجة
+                            </h3>
+                            <p className="text-xs text-slate-600">
+                              في حال وجود ملاحظة على درجة مادة منشورة يمكنك إرسال طلب اعتراض للمراجعة الرسمية.
+                            </p>
+                          </div>
+                          {!showObjectionForm && (
+                            <button
+                              type="button"
+                              onClick={handleOpenObjectionForm}
+                              className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 text-xs sm:text-sm font-bold text-[#0B1F3A] bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <MessageSquareWarning className="w-4 h-4 text-amber-700" />
+                              <span>تقديم اعتراض على درجة</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {objSuccess && (
+                          <div
+                            role="status"
+                            className="flex items-start gap-2.5 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
+                          >
+                            <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                            <span>{objSuccess}</span>
+                          </div>
+                        )}
+
+                        {showObjectionForm && (
+                          <form
+                            onSubmit={handleSubmitObjection}
+                            className="space-y-4 pt-3 border-t border-slate-100"
+                          >
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                              <div className="space-y-1">
+                                <label
+                                  htmlFor="objection-exam-select"
+                                  className="block text-xs font-bold text-slate-700"
+                                >
+                                  الامتحان المنشور
+                                </label>
+                                <select
+                                  id="objection-exam-select"
+                                  value={String(activeObjExam?.examId ?? '')}
+                                  onChange={(e) => {
+                                    const nextId = e.target.value;
+                                    setObjExamId(nextId);
+                                    const found = publishedExamChoices.find(
+                                      (ex) => String(ex.examId) === nextId
+                                    );
+                                    setObjSubjectId(
+                                      found?.subjects[0] ? String(found.subjects[0].subjectId) : ''
+                                    );
+                                  }}
+                                  className="w-full min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                                >
+                                  {publishedExamChoices.map((ex) => (
+                                    <option key={ex.examId} value={ex.examId}>
+                                      {ex.examName}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label
+                                  htmlFor="objection-subject-select"
+                                  className="block text-xs font-bold text-slate-700"
+                                >
+                                  المادة الدراسية
+                                </label>
+                                <select
+                                  id="objection-subject-select"
+                                  value={objSubjectId}
+                                  onChange={(e) => setObjSubjectId(e.target.value)}
+                                  className="w-full min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                                >
+                                  {(activeObjExam?.subjects || []).map((subj) => (
+                                    <option key={subj.subjectId} value={subj.subjectId}>
+                                      {subj.subjectName} (الدرجة المرصودة: {subj.score})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <label
+                                htmlFor="objection-reason"
+                                className="block text-xs font-bold text-slate-700"
+                              >
+                                سبب الاعتراض (إلزامي)
+                              </label>
+                              <textarea
+                                id="objection-reason"
+                                rows={3}
+                                value={objReason}
+                                onChange={(e) => setObjReason(e.target.value)}
+                                placeholder="اذكر سبب الاعتراض بوضوح (مثال: عدم تطابق جمع الدفتر أو غياب غير مبرر)..."
+                                className="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-none"
+                                required
+                              />
+                            </div>
+
+                            {objError && (
+                              <div
+                                role="alert"
+                                className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-80 text-xs sm:text-sm"
+                              >
+                                {objError}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="submit"
+                                disabled={objSubmitting}
+                                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 text-sm font-bold text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] rounded-lg cursor-pointer disabled:opacity-60"
+                              >
+                                <Send className="w-4 h-4 text-[#C59B27]" />
+                                <span>{objSubmitting ? 'جاري الإرسال...' : 'إرسال الاعتراض'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowObjectionForm(false)}
+                                className="min-h-[44px] px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          </form>
+                        )}
+                      </div>
+                    </section>
+                  )}
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setSyncNotice(null)}
-              aria-label="إغلاق الإشعار"
-              className="p-1 text-emerald-700 hover:text-emerald-950 rounded cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       <SchoolInquiryBot
         senderRole={entryRole === 'parent' ? 'parent' : 'guest'}
