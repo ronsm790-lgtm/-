@@ -2637,61 +2637,13 @@ export function AttendanceTab({
               </p>
             </div>
 
-            <div>
-              <label
-                htmlFor="cfg-warning1"
-                className="block text-xs sm:text-sm font-bold text-[#0B1F3A] mb-1.5"
-              >
-                عتبة الإنذار الأولي (أيام)
-              </label>
-              <input
-                id="cfg-warning1"
-                type="number"
-                min={1}
-                max={180}
-                disabled={!canConfigure}
-                value={cfgForm.warning1Days}
-                onChange={(e) => setCfgForm((p) => ({ ...p, warning1Days: e.target.value }))}
-                className="w-full px-3.5 py-2.5 text-sm font-bold rounded-lg border border-slate-300 tabular-nums"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="cfg-warning2"
-                className="block text-xs sm:text-sm font-bold text-[#0B1F3A] mb-1.5"
-              >
-                عتبة الإنذار الثاني (أيام)
-              </label>
-              <input
-                id="cfg-warning2"
-                type="number"
-                min={Number(cfgForm.warning1Days) || 1}
-                max={365}
-                disabled={!canConfigure}
-                value={cfgForm.warning2Days}
-                onChange={(e) => setCfgForm((p) => ({ ...p, warning2Days: e.target.value }))}
-                className="w-full px-3.5 py-2.5 text-sm font-bold rounded-lg border border-slate-300 tabular-nums"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="cfg-warning3"
-                className="block text-xs sm:text-sm font-bold text-red-900 mb-1.5"
-              >
-                عتبة الإنذار الثالث النهائي (أيام)
-              </label>
-              <input
-                id="cfg-warning3"
-                type="number"
-                min={Number(cfgForm.warning2Days) || 1}
-                max={365}
-                disabled={!canConfigure}
-                value={cfgForm.warning3Days}
-                onChange={(e) => setCfgForm((p) => ({ ...p, warning3Days: e.target.value }))}
-                className="w-full px-3.5 py-2.5 text-sm font-bold rounded-lg border border-red-300 bg-red-50/40 text-red-950 tabular-nums"
-              />
+            <div className="sm:col-span-2 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs sm:text-sm font-bold space-y-1">
+              <p>عتبات الإنذارات للغياب مثبتة رسمياً بشكل دائم ولا يمكن تغييرها:</p>
+              <ul className="list-disc list-inside text-xs space-y-0.5 text-amber-950">
+                <li>الإنذار الأول: <strong>7 أيام</strong> غياب فعلي</li>
+                <li>الإنذار الثاني: <strong>14 يوماً</strong> غياب فعلي</li>
+                <li>الإنذار الثالث النهائي: <strong>21 يوماً</strong> غياب فعلي</li>
+              </ul>
             </div>
           </div>
 
@@ -2704,10 +2656,8 @@ export function AttendanceTab({
             • إذا غاب درسين اليوم ودرسين في يوم آخر (ومجموعها{' '}
             <strong>{cfgForm.absentLessonsToFullDay || 4}</strong> دروس)، تتجمع تلقائياً لتُحسب{' '}
             <strong>يوم غياب واحد</strong>.<br />
-            • الإجازات المرضية أو الرسمية لا تدخل في الحساب مطلقاً، ولكنها تظهر للطالب وللإدارة.<br />
-            • يظهر تنبيه الإنذار الأولي عند بلوغ <strong>{cfgForm.warning1Days || 5}</strong> أيام،
-            والإنذار الثاني عند <strong>{cfgForm.warning2Days || 10}</strong> أيام، والإنذار الثالث
-            النهائي عند <strong>{cfgForm.warning3Days || 15}</strong> يوماً.
+            • الإجازات المرضية أو الرسمية لا تدخلใน الحساب مطلقاً، ولكنها تظهر للطالب وللإدارة.<br />
+            • يظهر تنبيه الإنذار الأولي عند بلوغ <strong>7</strong> أيام، والإنذار الثاني عند <strong>14</strong> يوماً، والإنذار الثالث النهائي عند <strong>21</strong> يوماً.
           </div>
 
           {canConfigure && (

@@ -440,7 +440,13 @@ function AppShell() {
           />
         )}
 
-        <AppearanceSidebarDrawer />
+        <AppearanceSidebarDrawer
+          settings={settings}
+          academicYears={academicYears}
+          selectedYearId={selectedYearId}
+          onSelectYear={handleSelectPublicYear}
+          announcements={announcements}
+        />
         <OfflineStatusPill />
       </div>
     </ErrorBoundary>

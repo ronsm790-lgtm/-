@@ -103,15 +103,9 @@ export function normalizeAttendanceConfig(
     1,
     Math.min(lessonsPerDay, Math.round(Number(partial?.absentLessonsToFullDay) || 4))
   );
-  const warning1Days = Math.max(1, Math.round(Number(partial?.warning1Days) || 5));
-  const warning2Days = Math.max(
-    warning1Days,
-    Math.round(Number(partial?.warning2Days) || 10)
-  );
-  const warning3Days = Math.max(
-    warning2Days,
-    Math.round(Number(partial?.warning3Days) || 15)
-  );
+  const warning1Days = 7;
+  const warning2Days = 14;
+  const warning3Days = 21;
   return {
     academicYearId: Number(partial?.academicYearId) || 1,
     lessonsPerDay,
