@@ -15,12 +15,9 @@ import {
   CalendarRange,
   CalendarCheck2,
   LogOut,
-  Calendar,
-  ChevronDown,
   Cloud,
   RefreshCw,
   CloudOff,
-  Bell,
   ShieldCheck,
   X,
   RotateCcw,
@@ -98,6 +95,7 @@ import { TeachersAndUsersTab } from "./admin/TeachersAndUsersTab.tsx";
 import { HomeFeedSection } from "./HomeFeedSection.tsx";
 import { PrivateInquiryCenter } from "./PrivateInquiryCenter.tsx";
 import { NotificationsCenterDrawer } from "./NotificationsCenterDrawer.tsx";
+import { useAppearance } from "../lib/appearanceContext.tsx";
 import { UndoProvider } from "../lib/undoManager.tsx";
 import type {
   AdminUser,
@@ -132,6 +130,7 @@ var ADMIN_SUBSECTION_ICONS = {
 	exam_schedules: CalendarCheck2
 };
 function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdated, onPublicDataChanged, onLogout, onViewPublic }) {
+	const { setNotificationsHandler, setAcademicYearHandler } = useAppearance();
 	const isOwner = admin.role === "owner";
 	const isTeacher = admin.role === "teacher";
 	const isManager = admin.role === "owner" || admin.role === "supervisor";
@@ -611,6 +610,21 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	};
 	const selectedYearObj = academicYears.find((y) => y.id === selectedYearId) ?? academicYears.find((y) => y.isCurrent) ?? academicYears[0] ?? null;
 	const unreadNotificationsCount = (0, useMemo)(() => countUnreadNotifications(notifications), [notifications]);
+	(0, useEffect)(() => {
+		setNotificationsHandler({
+			unreadCount: unreadNotificationsCount,
+			onOpen: () => setNotificationsOpen(true)
+		});
+		return () => setNotificationsHandler(null);
+	}, [setNotificationsHandler, unreadNotificationsCount]);
+	(0, useEffect)(() => {
+		setAcademicYearHandler({
+			years: academicYears,
+			selectedYearId,
+			onSelectYear: (id) => setSelectedYearId(id)
+		});
+		return () => setAcademicYearHandler(null);
+	}, [setAcademicYearHandler, academicYears, selectedYearId]);
 	const selectMainSection = (0, useCallback)((section) => {
 		if (!canAccessMainSection(admin, section)) return;
 		setActiveSection(section);
@@ -798,41 +812,6 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 						}), /* @__PURE__ */ _jsxs("div", {
 							className: "flex flex-wrap items-center gap-2",
 							children: [
-								academicYears.length > 0 && /* @__PURE__ */ _jsxs("div", {
-									className: "flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5",
-									children: [
-										/* @__PURE__ */ _jsx(Calendar, { className: "w-4 h-4 text-[#C59B27] shrink-0" }),
-										/* @__PURE__ */ _jsx("label", {
-											htmlFor: "admin-year-switch",
-											className: "hidden sm:inline text-xs font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap",
-											children: "العام:"
-										}),
-										/* @__PURE__ */ _jsxs("div", {
-											className: "relative",
-											children: [/* @__PURE__ */ _jsx("select", {
-												id: "admin-year-switch",
-												"aria-label": "العام الدراسي النشط",
-												value: selectedYearId ? String(selectedYearId) : "",
-												onChange: (e) => {
-													const nextId = Number(e.target.value);
-													if (nextId) setSelectedYearId(nextId);
-												},
-												className: "appearance-none pr-2 pl-6 py-1 text-xs font-extrabold text-[#0B1F3A] dark:text-white bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md cursor-pointer",
-												children: academicYears.map((y) => /* @__PURE__ */ _jsxs("option", {
-													value: y.id,
-													children: [
-														y.name,
-														" ",
-														y.isCurrent ? "(الحالي)" : ""
-													]
-												}, y.id))
-											}), /* @__PURE__ */ _jsx(ChevronDown, {
-												"aria-hidden": "true",
-												className: "w-3.5 h-3.5 text-slate-500 pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2"
-											})]
-										})
-									]
-								}),
 								cloudState === "cloud_synced" || cloudState === "auto_restored" ? /* @__PURE__ */ _jsxs("button", {
 									type: "button",
 									disabled: liveSyncing,
@@ -869,23 +848,6 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 										children: liveSyncing ? "مزامنة..." : "تحديث"
 									})]
 								})] }),
-								/* @__PURE__ */ _jsxs("button", {
-									type: "button",
-									onClick: () => setNotificationsOpen(true),
-									"aria-label": "مركز الإشعارات والتنبيهات",
-									className: "relative min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap",
-									children: [
-										/* @__PURE__ */ _jsx(Bell, { className: "w-4 h-4 text-[#C59B27]" }),
-										/* @__PURE__ */ _jsx("span", {
-											className: "hidden sm:inline",
-											children: "الإشعارات"
-										}),
-										unreadNotificationsCount > 0 && /* @__PURE__ */ _jsx("span", {
-											className: "px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[10px] font-extrabold tabular-nums",
-											children: unreadNotificationsCount
-										})
-									]
-								}),
 								/* @__PURE__ */ _jsx("button", {
 									type: "button",
 									onClick: onLogout,

@@ -86,7 +86,6 @@ import { AttendanceReportCard } from './AttendanceReportCard.tsx';
 import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 import { SchoolInquiryBot } from './SchoolInquiryBot.tsx';
 import { StudentDailyEvaluationPanel } from './StudentDailyEvaluationPanel.tsx';
-import { BackgroundPickerButton } from './BackgroundPickerButton.tsx';
 import { useAppearance } from '../lib/appearanceContext.tsx';
 import {
   HOME_BACKGROUND_PRESETS,
@@ -119,7 +118,7 @@ export function PublicPortal({
   onStudentLogin,
   onAdminLogin,
 }: PublicPortalProps) {
-  const { prefs, setHomeBackground } = useAppearance();
+  const { prefs } = useAppearance();
   const homeBgStyle = resolveBackgroundStyle(
     prefs.homeBackground,
     HOME_BACKGROUND_PRESETS,
@@ -1256,13 +1255,6 @@ export function PublicPortal({
               </div>
             </div>
 
-            <BackgroundPickerButton
-              presets={HOME_BACKGROUND_PRESETS}
-              current={prefs.homeBackground}
-              onChange={setHomeBackground}
-              label="خلفية الصفحة الرئيسية"
-              compact
-            />
           </div>
 
           {/* Focal Unified 4-Role Entry Card */}

@@ -10,6 +10,18 @@ import {
   type FontSizeOption,
   type ThemeMode,
 } from './appearancePreferences.ts';
+import type { AcademicYear } from '../types/school.ts';
+
+export interface SidebarNotificationsHandler {
+  unreadCount: number;
+  onOpen: () => void;
+}
+
+export interface SidebarAcademicYearHandler {
+  years: AcademicYear[];
+  selectedYearId: number | null;
+  onSelectYear: (yearId: number) => void;
+}
 
 interface AppearanceContextValue {
   prefs: AppearancePreferences;
@@ -23,6 +35,10 @@ interface AppearanceContextValue {
   setHomeBackground: (bg: BackgroundChoice) => void;
   setChannelBackground: (channelId: string, bg: BackgroundChoice) => void;
   resetAppearance: () => void;
+  notificationsHandler: SidebarNotificationsHandler | null;
+  setNotificationsHandler: (handler: SidebarNotificationsHandler | null) => void;
+  academicYearHandler: SidebarAcademicYearHandler | null;
+  setAcademicYearHandler: (handler: SidebarAcademicYearHandler | null) => void;
 }
 
 const AppearanceContext = createContext<AppearanceContextValue | null>(null);
@@ -30,6 +46,10 @@ const AppearanceContext = createContext<AppearanceContextValue | null>(null);
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [prefs, setPrefs] = useState<AppearancePreferences>(() => loadAppearancePreferences());
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notificationsHandler, setNotificationsHandler] =
+    useState<SidebarNotificationsHandler | null>(null);
+  const [academicYearHandler, setAcademicYearHandler] =
+    useState<SidebarAcademicYearHandler | null>(null);
 
   useEffect(() => {
     applyAppearanceToDocument(prefs);
@@ -84,6 +104,10 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
         setHomeBackground,
         setChannelBackground,
         resetAppearance,
+        notificationsHandler,
+        setNotificationsHandler,
+        academicYearHandler,
+        setAcademicYearHandler,
       }}
     >
       {children}
@@ -103,6 +127,10 @@ const FALLBACK_APPEARANCE_VALUE: AppearanceContextValue = {
   setHomeBackground: () => {},
   setChannelBackground: () => {},
   resetAppearance: () => {},
+  notificationsHandler: null,
+  setNotificationsHandler: () => {},
+  academicYearHandler: null,
+  setAcademicYearHandler: () => {},
 };
 
 export function useAppearance(): AppearanceContextValue {

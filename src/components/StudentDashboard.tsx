@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Armchair,
-  Bell,
   BookOpen,
   CalendarRange,
   CalendarX2,
   CheckCircle2,
-  ChevronDown,
   ClipboardCheck,
   Home,
   LogOut,
@@ -40,7 +38,6 @@ import {
   saveOfflineStudentResults,
 } from '../lib/offlineCache.ts';
 import { saveWithOfflineFallback } from '../lib/offlineSync.ts';
-import { useOnlineStatus } from '../lib/pwa.ts';
 import {
   subscribeToExamSchedules,
   subscribeToWeeklySchedules,
@@ -76,7 +73,6 @@ import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 import { PrivateInquiryCenter } from './PrivateInquiryCenter.tsx';
 import { StudentDailyEvaluationPanel } from './StudentDailyEvaluationPanel.tsx';
 import { StudentSchedulesFullView } from './StudentSchedulesPanel.tsx';
-import { BackgroundPickerButton } from './BackgroundPickerButton.tsx';
 import { useAppearance } from '../lib/appearanceContext.tsx';
 import {
   HOME_BACKGROUND_PRESETS,
@@ -104,12 +100,11 @@ export function StudentDashboard({
   academicYears,
   selectedYearId,
   announcements,
-  onSelectYear,
+  onSelectYear: _onSelectYear,
   onSessionUpdated,
   onLogout,
 }: StudentDashboardProps) {
-  const { isOnline } = useOnlineStatus();
-  const { prefs, setHomeBackground } = useAppearance();
+  const { prefs, setNotificationsHandler } = useAppearance();
   const homeBgStyle = resolveBackgroundStyle(
     prefs.homeBackground,
     HOME_BACKGROUND_PRESETS,
@@ -190,6 +185,14 @@ export function StudentDashboard({
     () => countUnreadNotifications(notifications),
     [notifications]
   );
+
+  useEffect(() => {
+    setNotificationsHandler({
+      unreadCount: unreadNotificationsCount,
+      onOpen: () => setNotificationsOpen(true),
+    });
+    return () => setNotificationsHandler(null);
+  }, [setNotificationsHandler, unreadNotificationsCount]);
 
   const studentHomeActor = useMemo(
     () => ({
@@ -714,87 +717,6 @@ export function StudentDashboard({
           : 'bg-[#F8FAFC] dark:bg-[#071224]'
       }`}
     >
-      {/* Student Identity Hero Header (Real Name Only — Never shows a username) */}
-      <section className="no-print bg-[#0B1F3A] text-white border-b border-[#C59B27]/50">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-3.5 sm:py-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 sm:w-13 sm:h-13 rounded-2xl bg-[#132F56] border border-[#C59B27]/50 flex items-center justify-center shrink-0 overflow-hidden">
-                <img
-                  src={settings.emblemUrl}
-                  alt={`شعار ${settings.schoolName}`}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="space-y-0.5 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] sm:text-xs font-bold text-[#C59B27]">بوابة الطالب الذكية</span>
-                  <span className="text-slate-400">·</span>
-                  <span className="text-[11px] sm:text-xs text-slate-300">
-                    {isOnline ? 'متصل ومتزامن' : 'وضع عدم الاتصال (محفوظ محلياً)'}
-                  </span>
-                </div>
-                <h1 className="font-display text-lg sm:text-xl font-extrabold text-white">
-                  {session.fullName}
-                </h1>
-                <p className="text-[11px] sm:text-xs text-slate-300 tabular-nums">
-                  {session.className} — شعبة {session.sectionName} · الهوية الوطنية:{' '}
-                  <span dir="ltr" className="font-mono text-[#C59B27] font-bold inline-block">
-                    {session.nationalId}
-                  </span>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <BackgroundPickerButton
-                presets={HOME_BACKGROUND_PRESETS}
-                current={prefs.homeBackground}
-                onChange={setHomeBackground}
-                label="خلفية الرئيسية"
-                compact
-              />
-
-              <button
-                type="button"
-                onClick={() => setNotificationsOpen(true)}
-                aria-label="إشعارات الطالب"
-                className="relative min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#132F56] hover:bg-[#1E4E8C] border border-[#C59B27]/50 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Bell className="w-5 h-5 text-[#C59B27]" />
-                <span>الإشعارات</span>
-                {unreadNotificationsCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[10px] font-extrabold tabular-nums">
-                    {unreadNotificationsCount}
-                  </span>
-                )}
-              </button>
-
-              {academicYears.length > 0 && (
-                <div className="relative">
-                  <select
-                    aria-label="العام الدراسي"
-                    value={selectedYearId ? String(selectedYearId) : ''}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (val) onSelectYear(val);
-                    }}
-                    className="min-h-[40px] appearance-none pr-3 pl-8 py-1.5 text-xs font-bold bg-[#132F56] text-white border border-[#C59B27]/40 rounded-lg cursor-pointer"
-                  >
-                    {academicYears.map((yr) => (
-                      <option key={yr.id} value={yr.id}>
-                        {yr.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="w-3.5 h-3.5 text-[#C59B27] pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
       <div className="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5 space-y-5">
         <div className="min-w-0 space-y-5">
         {/* TAB 1: GRADES */}

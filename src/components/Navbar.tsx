@@ -22,7 +22,7 @@ export function Navbar({
   onNavigate,
   onStudentLogout,
 }: NavbarProps) {
-  const { openDrawer } = useAppearance();
+  const { openDrawer, notificationsHandler } = useAppearance();
   const { isOnline } = useOnlineStatus();
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
 
@@ -47,12 +47,17 @@ export function Navbar({
             type="button"
             onClick={openDrawer}
             data-testid="universal-appearance-sidebar-btn"
-            aria-label="القائمة الجانبية للمظهر والخط"
-            title="القائمة الجانبية (حجم الخط، نوع الخط، الوضع الداكن والفاتح)"
-            className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-[#C59B27] border border-[#C59B27]/40 shadow-xs transition-all cursor-pointer shrink-0"
+            aria-label="القائمة الجانبية والأدوات"
+            title="القائمة الجانبية (الإشعارات، العام الدراسي، الخلفية، والمظهر)"
+            className="relative min-h-[42px] min-w-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-[#C59B27] border border-[#C59B27]/40 shadow-xs transition-all cursor-pointer shrink-0"
           >
             <Menu className="w-5 h-5" />
             <SlidersHorizontal className="w-4 h-4 hidden sm:block text-white/90" />
+            {notificationsHandler && notificationsHandler.unreadCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs tabular-nums">
+                {notificationsHandler.unreadCount}
+              </span>
+            )}
           </button>
 
           <a
