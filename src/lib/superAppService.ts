@@ -4,6 +4,7 @@ import {
   doc,
   query,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -47,9 +48,11 @@ import {
 } from './syncMetaService.ts';
 import {
   evaluateStudentGoogleBinding,
+  isPlaceholderStudentName,
   mapAdminRoleToUsersRole,
   normalizeNationalIdInput,
   validateAccountChangeRequestInput,
+  validateApprovedStudentCandidate,
 } from './pwaAuthRules.ts';
 import type {
   AccountChangeRequest,
@@ -100,12 +103,17 @@ export async function getAccountRequestsAccessState(): Promise<AccountRequestsAc
 export function getStoredStudentSession(): StudentPersistentSession | null {
   try {
     const kv = getLocalKvSync<StudentPersistentSession>(STUDENT_SESSION_KEY);
-    if (isPersistentSessionValid(kv)) return kv;
+    const normKv = normalizePersistentStudentSession(kv);
+    if (normKv) return normKv;
     const raw = window.localStorage.getItem(STUDENT_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StudentPersistentSession;
-    if (!isPersistentSessionValid(parsed)) return null;
-    return parsed;
+    const normParsed = normalizePersistentStudentSession(parsed);
+    if (!normParsed) {
+      clearStoredStudentSession();
+      return null;
+    }
+    return normParsed;
   } catch {
     return null;
   }
@@ -113,6 +121,7 @@ export function getStoredStudentSession(): StudentPersistentSession | null {
 
 export function saveStoredStudentSession(session: StudentPersistentSession): void {
   const normalized = normalizePersistentStudentSession(session);
+  if (!normalized) return;
   setLocalKv(STUDENT_SESSION_KEY, normalized);
   try {
     window.localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(normalized));
@@ -218,7 +227,19 @@ export async function syncStudentUserToFirestoreUsers(student: {
   isActive?: boolean;
 }): Promise<void> {
   const cleanId = normalizeNationalIdInput(student.inquiryCode);
-  if (!cleanId) return;
+  const cleanName = String(student.fullName || '').trim();
+  const classId = Number(student.classId);
+  const sectionId = Number(student.sectionId);
+  if (
+    !cleanId ||
+    isPlaceholderStudentName(cleanName) ||
+    !Number.isFinite(classId) ||
+    classId < 1 ||
+    !Number.isFinite(sectionId) ||
+    sectionId < 1
+  ) {
+    return;
+  }
   try {
     await auth.authStateReady();
   } catch {
@@ -231,12 +252,12 @@ export async function syncStudentUserToFirestoreUsers(student: {
   const payload: Partial<PortalUserDoc> = {
     id: docId,
     role: 'student',
-    fullName: String(student.fullName || '').trim(),
+    fullName: cleanName,
     nationalId: cleanId,
-    classId: student.classId ?? 3,
-    className: student.className || 'السادس العلمي',
-    sectionId: student.sectionId ?? 1,
-    sectionName: student.sectionName || 'أ',
+    classId,
+    ...(student.className ? { className: student.className } : {}),
+    sectionId,
+    ...(student.sectionName ? { sectionName: student.sectionName } : {}),
     ...(student.parentWhatsapp !== undefined
       ? { parentWhatsapp: String(student.parentWhatsapp || '').trim() }
       : {}),
@@ -295,17 +316,40 @@ export async function updateStudentParentWhatsapp(
   const cleanPhone = String(parentWhatsapp || '').trim();
   const now = new Date().toISOString();
   try {
+    const [qSnap, legacySnap, userSnap] = await Promise.all([
+      resilientGetDocs(query(collection(db, 'students'), where('inquiryCode', '==', cleanId))).catch(() => null),
+      resilientGetDoc(doc(db, 'students', cleanId)).catch(() => null),
+      resilientGetDoc(doc(db, 'users', `student_${cleanId}`)).catch(() => null),
+    ]);
+
     const batch = writeBatch(db);
-    batch.set(
-      doc(db, 'users', `student_${cleanId}`),
-      { parentWhatsapp: cleanPhone, updatedAt: now },
-      { merge: true }
-    );
-    batch.set(
-      doc(db, 'students', cleanId),
-      { parentWhatsapp: cleanPhone, updatedAt: now },
-      { merge: true }
-    );
+    let ops = 0;
+
+    if (userSnap?.exists()) {
+      batch.update(userSnap.ref, { parentWhatsapp: cleanPhone, updatedAt: now });
+      ops++;
+    }
+
+    const updatedRefs = new Set<string>();
+    qSnap?.forEach((d) => {
+      if (validateApprovedStudentCandidate(d.data() as Record<string, unknown>, d.id).valid) {
+        updatedRefs.add(d.ref.path);
+        batch.update(d.ref, { parentWhatsapp: cleanPhone, updatedAt: now });
+        ops++;
+      }
+    });
+    if (
+      legacySnap?.exists() &&
+      !updatedRefs.has(legacySnap.ref.path) &&
+      validateApprovedStudentCandidate(legacySnap.data() as Record<string, unknown>, legacySnap.id).valid
+    ) {
+      batch.update(legacySnap.ref, { parentWhatsapp: cleanPhone, updatedAt: now });
+      ops++;
+    }
+
+    if (ops === 0) {
+      return { offlineQueued: false };
+    }
     const res = await firestoreCommitOfflineSafe(batch.commit());
     bumpSyncMetaSection('students');
     return res;
@@ -348,32 +392,40 @@ export async function authenticateOrVerifyStudentGoogle(params: {
     };
   }
 
-  const [student, userDoc] = await Promise.all([
-    getStudentFromFirestore(cleanId),
-    getStudentUserDoc(cleanId),
-  ]);
-
-  if (!student && !userDoc) {
+  // Strictly look up ONLY admin-approved student records in `students` collection.
+  // Never treat orphaned `users/student_*` docs as proof of enrollment and never auto-create records.
+  const student = await getStudentFromFirestore(cleanId);
+  if (
+    !student ||
+    isPlaceholderStudentName(student.fullName) ||
+    !Number.isFinite(Number(student.classId)) ||
+    Number(student.classId) < 1 ||
+    !Number.isFinite(Number(student.sectionId)) ||
+    Number(student.sectionId) < 1
+  ) {
     return {
       status: 'not_found',
       message:
-        'لم يتم العثور على طالب مسجل برقم البطاقة الوطنية هذا. يرجى مراجعة إدارة المدرسة للتأكد من إدراج اسمك.',
+        'رقم الهوية الوطنية غير مسجل في سجلات الطلبة المعتمدة لدى إدارة المدرسة. يرجى مراجعة الإدارة للتأكد من إدراج اسمك.',
     };
   }
 
-  if ((student && student.isActive === false) || (userDoc && userDoc.isActive === false)) {
+  if (student.isActive === false) {
     return {
       status: 'inactive',
       message: 'حساب الطالب غير نشط حالياً. يرجى مراجعة إدارة المدرسة.',
     };
   }
 
-  const realFullName = String(student?.fullName || userDoc?.fullName || 'طالب').trim();
-  const classId = Number(student?.classId || userDoc?.classId || 3);
-  const sectionId = Number(student?.sectionId || userDoc?.sectionId || 1);
-  const className = String(student?.className || userDoc?.className || 'السادس العلمي');
-  const sectionName = String(student?.sectionName || userDoc?.sectionName || 'أ');
-  const parentWhatsapp = String(student?.parentWhatsapp || userDoc?.parentWhatsapp || '').trim();
+  const realFullName = String(student.fullName).trim();
+  const classId = Number(student.classId);
+  const sectionId = Number(student.sectionId);
+  const className = String(student.className || '').trim();
+  const sectionName = String(student.sectionName || '').trim();
+  const parentWhatsapp = String(student.parentWhatsapp || '').trim();
+
+  // Check `users/student_${cleanId}` strictly for existing Google Lock binding metadata.
+  const userDoc = await getStudentUserDoc(cleanId);
 
   const evaluation = evaluateStudentGoogleBinding({
     existingLinkedUid: userDoc?.linkedGoogleUid,
@@ -446,7 +498,7 @@ export async function authenticateOrVerifyStudentGoogle(params: {
 
   const session: StudentPersistentSession = {
     nationalId: cleanId,
-    studentId: student?.id,
+    studentId: student.id,
     fullName: realFullName,
     classId,
     className,
@@ -731,17 +783,16 @@ export async function unlinkStudentGoogleAccount(nationalId: string): Promise<vo
   if (!cleanId) return;
   const docId = `student_${cleanId}`;
   try {
+    const refDoc = doc(db, 'users', docId);
+    const snap = await resilientGetDoc(refDoc).catch(() => null);
+    if (!snap?.exists()) return;
     await firestoreCommitOfflineSafe(
-      setDoc(
-        doc(db, 'users', docId),
-        {
-          linkedGoogleUid: null,
-          linkedGoogleEmail: null,
-          googleLinkedAt: null,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      )
+      updateDoc(refDoc, {
+        linkedGoogleUid: null,
+        linkedGoogleEmail: null,
+        googleLinkedAt: null,
+        updatedAt: new Date().toISOString(),
+      })
     );
   } catch (err) {
     if (isPermissionDeniedError(err)) {

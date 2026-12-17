@@ -16,6 +16,12 @@ import {
   resilientGetDocs,
 } from './firebase.ts';
 import {
+  isPlaceholderStudentName,
+  normalizeNationalIdInput,
+  pickBestApprovedStudentRecord,
+  validateApprovedStudentCandidate,
+} from './pwaAuthRules.ts';
+import {
   bumpSyncMetaSection,
   bumpSyncMetaSections,
 } from './syncMetaService.ts';
@@ -91,23 +97,32 @@ function isPermissionDeniedError(error: unknown): boolean {
 }
 
 /**
- * Normalizes raw Firestore document data into standard Student object
+ * Normalizes raw Firestore document data into standard Student object.
+ * Returns null if the document is a skeleton/incomplete/placeholder record
+ * (never fabricates a default name like 'طالب' or default class/section).
  */
-export function normalizeFirestoreStudent(docId: string, data: Record<string, unknown>): Student {
-  const code = String(data.inquiryCode || docId).trim();
-  const name = String(data.fullName || data.name || 'طالب').trim();
-  const classId = Number(data.classId) || 3;
-  const sectionId = Number(data.sectionId) || 1;
+export function normalizeFirestoreStudent(
+  docId: string,
+  data: Record<string, unknown>
+): Student | null {
+  const check = validateApprovedStudentCandidate(data, docId);
+  if (!check.valid) {
+    return null;
+  }
+
+  const code = check.inquiryCode;
+  const classId = check.classId;
+  const sectionId = check.sectionId;
   const className = String(
     data.className ||
       (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي')
-  );
-  const sectionName = String(data.sectionName || (sectionId === 2 ? 'ب' : 'أ'));
+  ).trim();
+  const sectionName = String(data.sectionName || (sectionId === 2 ? 'ب' : 'أ')).trim();
 
   return {
     id: Number(data.id) || (Number(code) && !Number.isNaN(Number(code)) ? Number(code) : 1),
-    academicYearId: Number(data.academicYearId) || 1,
-    fullName: name,
+    academicYearId: check.academicYearId,
+    fullName: check.fullName,
     inquiryCode: code,
     classId,
     className,
@@ -122,37 +137,41 @@ export function normalizeFirestoreStudent(docId: string, data: Record<string, un
 }
 
 /**
- * Fetches a student by national ID (رقم الهوية الوطنية) directly from Cloud Firestore
+ * Fetches an admin-approved student by national ID (رقم الهوية الوطنية) directly from Cloud Firestore.
+ * Rejects skeleton/incomplete records and never falls back to name-based lookups or record creation.
  */
 export async function getStudentFromFirestore(nationalId: string): Promise<Student | null> {
-  const cleanCode = String(nationalId || '').trim();
+  const cleanCode = normalizeNationalIdInput(nationalId);
   if (!cleanCode) return null;
 
   const docPath = `students/${cleanCode}`;
   try {
-    const directDocRef = doc(db, 'students', cleanCode);
-    const directSnap = await resilientGetDoc(directDocRef);
+    const [directSnap, byInquirySnap, byNationalSnap] = await Promise.all([
+      resilientGetDoc(doc(db, 'students', cleanCode)).catch(() => null),
+      resilientGetDocs(query(collection(db, 'students'), where('inquiryCode', '==', cleanCode))),
+      resilientGetDocs(query(collection(db, 'students'), where('nationalId', '==', cleanCode))).catch(
+        () => null
+      ),
+    ]);
+
+    const candidates: Student[] = [];
+    const seenDocIds = new Set<string>();
+    const collect = (id: string, raw: Record<string, unknown> | undefined) => {
+      if (!raw || seenDocIds.has(id)) return;
+      seenDocIds.add(id);
+      const normalized = normalizeFirestoreStudent(id, raw);
+      if (normalized && normalized.inquiryCode === cleanCode) {
+        candidates.push(normalized);
+      }
+    };
 
     if (directSnap?.exists()) {
-      return normalizeFirestoreStudent(directSnap.id, directSnap.data());
+      collect(directSnap.id, directSnap.data());
     }
+    byInquirySnap?.forEach((d) => collect(d.id, d.data()));
+    byNationalSnap?.forEach((d) => collect(d.id, d.data()));
 
-    const q = query(collection(db, 'students'), where('inquiryCode', '==', cleanCode));
-    const querySnap = await resilientGetDocs(q);
-
-    if (querySnap && !querySnap.empty) {
-      const firstDoc = querySnap.docs[0];
-      return normalizeFirestoreStudent(firstDoc.id, firstDoc.data());
-    }
-
-    const qName = query(collection(db, 'students'), where('name', '==', cleanCode));
-    const queryNameSnap = await resilientGetDocs(qName);
-    if (queryNameSnap && !queryNameSnap.empty) {
-      const firstDoc = queryNameSnap.docs[0];
-      return normalizeFirestoreStudent(firstDoc.id, firstDoc.data());
-    }
-
-    return null;
+    return pickBestApprovedStudentRecord(candidates);
   } catch (error) {
     if (isPermissionDeniedError(error)) {
       handleFirestoreError(error, OperationType.GET, docPath);
@@ -163,7 +182,7 @@ export async function getStudentFromFirestore(nationalId: string): Promise<Stude
 }
 
 /**
- * Saves or updates a student in Cloud Firestore using national ID as document ID
+ * Saves or updates a validated student in Cloud Firestore using national ID as document ID
  */
 export async function saveStudentToFirestore(studentData: {
   inquiryCode: string;
@@ -178,15 +197,23 @@ export async function saveStudentToFirestore(studentData: {
   parentWhatsapp?: string;
   notes?: string;
 }): Promise<Student> {
-  const code = String(studentData.inquiryCode || '').trim();
+  const code = normalizeNationalIdInput(studentData.inquiryCode);
   if (!code) {
     throw new Error('رقم الهوية الوطنية مطلوب لحفظ الطالب في Firestore.');
   }
 
-  const prevCode = String(studentData.previousInquiryCode || '').trim();
+  const prevCode = studentData.previousInquiryCode
+    ? normalizeNationalIdInput(studentData.previousInquiryCode)
+    : '';
   const name = String(studentData.fullName || '').trim();
-  const classId = studentData.classId || 3;
-  const sectionId = studentData.sectionId || 1;
+  if (isPlaceholderStudentName(name)) {
+    throw new Error('الاسم الكامل الصحيح مطلوب لحفظ سجل الطالب.');
+  }
+  const classId = Number(studentData.classId);
+  const sectionId = Number(studentData.sectionId);
+  if (!Number.isFinite(classId) || classId < 1 || !Number.isFinite(sectionId) || sectionId < 1) {
+    throw new Error('الصف والشعبة مطلوبان لحفظ سجل الطالب.');
+  }
   const className =
     studentData.className ||
     (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي');
@@ -235,7 +262,11 @@ export async function saveStudentToFirestore(studentData: {
     await bumpSyncMetaSection('students', prevCode && prevCode !== code ? [prevCode] : undefined).catch(
       () => {}
     );
-    return normalizeFirestoreStudent(code, payload as unknown as Record<string, unknown>);
+    const normalized = normalizeFirestoreStudent(code, payload as unknown as Record<string, unknown>);
+    if (!normalized) {
+      throw new Error('بيانات الطالب غير مكتملة للحفظ.');
+    }
+    return normalized;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `students/${code}`);
   }
@@ -245,20 +276,25 @@ export async function saveStudentToFirestore(studentData: {
  * Deletes a student and their linked records from Cloud Firestore
  */
 export async function deleteStudentFromFirestore(nationalId: string): Promise<void> {
-  const code = String(nationalId || '').trim();
+  const code = normalizeNationalIdInput(nationalId);
   if (!code) return;
 
   try {
-    const studentDocRef = doc(db, 'students', code);
-    await deleteDoc(studentDocRef);
-
-    // Also remove associated grades, direct attendance, and daily attendance
-    const [gradesSnap, dailySnap] = await Promise.all([
+    const [matchingStudents, gradesSnap, dailySnap] = await Promise.all([
+      getDocs(query(collection(db, 'students'), where('inquiryCode', '==', code))),
       getDocs(query(collection(db, 'grades'), where('inquiryCode', '==', code))),
       getDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', code))),
     ]);
     const batch = writeBatch(db);
     let ops = 0;
+    batch.delete(doc(db, 'students', code));
+    ops++;
+    matchingStudents.docs.forEach((d) => {
+      batch.delete(d.ref);
+      ops++;
+    });
+    batch.delete(doc(db, 'users', `student_${code}`));
+    ops++;
     gradesSnap.docs.forEach((d) => {
       batch.delete(d.ref);
       ops++;
@@ -284,7 +320,7 @@ export async function deleteStudentFromFirestore(nationalId: string): Promise<vo
 }
 
 /**
- * Lists all students directly from Cloud Firestore
+ * Lists all valid admin-approved students directly from Cloud Firestore
  */
 export async function listStudentsFromFirestore(): Promise<Student[]> {
   try {
@@ -292,7 +328,10 @@ export async function listStudentsFromFirestore(): Promise<Student[]> {
     const list: Student[] = [];
     if (!snap) return list;
     snap.forEach((d) => {
-      list.push(normalizeFirestoreStudent(d.id, d.data()));
+      const normalized = normalizeFirestoreStudent(d.id, d.data());
+      if (normalized) {
+        list.push(normalized);
+      }
     });
     return list;
   } catch (error) {
@@ -310,7 +349,7 @@ export async function listStudentsFromFirestore(): Promise<Student[]> {
 export async function fetchGradesForStudentFromFirestore(
   nationalId: string
 ): Promise<FirestoreGradeDoc[]> {
-  const code = String(nationalId || '').trim();
+  const code = normalizeNationalIdInput(nationalId);
   if (!code) return [];
 
   try {
@@ -412,7 +451,7 @@ export async function fetchAttendanceForStudentFromFirestore(nationalId: string)
   direct?: FirestoreAttendanceDirectDoc | null;
   dailyLessons?: FirestoreAttendanceLessonDoc[];
 }> {
-  const code = String(nationalId || '').trim();
+  const code = normalizeNationalIdInput(nationalId);
   if (!code) return { direct: null, dailyLessons: [] };
 
   try {

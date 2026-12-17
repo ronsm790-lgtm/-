@@ -4,10 +4,13 @@ import {
   canAccessAttendanceFeature,
   evaluateStudentGoogleBinding,
   formatArabicRequestStatus,
+  isPlaceholderStudentName,
   isSafeImageSource,
   maskEmailForDisplay,
   normalizeNationalIdInput,
+  pickBestApprovedStudentRecord,
   validateAccountChangeRequestInput,
+  validateApprovedStudentCandidate,
 } from './pwaAuthRules.ts';
 
 test('evaluateStudentGoogleBinding allows first-time bind, matching account login, and flags different Google account', () => {
@@ -42,8 +45,8 @@ test('maskEmailForDisplay protects student PII while giving helpful hint', () =>
   assert.equal(maskEmailForDisplay(null), null);
 });
 
-test('normalizeNationalIdInput converts Arabic-Indic digits and strips whitespace', () => {
-  assert.equal(normalizeNationalIdInput(' ١٩٩٩١٢٣٤٥٦٧٨ '), '199912345678');
+test('normalizeNationalIdInput converts Arabic-Indic digits and strips internal/outer whitespace', () => {
+  assert.equal(normalizeNationalIdInput(' ١٩٩٩ ١٢٣٤ ٥٦٧٨\u200F '), '199912345678');
 });
 
 test('validateAccountChangeRequestInput requires both safe national ID image and selfie image', () => {
@@ -78,3 +81,63 @@ test('RBAC prevents teachers and students from accessing attendance management',
   assert.equal(canAccessAttendanceFeature('student'), false);
   assert.equal(canAccessAttendanceFeature('parent'), false);
 });
+
+test('validateApprovedStudentCandidate rejects skeleton docs and placeholder student names', () => {
+  assert.equal(isPlaceholderStudentName('طالب'), true);
+  assert.equal(isPlaceholderStudentName('طالب جديد'), true);
+  assert.equal(isPlaceholderStudentName(''), true);
+  assert.equal(isPlaceholderStudentName('علي حسن محمد'), false);
+
+  // Skeleton doc created with only fcmTokens or parentWhatsapp
+  assert.equal(validateApprovedStudentCandidate({ fcmTokens: ['tok-1'] }, '99887766').valid, false);
+  assert.equal(
+    validateApprovedStudentCandidate({ parentWhatsapp: '07701234567' }, '99887766').valid,
+    false
+  );
+
+  // Placeholder name doc
+  assert.equal(
+    validateApprovedStudentCandidate(
+      { inquiryCode: '99887766', fullName: 'طالب', classId: 1, sectionId: 1 },
+      '99887766_2025'
+    ).valid,
+    false
+  );
+
+  // Missing classId or sectionId
+  assert.equal(
+    validateApprovedStudentCandidate(
+      { inquiryCode: '99887766', fullName: 'سجاد كريم عباس', classId: 0, sectionId: 1 },
+      '99887766_2025'
+    ).valid,
+    false
+  );
+
+  // Valid admin-approved student document
+  const valid = validateApprovedStudentCandidate(
+    {
+      inquiryCode: ' ١٢٣٤٥٦٧٨ ',
+      fullName: 'حيدر محمد علي',
+      classId: 3,
+      sectionId: 2,
+      academicYearId: 2,
+    },
+    '12345678_2025-2026'
+  );
+  assert.equal(valid.valid, true);
+  assert.equal(valid.inquiryCode, '12345678');
+  assert.equal(valid.fullName, 'حيدر محمد علي');
+  assert.equal(valid.classId, 3);
+  assert.equal(valid.sectionId, 2);
+  assert.equal(valid.academicYearId, 2);
+});
+
+test('pickBestApprovedStudentRecord prefers active and newest academic year or exact target year', () => {
+  const olderInactive = { id: 1, academicYearId: 1, isActive: false };
+  const newerActive = { id: 2, academicYearId: 2, isActive: true };
+  assert.equal(pickBestApprovedStudentRecord([olderInactive, newerActive])?.id, 2);
+  assert.equal(pickBestApprovedStudentRecord([olderInactive, newerActive], 1)?.id, 1);
+  assert.equal(pickBestApprovedStudentRecord([olderInactive, newerActive], 99), null);
+  assert.equal(pickBestApprovedStudentRecord([]), null);
+});
+

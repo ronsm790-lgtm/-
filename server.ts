@@ -856,7 +856,9 @@ async function startServer() {
   });
 
   app.post('/api/public/student-session', async (req, res) => {
-    const rawId = normalizeArabicIndicDigits(String(req.body?.nationalId ?? '').trim());
+    const rawId = normalizeArabicIndicDigits(String(req.body?.nationalId ?? ''))
+      .replace(/[\s\u200B-\u200F\u202A-\u202E\uFEFF\u061C]+/g, '')
+      .trim();
     let googleUid = String(req.body?.googleUid ?? '').trim();
     let googleEmail = String(req.body?.googleEmail ?? '').trim().toLowerCase();
     const idToken = String(req.body?.idToken ?? '').trim();
@@ -913,7 +915,14 @@ async function startServer() {
       }
     }
 
-    if (!row || !Boolean(row.isActive)) {
+    const cleanStudentName = String(row?.fullName || '').trim();
+    if (
+      !row ||
+      !cleanStudentName ||
+      cleanStudentName === 'طالب' ||
+      cleanStudentName === 'طالب جديد' ||
+      !Boolean(row.isActive)
+    ) {
       res.status(404).json({ error: 'الطالب غير موجود أو حسابه غير فعال.' });
       return;
     }

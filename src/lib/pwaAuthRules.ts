@@ -112,3 +112,73 @@ export function mapAdminRoleToUsersRole(role: AdminRole): FirestoreUserRole {
 export function canAccessAttendanceFeature(role: AdminRole | 'student' | 'parent'): boolean {
   return role === 'owner' || role === 'supervisor';
 }
+
+export function isPlaceholderStudentName(name?: string | null): boolean {
+  const clean = String(name || '').trim();
+  if (!clean || clean.length < 2) return true;
+  return clean === 'طالب' || clean === 'طالب جديد';
+}
+
+export interface ApprovedStudentValidationResult {
+  valid: boolean;
+  inquiryCode: string;
+  fullName: string;
+  classId: number;
+  sectionId: number;
+  academicYearId: number;
+}
+
+/**
+ * Strictly validates that a Firestore student document represents a genuine,
+ * admin-approved student record and NOT a skeleton/partial/placeholder doc.
+ */
+export function validateApprovedStudentCandidate(
+  data: Record<string, unknown> | null | undefined,
+  docId?: string
+): ApprovedStudentValidationResult {
+  if (!data || typeof data !== 'object') {
+    return { valid: false, inquiryCode: '', fullName: '', classId: 0, sectionId: 0, academicYearId: 0 };
+  }
+  const explicitCode = normalizeNationalIdInput(String(data.inquiryCode || data.nationalId || ''));
+  const docCode = docId && !docId.startsWith('student_')
+    ? normalizeNationalIdInput(docId.split('_')[0] || '')
+    : '';
+  const inquiryCode = explicitCode || docCode;
+  const fullName = String(data.fullName || data.name || '').trim();
+  const classId = Number(data.classId);
+  const sectionId = Number(data.sectionId);
+  const academicYearId = Number(data.academicYearId) || 1;
+
+  const valid =
+    Boolean(explicitCode) &&
+    Boolean(inquiryCode) &&
+    !isPlaceholderStudentName(fullName) &&
+    Number.isFinite(classId) &&
+    classId >= 1 &&
+    Number.isFinite(sectionId) &&
+    sectionId >= 1;
+
+  return {
+    valid,
+    inquiryCode,
+    fullName,
+    classId: Number.isFinite(classId) ? classId : 0,
+    sectionId: Number.isFinite(sectionId) ? sectionId : 0,
+    academicYearId,
+  };
+}
+
+export function pickBestApprovedStudentRecord<
+  T extends { isActive: boolean; academicYearId: number }
+>(candidates: T[], targetYearId?: number | null): T | null {
+  if (!candidates || candidates.length === 0) return null;
+  const pool = targetYearId
+    ? candidates.filter((c) => c.academicYearId === targetYearId)
+    : candidates;
+  if (pool.length === 0) return null;
+  const sorted = [...pool].sort((a, b) => {
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    return (b.academicYearId || 0) - (a.academicYearId || 0);
+  });
+  return sorted[0] ?? null;
+}

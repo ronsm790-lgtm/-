@@ -13,7 +13,6 @@ import {
   UserPlus,
   Volume2,
 } from 'lucide-react';
-import { saveStudentToFirestore } from '../../lib/firestoreService.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import {
   evaluateValidationGate,
@@ -351,24 +350,6 @@ export function VoiceStudentWorkspace({
         },
         `${editingTarget ? 'تحديث' : 'إضافة'} طالب صوتياً: ${item.fullName.trim()}`
       );
-
-      try {
-        await saveStudentToFirestore({
-          inquiryCode: item.inquiryCode.trim(),
-          ...(editingTarget ? { previousInquiryCode: editingTarget.inquiryCode } : {}),
-          fullName: item.fullName.trim(),
-          academicYearId: selectedYearId ?? 1,
-          classId: Number(item.classId),
-          className: classes.find((c) => c.id === Number(item.classId))?.name,
-          sectionId: Number(item.sectionId),
-          sectionName: sections.find((s) => s.id === Number(item.sectionId))?.name,
-          isActive: true,
-          notes: item.notes.trim() || 'إدخال صوتي مراجع',
-          parentWhatsapp: item.parentWhatsapp.trim(),
-        });
-      } catch {
-        // non-fatal mirror
-      }
 
       setDraftQueue((prev) => prev.filter((x) => x.id !== draftId));
       setGlobalFeedback({

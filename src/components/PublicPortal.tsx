@@ -59,6 +59,7 @@ import {
   saveOfflineStudentResults,
 } from '../lib/offlineCache.ts';
 import { useRealtimeSync } from '../lib/realtimeSync.ts';
+import { normalizeNationalIdInput } from '../lib/pwaAuthRules.ts';
 import { authenticateOrVerifyStudentGoogle } from '../lib/superAppService.ts';
 import {
   filterPublicSyncEvents,
@@ -209,7 +210,7 @@ export function PublicPortal({
   const handleStudentGoogleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setStudentAuthError(null);
-    const cleanId = studentNationalId.trim();
+    const cleanId = normalizeNationalIdInput(studentNationalId);
     if (!cleanId) {
       setStudentAuthError('يرجى إدخال رقم البطاقة الوطنية الخاص بك.');
       return;

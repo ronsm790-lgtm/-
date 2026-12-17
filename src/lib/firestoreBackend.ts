@@ -28,6 +28,7 @@ import {
   resolveStaffPasswordLoginRequirement,
 } from './staffAuthRules.ts';
 import { emitAppNotification } from './notificationsService.ts';
+import { validateApprovedStudentCandidate } from './pwaAuthRules.ts';
 import {
   base64ToUtf8,
   decodeJwtPayloadUnsafe,
@@ -1984,7 +1985,11 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     }
 
     const existing = await getDoc(doc(db, 'students', inquiryCode));
-    if (existing.exists()) {
+    if (
+      existing.exists() &&
+      validateApprovedStudentCandidate(existing.data() as Record<string, unknown>, existing.id).valid &&
+      Number((existing.data() as Record<string, unknown>)?.academicYearId || 1) === yearObj.id
+    ) {
       throw new ApiError(`رقم الهوية الوطنية (${inquiryCode}) مسجل مسبقاً لطالب آخر.`, 400);
     }
 
@@ -2111,7 +2116,11 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
     if (nextCode !== existing.inquiryCode) {
       const collision = await getDoc(doc(db, 'students', nextCode));
-      if (collision.exists()) {
+      if (
+        collision.exists() &&
+        validateApprovedStudentCandidate(collision.data() as Record<string, unknown>, collision.id).valid &&
+        Number((collision.data() as Record<string, unknown>)?.academicYearId || 1) === nextYearId
+      ) {
         throw new ApiError(`رقم الهوية (${nextCode}) مستخدم بالفعل لطالب آخر.`, 400);
       }
     }

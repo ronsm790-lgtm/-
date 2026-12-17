@@ -239,24 +239,50 @@ async function deleteFsDoc(collectionName: string, docId: string): Promise<boole
 // STUDENTS
 // =========================================================================
 
-function parseStudentDoc(d: any): FirestoreStudentPayload {
+function normalizeSyncInquiryCode(raw: string): string {
+  const arabicIndic = '٠١٢٣٤٥٦٧٨٩';
+  const easternIndic = '۰۱۲۳۴۵۶۷۸۹';
+  let out = String(raw || '');
+  for (let i = 0; i < 10; i++) {
+    out = out.replaceAll(arabicIndic[i], String(i)).replaceAll(easternIndic[i], String(i));
+  }
+  return out.replace(/[\s\u200B-\u200F\u202A-\u202E\uFEFF\u061C]+/g, '').trim();
+}
+
+function parseStudentDoc(d: any): FirestoreStudentPayload | null {
   const f = d.fields || {};
-  const docCode = d.name?.split('/').pop() || '';
-  const code = String(fromFsField(f.inquiryCode) || docCode).trim();
-  const name = String(fromFsField(f.fullName) || fromFsField(f.name) || 'طالب').trim();
-  const classId = Number(fromFsField(f.classId)) || 3;
-  const sectionId = Number(fromFsField(f.sectionId)) || 1;
+  const explicitCode = normalizeSyncInquiryCode(
+    String(fromFsField(f.inquiryCode) || fromFsField(f.nationalId) || '')
+  );
+  const name = String(fromFsField(f.fullName) || fromFsField(f.name) || '').trim();
+  const classId = Number(fromFsField(f.classId));
+  const sectionId = Number(fromFsField(f.sectionId));
+
+  if (
+    !explicitCode ||
+    !name ||
+    name.length < 2 ||
+    name === 'طالب' ||
+    name === 'طالب جديد' ||
+    !Number.isFinite(classId) ||
+    classId < 1 ||
+    !Number.isFinite(sectionId) ||
+    sectionId < 1
+  ) {
+    return null;
+  }
+
   const className = String(
     fromFsField(f.className) ||
       (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي')
-  );
-  const sectionName = String(fromFsField(f.sectionName) || (sectionId === 2 ? 'ب' : 'أ'));
+  ).trim();
+  const sectionName = String(fromFsField(f.sectionName) || (sectionId === 2 ? 'ب' : 'أ')).trim();
   const isActive = fromFsField(f.isActive) !== false;
   const notes = String(fromFsField(f.notes) || '');
   const academicYearId = Number(fromFsField(f.academicYearId)) || 1;
 
   return {
-    inquiryCode: code,
+    inquiryCode: explicitCode,
     fullName: name,
     name,
     academicYearId,
@@ -270,28 +296,42 @@ function parseStudentDoc(d: any): FirestoreStudentPayload {
 }
 
 export async function fetchFirestoreStudent(inquiryCode: string): Promise<FirestoreStudentPayload | null> {
-  const code = String(inquiryCode || '').trim();
+  const code = normalizeSyncInquiryCode(inquiryCode);
   if (!code) return null;
 
   const fields = await getFsDoc('students', code);
   if (fields) {
-    return parseStudentDoc({ name: `students/${code}`, fields });
+    const parsed = parseStudentDoc({ name: `students/${code}`, fields });
+    if (parsed) return parsed;
   }
 
   const byCode = await runQueryByInquiryCode('students', code);
-  if (byCode.length > 0) {
-    return parseStudentDoc(byCode[0]);
+  for (const doc of byCode) {
+    const parsed = parseStudentDoc(doc);
+    if (parsed) return parsed;
   }
   return null;
 }
 
 export async function saveFirestoreStudent(student: FirestoreStudentPayload): Promise<boolean> {
-  const code = String(student.inquiryCode || '').trim();
-  if (!code) return false;
+  const code = normalizeSyncInquiryCode(student.inquiryCode);
+  const name = String(student.fullName || student.name || '').trim();
+  const classId = Number(student.classId);
+  const sectionId = Number(student.sectionId);
+  if (
+    !code ||
+    !name ||
+    name.length < 2 ||
+    name === 'طالب' ||
+    name === 'طالب جديد' ||
+    !Number.isFinite(classId) ||
+    classId < 1 ||
+    !Number.isFinite(sectionId) ||
+    sectionId < 1
+  ) {
+    return false;
+  }
 
-  const name = String(student.fullName || student.name || 'طالب').trim();
-  const classId = student.classId || 3;
-  const sectionId = student.sectionId || 1;
   const className =
     student.className ||
     (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي');
@@ -313,19 +353,22 @@ export async function saveFirestoreStudent(student: FirestoreStudentPayload): Pr
 }
 
 export async function deleteFirestoreStudent(inquiryCode: string): Promise<boolean> {
-  const code = String(inquiryCode || '').trim();
+  const code = normalizeSyncInquiryCode(inquiryCode);
   if (!code) return false;
 
   const ok = await deleteFsDoc('students', code);
 
   // Cascade delete associated grades, daily attendance, and direct attendance in Firestore
-  const [gradeDocs, dailyDocs] = await Promise.all([
+  const [matchingStudents, gradeDocs, dailyDocs] = await Promise.all([
+    runQueryByInquiryCode('students', code),
     runQueryByInquiryCode('grades', code),
     runQueryByInquiryCode('attendance', code),
   ]);
 
   await Promise.all([
+    deleteFsDoc('users', `student_${code}`),
     deleteFsDoc('attendance_direct', code),
+    ...matchingStudents.map((d) => deleteFsDoc('students', String(d.name?.split('/').pop() || ''))),
     ...gradeDocs.map((d) => deleteFsDoc('grades', String(d.name?.split('/').pop() || ''))),
     ...dailyDocs.map((d) => deleteFsDoc('attendance', String(d.name?.split('/').pop() || ''))),
   ]);
@@ -337,7 +380,9 @@ export async function listFirestoreStudents(): Promise<{ ok: boolean; students: 
   const { ok, docs } = await listCollectionDocs('students');
   return {
     ok,
-    students: docs.map(parseStudentDoc).filter((s) => Boolean(s.inquiryCode)),
+    students: docs
+      .map(parseStudentDoc)
+      .filter((s): s is FirestoreStudentPayload => Boolean(s && s.inquiryCode)),
   };
 }
 
@@ -1558,7 +1603,7 @@ export async function hydrateStudentFromFirestoreByCode(
   inquiryCode: string,
   yearId: number
 ): Promise<any | null> {
-  const code = String(inquiryCode || '').trim();
+  const code = normalizeSyncInquiryCode(inquiryCode);
   if (!code) return null;
 
   const fsStu = await fetchFirestoreStudent(code);

@@ -25,10 +25,6 @@ import {
 } from 'lucide-react';
 import { apiDownload, apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
-import {
-  deleteStudentFromFirestore,
-  saveStudentToFirestore,
-} from '../../lib/firestoreService.ts';
 import { sortStudentsAlphabetically } from '../../lib/gradeRules.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import {
@@ -302,30 +298,6 @@ export function StudentsTab({
     setError(null);
   };
 
-  const syncStudentToCloudSafe = async (data: {
-    inquiryCode: string;
-    previousInquiryCode?: string;
-    fullName: string;
-    academicYearId?: number;
-    classId: number;
-    sectionId: number;
-    isActive: boolean;
-    notes?: string;
-    parentWhatsapp?: string;
-  }) => {
-    try {
-      const clsName = classes.find((c) => c.id === data.classId)?.name;
-      const secName = sections.find((s) => s.id === data.sectionId)?.name;
-      await saveStudentToFirestore({
-        ...data,
-        className: clsName,
-        sectionName: secName,
-      });
-    } catch {
-      // Server REST sync to Cloud Firestore already ran cleanly; ignore strict client-SDK rule errors
-    }
-  };
-
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -364,17 +336,6 @@ export function StudentsTab({
           setCreating(false);
           return;
         }
-        await syncStudentToCloudSafe({
-          inquiryCode: payload.inquiryCode,
-          previousInquiryCode: editing.inquiryCode,
-          fullName: payload.fullName,
-          academicYearId: selectedYearId ?? editing.academicYearId,
-          classId: payload.classId,
-          sectionId: payload.sectionId,
-          isActive: payload.isActive,
-          notes: payload.notes,
-          parentWhatsapp: payload.parentWhatsapp,
-        });
         if (prevStudent) {
           pushUndo(
             `التراجع عن تعديل بيانات الطالب: ${prevStudent.fullName}`,
@@ -390,17 +351,6 @@ export function StudentsTab({
                   isActive: prevStudent.isActive,
                   notes: prevStudent.notes,
                 }),
-              });
-              await syncStudentToCloudSafe({
-                inquiryCode: prevStudent.inquiryCode,
-                previousInquiryCode: payload.inquiryCode,
-                fullName: prevStudent.fullName,
-                academicYearId: selectedYearId ?? prevStudent.academicYearId,
-                classId: prevStudent.classId,
-                sectionId: prevStudent.sectionId,
-                isActive: prevStudent.isActive,
-                notes: prevStudent.notes,
-                parentWhatsapp: prevStudent.parentWhatsapp,
               });
               onChanged();
             }
@@ -422,16 +372,6 @@ export function StudentsTab({
           setCreating(false);
           return;
         }
-        await syncStudentToCloudSafe({
-          inquiryCode: payload.inquiryCode,
-          fullName: payload.fullName,
-          academicYearId: selectedYearId ?? 1,
-          classId: payload.classId,
-          sectionId: payload.sectionId,
-          isActive: payload.isActive,
-          notes: payload.notes,
-          parentWhatsapp: payload.parentWhatsapp,
-        });
         setNotice(`تمت إضافة الطالب (${payload.fullName}) وحفظه في Cloud Firestore بنجاح.`);
       }
       setEditing(null);
@@ -458,11 +398,6 @@ export function StudentsTab({
         setNotice(`تم جدولة حذف الطالب (${st.fullName}) للمزامنة التلقائية فور عودة الإنترنت.`);
         return;
       }
-      try {
-        await deleteStudentFromFirestore(st.inquiryCode);
-      } catch {
-        // handled by server REST delete
-      }
       setNotice(`تم حذف سجل الطالب (${st.fullName}) نهائياً من قاعدة البيانات السحابية.`);
       onChanged();
     } catch (err: any) {
@@ -486,15 +421,6 @@ export function StudentsTab({
           notes: st.notes,
         }),
       });
-      await syncStudentToCloudSafe({
-        inquiryCode: st.inquiryCode,
-        fullName: st.fullName,
-        academicYearId: selectedYearId ?? st.academicYearId,
-        classId: st.classId,
-        sectionId: st.sectionId,
-        isActive: !prevActive,
-        notes: st.notes,
-      });
       pushUndo(
         `التراجع عن تغيير حالة الطالب: ${st.fullName}`,
         async () => {
@@ -508,15 +434,6 @@ export function StudentsTab({
               isActive: prevActive,
               notes: st.notes,
             }),
-          });
-          await syncStudentToCloudSafe({
-            inquiryCode: st.inquiryCode,
-            fullName: st.fullName,
-            academicYearId: selectedYearId ?? st.academicYearId,
-            classId: st.classId,
-            sectionId: st.sectionId,
-            isActive: prevActive,
-            notes: st.notes,
           });
           onChanged();
         }
@@ -643,20 +560,6 @@ export function StudentsTab({
           }),
         }
       );
-      if (preview?.rows?.length) {
-        for (const r of preview.rows) {
-          if (r.valid && r.normalized?.inquiryCode && r.normalized?.fullName) {
-            await syncStudentToCloudSafe({
-              inquiryCode: String(r.normalized.inquiryCode),
-              fullName: String(r.normalized.fullName),
-              academicYearId: selectedYearId ?? 1,
-              classId: Number(r.normalized.classId || importDefaultClassId || classes[0]?.id || 3),
-              sectionId: Number(r.normalized.sectionId || importDefaultSectionId || sections[0]?.id || 1),
-              isActive: true,
-            });
-          }
-        }
-      }
       setNotice(
         `تم استيراد ${res.importedCount} طالب بنجاح${res.rejectedCount > 0 ? ` (مرفوض: ${res.rejectedCount})` : ''}.`
       );

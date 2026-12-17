@@ -326,6 +326,10 @@ export function normalizePersistentStudentSession(
   raw: Partial<StudentPersistentSession> | null | undefined
 ): StudentPersistentSession | null {
   if (!raw || !raw.nationalId || !raw.fullName) return null;
+  const cleanName = String(raw.fullName || '').trim();
+  if (!cleanName || cleanName === 'طالب' || cleanName === 'طالب جديد') return null;
+  if (!Number.isFinite(Number(raw.classId)) || Number(raw.classId) < 1) return null;
+  if (!Number.isFinite(Number(raw.sectionId)) || Number(raw.sectionId) < 1) return null;
   if (!isPersistentSessionValid(raw)) return null;
   return raw as StudentPersistentSession;
 }

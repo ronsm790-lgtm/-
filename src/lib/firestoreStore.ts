@@ -33,11 +33,17 @@ import {
 } from './studentYearUtils.ts';
 import { sortStudentsAlphabetically } from './gradeRules.ts';
 import {
+  isPlaceholderStudentName,
+  pickBestApprovedStudentRecord,
+  validateApprovedStudentCandidate,
+} from './pwaAuthRules.ts';
+import {
   getLocalBucketSync,
   getLocalCacheEpoch,
   getLocalKvSync,
   getSectionSyncCursor,
   hasAnyStoredRoleSession,
+  removeLocalKv,
   setLocalBucket,
   setLocalKv,
   setSectionSyncCursor,
@@ -1386,35 +1392,45 @@ export function normalizeStudentDoc(
   docId: string,
   data: Record<string, unknown>,
   structure?: StoredStructure
-): Student {
-  const fallbackIdFromDoc = docId.replace(/^student_/, '').split('_')[0];
-  const code = normalizeNationalId(String(data.inquiryCode || data.nationalId || fallbackIdFromDoc));
-  const name = String(data.fullName || data.name || '').trim();
-  if (!name || !code) {
-    console.warn(`[StudentQuery] Warning: Student document ${docId} is missing fullName or inquiryCode/nationalId:`, data);
+): Student | null {
+  const check = validateApprovedStudentCandidate(data, docId);
+  if (!check.valid) {
+    console.warn(`[StudentQuery] Skipping incomplete/placeholder student document ${docId}:`, data);
+    return null;
   }
-  const resolvedName = name || 'طالب';
-  const classId = Number(data.classId) || structure?.classes[0]?.id || 3;
-  const sectionId = Number(data.sectionId) || structure?.sections[0]?.id || 1;
+
+  const code = normalizeNationalId(check.inquiryCode);
+  if (!code || isPlaceholderStudentName(check.fullName)) {
+    return null;
+  }
+
+  const classId = check.classId;
+  const sectionId = check.sectionId;
   const clsName =
     structure?.classes.find((c) => c.id === classId)?.name ||
     String(
       data.className ||
         (classId === 1 ? 'الرابع العلمي' : classId === 2 ? 'الخامس العلمي' : 'السادس العلمي')
-    );
+    ).trim();
   const secName =
     structure?.sections.find((s) => s.id === sectionId)?.name ||
-    String(data.sectionName || (sectionId === 2 ? 'ب' : 'أ'));
+    String(data.sectionName || (sectionId === 2 ? 'ب' : 'أ')).trim();
 
   const numericId =
     Number.isSafeInteger(Number(data.id)) && Number(data.id) > 0
       ? Number(data.id)
       : deriveDeterministicStudentId(code);
 
+  const explicitYearId = Number(data.academicYearId);
+  const resolvedYearId =
+    Number.isFinite(explicitYearId) && explicitYearId > 0
+      ? explicitYearId
+      : structure?.years.find((y) => y.isCurrent)?.id || 1;
+
   return {
     id: numericId,
-    academicYearId: Number(data.academicYearId) || structure?.years.find((y) => y.isCurrent)?.id || 1,
-    fullName: resolvedName,
+    academicYearId: resolvedYearId,
+    fullName: check.fullName,
     inquiryCode: code,
     classId,
     className: clsName,
@@ -1433,7 +1449,16 @@ export async function listAllStudentsFromFirestore(
 ): Promise<Student[]> {
   const epoch = getLocalCacheEpoch();
   const stStruct = structure || (await loadSchoolStructure());
-  const cached = getLocalBucketSync<Student>('all_students_v1');
+  const rawCached = getLocalBucketSync<Student>('all_students_v1');
+  const cached = rawCached
+    ? rawCached.filter(
+        (s) =>
+          Boolean(s?.inquiryCode) &&
+          !isPlaceholderStudentName(s?.fullName) &&
+          Number(s?.classId) >= 1 &&
+          Number(s?.sectionId) >= 1
+      )
+    : null;
   const localCursor = getSectionSyncCursor('students');
 
   if (isClientOffline()) {
@@ -1468,27 +1493,21 @@ export async function listAllStudentsFromFirestore(
   }
 
   try {
-    const [studentsSnap, usersSnap] = await Promise.all([
-      resilientGetDocs(
-        isDelta
-          ? query(collection(db, 'students'), where('updatedAt', '>', localCursor))
-          : collection(db, 'students')
-      ).catch((err) => {
-        console.error('[StudentsQuery] Failed to fetch students collection:', err);
-        return null;
-      }),
+    // Authoritative source ONLY: `students` collection. Never merge `users` collection.
+    const studentsSnap = await resilientGetDocs(
       isDelta
-        ? Promise.resolve(null)
-        : resilientGetDocs(collection(db, 'users')).catch((err) => {
-            console.error('[StudentsQuery] Failed to fetch users collection:', err);
-            return null;
-          }),
-    ]);
+        ? query(collection(db, 'students'), where('updatedAt', '>', localCursor))
+        : collection(db, 'students')
+    ).catch((err) => {
+      console.error('[StudentsQuery] Failed to fetch students collection:', err);
+      return null;
+    });
 
     if (studentsSnap) {
       studentsSnap.forEach((d) => {
         const data = d.data() as Record<string, unknown>;
         const student = normalizeStudentDoc(d.id, data, stStruct);
+        if (!student) return;
         const yrKey = buildStudentYearMapKey(student.academicYearId, student.inquiryCode);
         if (student.inquiryCode && !deletedKeys.has(yrKey) && !deletedKeys.has(d.id)) {
           const yearObj = stStruct.years.find((y) => y.id === student.academicYearId);
@@ -1499,21 +1518,6 @@ export async function listAllStudentsFromFirestore(
           );
           // Prefer year-composite document over legacy fallback if both exist
           if (!studentMap.has(yrKey) || d.id === expectedCompositeId) {
-            studentMap.set(yrKey, student);
-          }
-        }
-      });
-    }
-
-    if (usersSnap) {
-      usersSnap.forEach((d) => {
-        const data = d.data() as Record<string, unknown>;
-        const role = String(data.role || '').toLowerCase();
-        const isStudentDoc = role === 'student' || d.id.startsWith('student_');
-        if (isStudentDoc) {
-          const student = normalizeStudentDoc(d.id, data, stStruct);
-          const yrKey = buildStudentYearMapKey(student.academicYearId, student.inquiryCode);
-          if (student.inquiryCode && !studentMap.has(yrKey) && !deletedKeys.has(yrKey)) {
             studentMap.set(yrKey, student);
           }
         }
@@ -1540,8 +1544,8 @@ export async function listYearStudentsFromFirestore(
 }
 
 /**
- * Fetches strictly a SINGLE student record by inquiryCode/nationalId for a target year
- * using direct document IDs (works for both authenticated users and unauthenticated parents).
+ * Fetches strictly a SINGLE admin-approved student record by inquiryCode/nationalId for a target year
+ * from the `students` collection ONLY. Never reads `users/student_*` as a student fallback.
  */
 export async function getSingleStudentFromFirestore(
   inquiryCode: string,
@@ -1552,7 +1556,17 @@ export async function getSingleStudentFromFirestore(
   if (!code) return null;
   const stStruct = structure || (await loadSchoolStructure());
   const bucketKey = `scoped_student:${code}:${yearId ?? 'any'}`;
-  const cached = getLocalKvSync<Student>(bucketKey);
+  const rawCached = getLocalKvSync<Student>(bucketKey);
+  const cached =
+    rawCached &&
+    !isPlaceholderStudentName(rawCached.fullName) &&
+    Number(rawCached.classId) >= 1 &&
+    Number(rawCached.sectionId) >= 1
+      ? rawCached
+      : null;
+  if (rawCached && !cached) {
+    removeLocalKv(bucketKey);
+  }
   const scopeSuffix = `student_${code}_y${yearId ?? 'any'}`;
   const localCursor = getSectionSyncCursor('students', scopeSuffix);
 
@@ -1602,7 +1616,7 @@ export async function getSingleStudentFromFirestore(
       const snap = await resilientGetDoc(doc(db, 'students', candidateId)).catch(() => null);
       if (snap?.exists()) {
         const stu = normalizeStudentDoc(snap.id, snap.data() as Record<string, unknown>, stStruct);
-        if (!yearId || stu.academicYearId === yearId) {
+        if (stu && (!yearId || stu.academicYearId === yearId)) {
           return saveMatch(stu);
         }
       }
@@ -1613,22 +1627,12 @@ export async function getSingleStudentFromFirestore(
         query(collection(db, 'students'), where('inquiryCode', '==', code))
       ).catch(() => null);
       if (qSnap && !qSnap.empty) {
-        const docs = qSnap.docs.map((d) =>
-          normalizeStudentDoc(d.id, d.data() as Record<string, unknown>, stStruct)
-        );
-        const exact = yearId
-          ? docs.find((s) => s.academicYearId === yearId)
-          : docs.sort((a, b) => b.academicYearId - a.academicYearId)[0];
+        const validDocs = qSnap.docs
+          .map((d) => normalizeStudentDoc(d.id, d.data() as Record<string, unknown>, stStruct))
+          .filter((s): s is Student => Boolean(s));
+        const exact = pickBestApprovedStudentRecord(validDocs, yearId);
         if (exact) {
           return saveMatch(exact);
-        }
-      }
-
-      const userSnap = await resilientGetDoc(doc(db, 'users', `student_${code}`)).catch(() => null);
-      if (userSnap?.exists()) {
-        const stu = normalizeStudentDoc(userSnap.id, userSnap.data() as Record<string, unknown>, stStruct);
-        if (!yearId || stu.academicYearId === yearId) {
-          return saveMatch(stu);
         }
       }
     }
@@ -1807,6 +1811,9 @@ export async function upsertStudentDocInFirestore(params: {
   ).catch(() => {});
 
   const normalized = normalizeStudentDoc(targetDocId, docPayload, stStruct);
+  if (!normalized) {
+    throw new Error('بيانات الطالب غير مكتملة ولا يمكن حفظها.');
+  }
   const cachedStudents = getLocalBucketSync<Student>('all_students_v1');
   if (cachedStudents) {
     const newYrKey = buildStudentYearMapKey(params.academicYearId, code);
@@ -1892,6 +1899,19 @@ export async function deleteStudentCascadeFromFirestore(
     docsToDelete.slice(i, i + 400).forEach((ref) => batch.delete(ref));
     await batch.commit();
   }
+
+  // Delete `users/student_${code}` when no remaining approved student record exists for this code
+  const remainingSnap = await resilientGetDocs(
+    query(collection(db, 'students'), where('inquiryCode', '==', code))
+  ).catch(() => null);
+  const hasRemainingApproved = Boolean(
+    remainingSnap?.docs.some((d) => validateApprovedStudentCandidate(d.data(), d.id).valid)
+  );
+  if (!hasRemainingApproved) {
+    await deleteDoc(doc(db, 'users', `student_${code}`)).catch(() => {});
+  }
+  removeLocalKv(`scoped_student:${code}:${academicYearId ?? 'any'}`);
+  removeLocalKv(`scoped_student:${code}:any`);
 
   const cachedStudents = getLocalBucketSync<Student>('all_students_v1');
   if (cachedStudents) {

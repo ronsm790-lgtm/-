@@ -9,6 +9,7 @@ import {
   isPersistentSessionValid,
   isStudentRecordInScope,
   mergeDeltaRecords,
+  normalizePersistentStudentSession,
   pruneOldTombstones,
   resolveNextSyncCursor,
   shouldSyncSection,
@@ -196,6 +197,43 @@ test('isPersistentSessionValid keeps sessions permanently valid until explicit m
   );
   assert.equal(isPersistentSessionValid({ username: 'admin2023', isActive: false }), false);
   assert.equal(isPersistentSessionValid(null), false);
+});
+
+test('normalizePersistentStudentSession rejects dummy placeholder names and invalid class/section', () => {
+  assert.equal(
+    normalizePersistentStudentSession({
+      nationalId: '123456',
+      fullName: 'طالب',
+      classId: 3,
+      sectionId: 1,
+    }),
+    null
+  );
+  assert.equal(
+    normalizePersistentStudentSession({
+      nationalId: '123456',
+      fullName: 'طالب جديد',
+      classId: 3,
+      sectionId: 1,
+    }),
+    null
+  );
+  assert.equal(
+    normalizePersistentStudentSession({
+      nationalId: '123456',
+      fullName: 'أحمد علي',
+      classId: 0,
+      sectionId: 1,
+    }),
+    null
+  );
+  const valid = normalizePersistentStudentSession({
+    nationalId: '123456',
+    fullName: 'أحمد علي',
+    classId: 3,
+    sectionId: 1,
+  });
+  assert.equal(valid?.fullName, 'أحمد علي');
 });
 
 test('computeSafeDeltaQueryCursor rewinds safely and resolveNextSyncCursor advances to newest document or remote timestamp', () => {

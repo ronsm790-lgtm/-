@@ -1,5 +1,4 @@
 import {
-  arrayUnion,
   collection,
   doc,
   query,
@@ -594,18 +593,6 @@ async function acquireAndPersistPushToken(params: {
         { merge: true }
       )
     ).catch(() => {});
-  }
-
-  if (params.role === 'student' && params.recipientKey) {
-    try {
-      await firestoreCommitOfflineSafe(
-        setDoc(
-          doc(db, 'students', String(params.recipientKey)),
-          { fcmTokens: arrayUnion(token) },
-          { merge: true }
-        )
-      );
-    } catch {}
   }
 
   return { hasRealFcmToken, token };

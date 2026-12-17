@@ -159,6 +159,25 @@ service cloud.firestore {
         data.isActive is bool;
     }
 
+    function isValidStudentPortalUser(data) {
+      return isValidPortalUser(data) &&
+        data.role == 'student' &&
+        data.nationalId is string && data.nationalId.size() >= 2 && data.nationalId.size() <= 64 &&
+        data.fullName != 'طالب' && data.fullName != 'طالب جديد' &&
+        data.classId is number && data.classId >= 1 &&
+        data.sectionId is number && data.sectionId >= 1;
+    }
+
+    function isValidStudentRecord(data) {
+      return data.keys().hasAll(['inquiryCode', 'fullName', 'classId', 'sectionId', 'isActive']) &&
+        data.inquiryCode is string && data.inquiryCode.size() >= 2 && data.inquiryCode.size() <= 64 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 200 &&
+        data.fullName != 'طالب' && data.fullName != 'طالب جديد' &&
+        data.classId is number && data.classId >= 1 &&
+        data.sectionId is number && data.sectionId >= 1 &&
+        data.isActive is bool;
+    }
+
     function isValidAccountChangeRequest(data) {
       return data.keys().hasAll([
           'id', 'nationalId', 'studentName', 'newGoogleUid',
@@ -817,7 +836,18 @@ service cloud.firestore {
 
     // Unified portal users registry (admins, assistants, teachers, students)
     match /users/{userId} {
-      allow get, list, create, update, delete: if isSignedIn();
+      allow get, list, delete: if isSignedIn();
+      allow create: if isSignedIn() && (
+        !userId.matches('^student_.*') || isValidStudentPortalUser(incoming())
+      );
+      allow update: if isSignedIn() && (
+        !userId.matches('^student_.*') || (
+          isValidPortalUser(incoming()) &&
+          incoming().role == 'student' &&
+          incoming().nationalId is string && incoming().nationalId.size() >= 2 &&
+          incoming().fullName != 'طالب' && incoming().fullName != 'طالب جديد'
+        )
+      );
     }
 
     // Student Google account change verification requests
@@ -1264,7 +1294,11 @@ service cloud.firestore {
       allow get, list, create, update, delete: if true;
     }
     match /students/{studentId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if true;
+      allow create: if isValidStudentRecord(incoming());
+      allow update: if isValidStudentRecord(incoming()) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['parentWhatsapp', 'updatedAt']);
+      allow delete: if true;
     }
     match /grades/{gradeId} {
       allow get, list, create, update, delete: if true;
