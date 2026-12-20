@@ -7,10 +7,12 @@ import {
   buildScheduleNotificationDraft,
   classifySchoolInquiry,
   countUnreadNotifications,
+  GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+  getGenericNotificationTitle,
   resolveNotificationNavigationTarget,
 } from './notificationRules.ts';
 
-test('grade and objection notification drafts enforce published visibility and route properly', () => {
+test('grade and objection notification drafts enforce published visibility, fixed generic titles, and route properly without leaking scores', () => {
   const unpublishedGrade = buildGradeNotificationDraft({
     studentNationalId: '199912345678',
     studentName: 'حسين علي',
@@ -41,6 +43,12 @@ test('grade and objection notification drafts enforce published visibility and r
   assert.equal(publishedGrade.category, 'grade_published');
   assert.equal(publishedGrade.navigationTarget, 'grades');
   assert.equal(publishedGrade.recipientKey, '199912345678');
+  assert.equal(publishedGrade.title, 'تم نشر درجتك');
+  assert.equal(publishedGrade.body, GENERIC_NOTIFICATION_PLACEHOLDER_BODY);
+  assert.equal(publishedGrade.title.includes('88'), false);
+  assert.equal(publishedGrade.body.includes('88'), false);
+  assert.equal(publishedGrade.title.includes('الرياضيات'), false);
+  assert.equal(publishedGrade.body.includes('الرياضيات'), false);
 
   const unresolvedObjection = buildObjectionNotificationDraft({
     studentNationalId: '199912345678',
@@ -74,10 +82,13 @@ test('grade and objection notification drafts enforce published visibility and r
   });
   assert.ok(publishedObjection);
   assert.equal(publishedObjection.category, 'objection_published');
-  assert.ok(publishedObjection.body.includes('92'));
+  assert.equal(publishedObjection.title, 'تم تحديث نتيجة الاعتراض');
+  assert.equal(publishedObjection.body, GENERIC_NOTIFICATION_PLACEHOLDER_BODY);
+  assert.equal(publishedObjection.body.includes('92'), false);
+  assert.equal(publishedObjection.body.includes('تصحيح الجمع'), false);
 });
 
-test('schedule notification draft scopes students to exact class/section and deep-links to schedules', () => {
+test('schedule notification draft scopes students to exact class/section, uses generic titles, and deep-links to schedules', () => {
   const sectionSchedNotif = buildScheduleNotificationDraft({
     scheduleKind: 'exam',
     action: 'postponed',
@@ -95,6 +106,9 @@ test('schedule notification draft scopes students to exact class/section and dee
   assert.deepEqual(sectionSchedNotif.targetKeys, ['section:3:2']);
   assert.equal(sectionSchedNotif.category, 'exam_postponed');
   assert.equal(sectionSchedNotif.navigationTarget, 'schedules');
+  assert.equal(sectionSchedNotif.title, 'تم تحديث جدول الامتحانات');
+  assert.equal(sectionSchedNotif.body, GENERIC_NOTIFICATION_PLACEHOLDER_BODY);
+  assert.equal(sectionSchedNotif.body.includes('2026-12-10'), false);
 
   const wholeClassWeeklyNotif = buildScheduleNotificationDraft({
     scheduleKind: 'weekly',
@@ -109,6 +123,7 @@ test('schedule notification draft scopes students to exact class/section and dee
   });
   assert.equal(wholeClassWeeklyNotif.recipientKey, 'class:1');
   assert.equal(wholeClassWeeklyNotif.category, 'schedule_published');
+  assert.equal(wholeClassWeeklyNotif.title, 'تم تحديث الجدول الدراسي');
 
   const resolved = resolveNotificationNavigationTarget(
     {
@@ -121,7 +136,7 @@ test('schedule notification draft scopes students to exact class/section and dee
   assert.equal(resolved.tab, 'schedules');
 });
 
-test('broadcast drafts, unread counter, and school inquiry classification work accurately', () => {
+test('broadcast drafts, getGenericNotificationTitle, unread counter, and school inquiry classification work accurately', () => {
   const bcast = buildBroadcastNotificationDraft({
     title: 'تبليغ مهم',
     body: 'يرجى إحضار الكتب',
@@ -131,6 +146,24 @@ test('broadcast drafts, unread counter, and school inquiry classification work a
     actorName: 'المدير',
   });
   assert.equal(bcast.recipientKey, 'section:1:1');
+  assert.equal(bcast.title, 'تم نشر إعلان أو تبليغ جديد');
+  assert.equal(bcast.body, GENERIC_NOTIFICATION_PLACEHOLDER_BODY);
+  assert.equal(bcast.title.includes('تبليغ مهم'), false);
+  assert.equal(bcast.body.includes('إحضار الكتب'), false);
+
+  assert.equal(
+    getGenericNotificationTitle({ category: 'announcement', navigationTarget: 'home' }),
+    'تم نشر إعلان أو تبليغ جديد'
+  );
+  assert.equal(
+    getGenericNotificationTitle({ category: 'inquiry_reply', navigationTarget: 'inquiries' }),
+    'لديك رسالة أو رد جديد'
+  );
+  assert.equal(
+    getGenericNotificationTitle({ category: 'attendance', navigationTarget: 'attendance' }),
+    'تم تحديث سجل الغيابات'
+  );
+
   assert.equal(countUnreadNotifications([{ isRead: false }, { isRead: true }, { isRead: false }]), 2);
 
   const scheduleReply = classifySchoolInquiry('متى موعد جدول الامتحانات؟', {
@@ -147,3 +180,4 @@ test('broadcast drafts, unread counter, and school inquiry classification work a
   });
   assert.equal(escalatedReply.shouldEscalate, true);
 });
+

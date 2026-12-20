@@ -522,7 +522,7 @@ export function ExamSeatingPrintCenter({
                       pageRefs.current[page.id] = el;
                     }}
                     dir="rtl"
-                    className={`print-sheet ${sheetClass} mx-auto border-2 border-[#0B1F3A] p-3 print:p-2 shadow-md bg-white text-black flex flex-col`}
+                    className={`print-a4-root print-dense-sheet print-sheet ${sheetClass} mx-auto border-2 border-[#0B1F3A] p-3 print:p-2 shadow-md bg-white text-black flex flex-col`}
                   >
                     <div className="border border-[#0B1F3A] p-2.5 print:p-1.5 flex-1 flex flex-col justify-between gap-2">
                       <div className="space-y-2">
@@ -534,15 +534,15 @@ export function ExamSeatingPrintCenter({
                           schoolName={settings.schoolName}
                           emblemUrl={settings.emblemUrl}
                           metaItems={[
-                            <span key="title" className="font-extrabold text-[#0B1F3A]">
+                            <span key="title" className="print-dense-text font-extrabold text-[#0B1F3A]">
                               {page.title}
                             </span>,
-                            <span key="sub" className="font-bold text-black">
+                            <span key="sub" className="print-dense-text font-bold text-black">
                               {page.subtitle}
                             </span>,
-                            <span key="year" className="font-semibold text-black">
+                            <span key="year" className="print-dense-text font-semibold text-black">
                               العام الدراسي:{' '}
-                              <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+                              <span dir="ltr" className="print-dense-number-sm font-bold tabular-nums whitespace-nowrap">
                                 {settings.academicYear}
                               </span>
                             </span>,
@@ -563,33 +563,33 @@ export function ExamSeatingPrintCenter({
                           <table className="w-full text-center border-collapse text-[11px]">
                             <thead>
                               <tr className="bg-[#0B1F3A] text-white">
-                                <th className="p-1.5 border border-black w-8">ت</th>
-                                <th className="p-1.5 border border-black">اسم الطالب الكامل</th>
-                                <th className="p-1.5 border border-black">الصف / الشعبة</th>
-                                <th className="p-1.5 border border-black">القاعة</th>
-                                <th className="p-1.5 border border-black">القطاع</th>
-                                <th className="p-1.5 border border-black">السرة</th>
-                                <th className="p-1.5 border border-black w-24">الرقم الامتحاني</th>
+                                <th className="print-dense-text p-1.5 border border-black w-8">ت</th>
+                                <th className="print-dense-text p-1.5 border border-black">اسم الطالب الكامل</th>
+                                <th className="print-dense-text p-1.5 border border-black">الصف / الشعبة</th>
+                                <th className="print-dense-text p-1.5 border border-black">القاعة</th>
+                                <th className="print-dense-text p-1.5 border border-black">القطاع</th>
+                                <th className="print-dense-text p-1.5 border border-black">السرة</th>
+                                <th className="print-dense-text p-1.5 border border-black w-24">الرقم الامتحاني</th>
                               </tr>
                             </thead>
                             <tbody>
                               {page.rosterRows.map((row, rIdx) => (
                                 <tr key={row.id} className="odd:bg-white even:bg-slate-50">
-                                  <td className="p-1.5 border border-black font-bold tabular-nums">
+                                  <td className="print-dense-number-sm p-1.5 border border-black font-bold tabular-nums">
                                     {rIdx + 1}
                                   </td>
-                                  <td className="p-1.5 border border-black font-extrabold text-right">
+                                  <td className="print-dense-text p-1.5 border border-black font-extrabold text-right">
                                     {row.studentFullName}
                                   </td>
-                                  <td className="p-1.5 border border-black">
+                                  <td className="print-dense-text p-1.5 border border-black">
                                     {row.className} / {row.sectionName}
                                   </td>
-                                  <td className="p-1.5 border border-black font-bold">
+                                  <td className="print-dense-text p-1.5 border border-black font-bold">
                                     {row.hallName}
                                   </td>
-                                  <td className="p-1.5 border border-black">{row.sectorName}</td>
-                                  <td className="p-1.5 border border-black">{row.columnName}</td>
-                                  <td className="p-1.5 border border-black font-mono font-extrabold tabular-nums">
+                                  <td className="print-dense-text p-1.5 border border-black">{row.sectorName}</td>
+                                  <td className="print-dense-text p-1.5 border border-black">{row.columnName}</td>
+                                  <td className="print-dense-number p-1.5 border border-black font-mono font-extrabold tabular-nums">
                                     {row.examSeatNumber || '—'}
                                   </td>
                                 </tr>
@@ -600,10 +600,10 @@ export function ExamSeatingPrintCenter({
                       </div>
 
                       <div className="pt-1.5 border-t border-[#0B1F3A] flex items-end justify-between gap-4">
-                        <div className="space-y-0.5 text-[10px] text-neutral-700 font-semibold">
-                          <p>{settings.footerText}</p>
-                          <p className="tabular-nums">
-                            تاريخ الطباعة: {new Date().toLocaleDateString('ar-IQ')}
+                        <div className="print-dense-footer space-y-0.5 text-[10px] text-neutral-700 font-semibold">
+                          <p className="print-dense-footer">{settings.footerText}</p>
+                          <p className="print-dense-footer tabular-nums">
+                            تاريخ الطباعة: <span className="print-dense-number-sm">{new Date().toLocaleDateString('ar-IQ')}</span>
                           </p>
                         </div>
                         <PrincipalSignature density="roster" />

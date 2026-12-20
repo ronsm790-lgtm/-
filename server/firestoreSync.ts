@@ -1294,7 +1294,13 @@ export async function syncStructureFromFirestore(db: Database.Database): Promise
             String(e.name),
             Number(e.display_order ?? 1),
             e.is_active !== 0 ? 1 : 0,
-            String(e.academic_year || '2026 - 2027')
+            String(
+              e.academic_year ||
+                (Array.isArray(parsed.years)
+                  ? parsed.years.find((yr: any) => Number(yr?.id) === yId)?.name
+                  : '') ||
+                ''
+            )
           );
         }
       }

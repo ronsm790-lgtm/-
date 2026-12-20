@@ -20,6 +20,10 @@ import {
   type FontSizeOption,
 } from '../lib/appearancePreferences.ts';
 import { useAppearance } from '../lib/appearanceContext.tsx';
+import {
+  isAcademicYearArchived,
+  resolveEffectiveSelectedYearId,
+} from '../lib/academicYearRules.ts';
 import type { AcademicYear, Announcement, SchoolSettings } from '../types/school.ts';
 
 interface AppearanceSidebarDrawerProps {
@@ -112,9 +116,16 @@ export function AppearanceSidebarDrawer({
     academicYearHandler && academicYearHandler.years.length > 0
       ? academicYearHandler.years
       : academicYears;
-  const effectiveSelectedYearId = academicYearHandler
+  const rawSelectedYearId = academicYearHandler
     ? academicYearHandler.selectedYearId
     : selectedYearId;
+  const effectiveSelectedYearId = resolveEffectiveSelectedYearId(
+    effectiveYears,
+    rawSelectedYearId
+  );
+  const effectiveSelectedYearObj =
+    effectiveYears.find((y) => y.id === effectiveSelectedYearId) ?? null;
+  const isSelectedYearArchived = isAcademicYearArchived(effectiveSelectedYearObj);
   const effectiveOnSelectYear = academicYearHandler
     ? academicYearHandler.onSelectYear
     : onSelectYear;
@@ -238,13 +249,18 @@ export function AppearanceSidebarDrawer({
               {effectiveYears.length > 0 ? (
                 effectiveYears.map((yr) => (
                   <option key={yr.id} value={yr.id}>
-                    {yr.name} {yr.isCurrent ? '(العام الحالي)' : ''}
+                    {yr.name} {yr.isCurrent ? '(العام الحالي)' : '(أرشيف - للعرض فقط)'}
                   </option>
                 ))
               ) : (
-                <option value="">{settings?.academicYear || '2025 - 2026'}</option>
+                <option value="">{settings?.academicYear || 'جاري تحميل الأعوام...'}</option>
               )}
             </select>
+            {isSelectedYearArchived && (
+              <p className="text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+                هذا العام مؤرشف (للعرض فقط).
+              </p>
+            )}
           </section>
 
           {/* 3. Background / Wallpaper Picker (Presets + Custom Upload) */}

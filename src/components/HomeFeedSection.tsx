@@ -91,6 +91,7 @@ interface HomeFeedSectionProps {
   sections?: Section[];
   weeklySchedules?: WeeklyScheduleEntry[];
   initialAnnouncements?: Announcement[];
+  readOnly?: boolean;
 }
 
 function formatArabicDateTime(isoOrDate: string): string {
@@ -114,8 +115,9 @@ export function HomeFeedSection({
   sections = [],
   weeklySchedules = [],
   initialAnnouncements = [],
+  readOnly = false,
 }: HomeFeedSectionProps) {
-  const canPublish = actor.kind === 'management' || actor.kind === 'teacher';
+  const canPublish = !readOnly && (actor.kind === 'management' || actor.kind === 'teacher');
   const cacheScopeKey =
     actor.kind === 'student'
       ? `student:${actor.nationalId}`
@@ -124,6 +126,12 @@ export function HomeFeedSection({
   const [announcements, setAnnouncements] = useState<Announcement[]>(initialAnnouncements);
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<'all' | HomePostCategory>('all');
   const [composerOpen, setComposerOpen] = useState(canPublish);
+
+  useEffect(() => {
+    if (readOnly) {
+      setComposerOpen(false);
+    }
+  }, [readOnly]);
 
   // Composer state
   const [category, setCategory] = useState<HomePostCategory>('إعلان');
@@ -190,6 +198,33 @@ export function HomeFeedSection({
     );
     return () => unsub();
   }, [cacheScopeKey, roleScope]);
+
+  useEffect(() => {
+    if (!initialAnnouncements || initialAnnouncements.length === 0) return;
+    setAnnouncements((prev) => {
+      const byId = new Map<number, Announcement>();
+      for (const item of prev) byId.set(item.id, item);
+      let changed = false;
+      for (const item of initialAnnouncements) {
+        const existing = byId.get(item.id);
+        if (
+          !existing ||
+          String(item.updatedAt || item.createdAt) > String(existing.updatedAt || existing.createdAt)
+        ) {
+          byId.set(item.id, item);
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      return Array.from(byId.values()).sort((a, b) => {
+        const dateA = String(a.createdAt || a.publishDate || '');
+        const dateB = String(b.createdAt || b.publishDate || '');
+        const cmp = dateB.localeCompare(dateA);
+        if (cmp !== 0) return cmp;
+        return Number(b.id || 0) - Number(a.id || 0);
+      });
+    });
+  }, [initialAnnouncements]);
 
   const allowedTeacherScopes = useMemo(() => {
     if (actor.kind !== 'teacher') return [];

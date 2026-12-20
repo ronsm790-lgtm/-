@@ -69,6 +69,8 @@ export interface GroupRosterRow {
   scoresBySubject: Record<number, { score: number | null; status: GradeStatus; notes: string }>;
 }
 
+export type GroupRosterMode = 'exam_all_subjects' | 'subject_multi_exams';
+
 export interface GroupExamRoster {
   schoolName: string;
   republicHeader: string;
@@ -77,8 +79,11 @@ export interface GroupExamRoster {
   academicYear: string;
   footerText: string;
   emblemUrl: string;
+  rosterMode?: GroupRosterMode;
   examId: number;
+  examIds?: number[];
   examName: string;
+  examLabel?: string;
   className: string;
   sectionLabel: string;
   includeAllSections: boolean;
@@ -1480,4 +1485,51 @@ export interface ExamHallSeatSlot {
   seatIndex: number;
   seatSlotKey: string;
 }
+
+// ============================================================================
+// PRINT TYPOGRAPHY & A4 FONT ISOLATION SETTINGS (إعدادات الطباعة والخطوط)
+// ============================================================================
+
+export type PrintFontPresetId =
+  | 'cairo'
+  | 'tajawal'
+  | 'ibm_plex_sans_arabic'
+  | 'noto_naskh_arabic'
+  | 'amiri'
+  | 'traditional_arabic'
+  | 'simplified_arabic'
+  | 'arial'
+  | 'times_new_roman'
+  | 'custom';
+
+export type PrintNumberFontMode = 'inherit_print' | 'tabular_sans' | 'mono_tabular';
+
+export type PrintCustomFontFormat = 'woff2' | 'ttf' | 'otf';
+
+export type PrintSettingsScopeMode = 'global' | 'per_year';
+
+export interface PrintTypographySettings {
+  fontPresetId: PrintFontPresetId;
+  customFontName: string;
+  customFontUrl: string;
+  customFontFormat: PrintCustomFontFormat;
+  headingSizePx: number;
+  textSizePx: number;
+  numberSizePx: number;
+  footerSizePx: number;
+  overallScale: number;
+  numberFontMode: PrintNumberFontMode;
+}
+
+export interface PrintTypographyDoc {
+  id: string;
+  scopeMode: PrintSettingsScopeMode;
+  academicYearId: number | null;
+  enabled: boolean;
+  settings: PrintTypographySettings;
+  updatedByUsername: string;
+  updatedByName: string;
+  updatedAt: string;
+}
+
 

@@ -31,6 +31,7 @@ import {
   getLocalBucketSync,
   getLocalKvSync,
   removeLocalBucket,
+  removeLocalKeysMatching,
   removeLocalKv,
   setLocalBucket,
   setLocalKv,
@@ -216,10 +217,90 @@ export function saveOfflineBootstrap(
 }
 
 export function loadOfflineBootstrap(yearId?: number | null): CachedBootstrapPayload | null {
-  return (
-    loadOfflineScopedData<CachedBootstrapPayload>(buildBootstrapCacheKey(yearId)) ??
-    loadOfflineScopedData<CachedBootstrapPayload>(buildBootstrapCacheKey(null))
-  );
+  if (yearId !== undefined && yearId !== null) {
+    return loadOfflineScopedData<CachedBootstrapPayload>(buildBootstrapCacheKey(yearId));
+  }
+  return loadOfflineScopedData<CachedBootstrapPayload>(buildBootstrapCacheKey(null));
+}
+
+export function purgeYearOfflineCaches(yearId: number): void {
+  if (!Number.isFinite(yearId)) return;
+  const yrStr = String(yearId);
+  removeLocalKeysMatching((key) => {
+    if (key === `${KEY_PREFIX}bootstrap:${yrStr}`) return true;
+    if (key === `${KEY_PREFIX}bootstrap:current`) return true;
+    if (key === `${KEY_PREFIX}admin_snapshot:${yrStr}`) return true;
+    if (key === `${KEY_PREFIX}admin_snapshot:current`) return true;
+    if (key === `all_grades_y${yrStr}`) return true;
+    if (key.startsWith(`${KEY_PREFIX}grades_sheet:${yrStr}:`)) return true;
+    if (key.startsWith(`${KEY_PREFIX}att_daily:${yrStr}:`)) return true;
+    if (key.startsWith(`${KEY_PREFIX}att_direct:${yrStr}:`)) return true;
+    if (key.startsWith(`${KEY_PREFIX}att_summary:${yrStr}:`)) return true;
+    if (key.startsWith(`${KEY_PREFIX}student_results:`) && (key.includes(`:${yrStr}:`) || key.includes(':cur:'))) return true;
+    if (key.startsWith(`${KEY_PREFIX}student_attendance:`) && (key.endsWith(`:${yrStr}`) || key.endsWith(':cur'))) return true;
+    if (key.startsWith('scoped_student:') && key.endsWith(`:${yrStr}`)) return true;
+    return false;
+  });
+  const cachedStudents = getLocalBucketSync<Student>('all_students_v1');
+  if (Array.isArray(cachedStudents)) {
+    const filtered = cachedStudents.filter((s) => Number(s.academicYearId) !== yearId);
+    if (filtered.length !== cachedStudents.length) {
+      setLocalBucket('all_students_v1', filtered);
+    }
+  }
+}
+
+export function pruneStaleYearsFromOfflineCaches(validYearIds: number[]): void {
+  if (!Array.isArray(validYearIds) || validYearIds.length === 0) return;
+  const validSet = new Set(validYearIds.map((id) => String(id)));
+  removeLocalKeysMatching((key) => {
+    if (key.startsWith(`${KEY_PREFIX}bootstrap:`)) {
+      const suffix = key.slice(`${KEY_PREFIX}bootstrap:`.length);
+      if (suffix !== 'current' && !validSet.has(suffix)) return true;
+    }
+    if (key.startsWith(`${KEY_PREFIX}admin_snapshot:`)) {
+      const suffix = key.slice(`${KEY_PREFIX}admin_snapshot:`.length);
+      if (suffix !== 'current' && !validSet.has(suffix)) return true;
+    }
+    if (key.startsWith('all_grades_y')) {
+      const suffix = key.slice('all_grades_y'.length);
+      if (!validSet.has(suffix)) return true;
+    }
+    if (key.startsWith('scoped_student:')) {
+      const parts = key.split(':');
+      const yr = parts[parts.length - 1];
+      if (yr && yr !== 'any' && !validSet.has(yr)) return true;
+    }
+    for (const prefix of [
+      `${KEY_PREFIX}grades_sheet:`,
+      `${KEY_PREFIX}att_daily:`,
+      `${KEY_PREFIX}att_direct:`,
+      `${KEY_PREFIX}att_summary:`,
+    ]) {
+      if (key.startsWith(prefix)) {
+        const yr = key.slice(prefix.length).split(':')[0];
+        if (yr && yr !== 'cur' && !validSet.has(yr)) return true;
+      }
+    }
+    if (key.startsWith(`${KEY_PREFIX}student_results:`)) {
+      const parts = key.slice(`${KEY_PREFIX}student_results:`.length).split(':');
+      const yr = parts[1];
+      if (yr && yr !== 'cur' && !validSet.has(yr)) return true;
+    }
+    if (key.startsWith(`${KEY_PREFIX}student_attendance:`)) {
+      const parts = key.slice(`${KEY_PREFIX}student_attendance:`.length).split(':');
+      const yr = parts[1];
+      if (yr && yr !== 'cur' && !validSet.has(yr)) return true;
+    }
+    return false;
+  });
+  const cachedStudents = getLocalBucketSync<Student>('all_students_v1');
+  if (Array.isArray(cachedStudents)) {
+    const filtered = cachedStudents.filter((s) => validSet.has(String(s.academicYearId)));
+    if (filtered.length !== cachedStudents.length) {
+      setLocalBucket('all_students_v1', filtered);
+    }
+  }
 }
 
 const ADMIN_SESSION_CACHE_KEY = `${KEY_PREFIX}admin_session`;

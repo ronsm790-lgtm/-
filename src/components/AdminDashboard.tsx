@@ -24,6 +24,7 @@ import {
   CircleCheck,
   WifiOff,
   Activity,
+  Printer,
 } from "lucide-react";
 import {
   ADMINISTRATION_SUBSECTION_META,
@@ -54,7 +55,12 @@ import {
   getGoogleDriveToken,
 } from "../lib/firebase.ts";
 import {
+  getAcademicYearPermissions,
+  resolveEffectiveSelectedYearId,
+} from "../lib/academicYearRules.ts";
+import {
   loadOfflineAdminSnapshot,
+  pruneStaleYearsFromOfflineCaches,
   saveOfflineAdminSnapshot,
 } from "../lib/offlineCache.ts";
 import {
@@ -95,7 +101,9 @@ import { TeachersAndUsersTab } from "./admin/TeachersAndUsersTab.tsx";
 import { HomeFeedSection } from "./HomeFeedSection.tsx";
 import { PrivateInquiryCenter } from "./PrivateInquiryCenter.tsx";
 import { NotificationsCenterDrawer } from "./NotificationsCenterDrawer.tsx";
+import { PrintSettingsTab } from "./admin/PrintSettingsTab.tsx";
 import { useAppearance } from "../lib/appearanceContext.tsx";
+import { usePrintSettings } from "../lib/printSettingsContext.tsx";
 import { UndoProvider } from "../lib/undoManager.tsx";
 import type {
   AdminUser,
@@ -123,6 +131,7 @@ var MAIN_SECTION_ICONS = {
 };
 var ADMIN_SUBSECTION_ICONS = {
 	general_settings: Settings,
+	print_settings: Printer,
 	school_structure: BookOpen,
 	teachers_staff: GraduationCap,
 	admins_permissions: UserCog,
@@ -131,6 +140,7 @@ var ADMIN_SUBSECTION_ICONS = {
 };
 function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdated, onPublicDataChanged, onLogout, onViewPublic }) {
 	const { setNotificationsHandler, setAcademicYearHandler } = useAppearance();
+	const { setOverrideAcademicYearId } = usePrintSettings();
 	const isOwner = admin.role === "owner";
 	const isTeacher = admin.role === "teacher";
 	const isManager = admin.role === "owner" || admin.role === "supervisor";
@@ -211,8 +221,10 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			const yrsRes = await apiFetch("/api/admin/academic-years");
 			if (epoch !== getLocalCacheEpoch()) return;
 			setAcademicYears(yrsRes.academicYears);
-			const effectiveYearId = overrideYearId !== void 0 ? overrideYearId : selectedYearId ?? yrsRes.currentYear?.id ?? yrsRes.academicYears[0]?.id ?? null;
-			if (effectiveYearId && effectiveYearId !== selectedYearId) {
+			void pruneStaleYearsFromOfflineCaches((yrsRes.academicYears || []).map((y) => y.id));
+			const requestedYear = overrideYearId !== void 0 ? overrideYearId : selectedYearId;
+			const effectiveYearId = resolveEffectiveSelectedYearId(yrsRes.academicYears, requestedYear);
+			if (effectiveYearId !== selectedYearId) {
 				lastLoadedYearRef.current = effectiveYearId;
 				setSelectedYearId(effectiveYearId);
 			}
@@ -334,12 +346,21 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		};
 		refreshInquiryCount();
 		let prevInqTs = "";
+		let prevStructTs = "";
+		let prevSettingsTs = "";
 		const unsubMetaInq = subscribeToSyncMeta((meta) => {
 			const nextInqTs = meta.sections?.inquiries || "";
 			if (nextInqTs && nextInqTs !== prevInqTs) {
 				if (prevInqTs) refreshInquiryCount();
 				prevInqTs = nextInqTs;
 			}
+			const nextStructTs = meta.sections?.structure || "";
+			const nextSettingsTs = meta.sections?.settings || "";
+			if ((nextStructTs && prevStructTs && nextStructTs !== prevStructTs) || (nextSettingsTs && prevSettingsTs && nextSettingsTs !== prevSettingsTs)) {
+				loadAllRef.current();
+			}
+			if (nextStructTs) prevStructTs = nextStructTs;
+			if (nextSettingsTs) prevSettingsTs = nextSettingsTs;
 		});
 		window.addEventListener("almuntadhar_private_inquiries_changed", refreshInquiryCount);
 		return () => {
@@ -608,7 +629,13 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			setCloudActionBusy(false);
 		}
 	};
-	const selectedYearObj = academicYears.find((y) => y.id === selectedYearId) ?? academicYears.find((y) => y.isCurrent) ?? academicYears[0] ?? null;
+	const effectiveYearId = resolveEffectiveSelectedYearId(academicYears, selectedYearId);
+	const selectedYearObj = academicYears.find((y) => y.id === effectiveYearId) ?? null;
+	const yearPermissions = getAcademicYearPermissions({
+		year: selectedYearObj,
+		role: admin.role
+	});
+	const isArchivedTeacherView = Boolean(isTeacher && yearPermissions.isReadOnly && selectedYearObj);
 	const unreadNotificationsCount = (0, useMemo)(() => countUnreadNotifications(notifications), [notifications]);
 	(0, useEffect)(() => {
 		setNotificationsHandler({
@@ -625,6 +652,10 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		});
 		return () => setAcademicYearHandler(null);
 	}, [setAcademicYearHandler, academicYears, selectedYearId]);
+	(0, useEffect)(() => {
+		setOverrideAcademicYearId(effectiveYearId);
+		return () => setOverrideAcademicYearId(void 0);
+	}, [effectiveYearId, setOverrideAcademicYearId]);
 	const selectMainSection = (0, useCallback)((section) => {
 		if (!canAccessMainSection(admin, section)) return;
 		setActiveSection(section);
@@ -1008,6 +1039,22 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 							children: [/* @__PURE__ */ _jsx(RefreshCw, { className: `w-3.5 h-3.5 ${syncingQueue ? "animate-spin" : ""}` }), /* @__PURE__ */ _jsx("span", { children: syncingQueue ? "جاري المزامنة..." : "مزامنة الآن" })]
 						})]
 					}),
+					isArchivedTeacherView && /* @__PURE__ */ _jsxs("div", {
+						role: "status",
+						"data-testid": "teacher-archived-year-banner",
+						className: "no-print mx-4 sm:mx-6 lg:mx-8 mt-4 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-amber-950 dark:text-amber-200",
+						children: [/* @__PURE__ */ _jsxs("div", {
+							className: "flex items-center gap-2.5",
+							children: [/* @__PURE__ */ _jsx(ShieldCheck, { className: "w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" }), /* @__PURE__ */ _jsxs("span", { children: [
+								/* @__PURE__ */ _jsxs("strong", { children: [
+									"عام دراسي مؤرشف (",
+									selectedYearObj?.name,
+									") — للعرض فقط:"
+								] }),
+								" يمكنك الاطلاع على درجات وسجلات وتقييمات هذا العام، بينما الإضافة والتعديل والنشر والرد متاحة في العام الحالي فقط."
+							] })]
+						})]
+					}),
 					/* @__PURE__ */ _jsxs("main", {
 						className: "p-4 sm:p-6 lg:p-8 flex-1 print:p-0 pb-24 lg:pb-10",
 						children: [
@@ -1030,7 +1077,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 									}), /* @__PURE__ */ _jsx("div", {
 										role: "tablist",
 										"aria-label": "أقسام الإدارة الفرعية",
-										className: "grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800",
+										className: "grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800",
 										children: visibleAdminSubsections.map((sub) => {
 											const SubIcon = ADMIN_SUBSECTION_ICONS[sub.id];
 											const isSubActive = !showOverviewSummary && adminSubTab === sub.id;
@@ -1076,6 +1123,12 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 											handleDataChanged();
 											loadAll();
 										}
+									}),
+									adminSubTab === "print_settings" && canAccessAdminSubsection(admin, "print_settings") && /* @__PURE__ */ _jsx(PrintSettingsTab, {
+										admin,
+										settings,
+										academicYears,
+										selectedYearId: effectiveYearId
 									}),
 									adminSubTab === "school_structure" && canAccessAdminSubsection(admin, "school_structure") && /* @__PURE__ */ _jsx(StructureTab, {
 										classes,
@@ -1153,6 +1206,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								settings,
 								selectedYearId,
 								selectedYear: selectedYearObj,
+								isReadOnlyArchiveYear: isArchivedTeacherView,
 								syncVersion,
 								initialSubTab: gradesSubTab,
 								pendingObjectionsCount,
@@ -1178,7 +1232,8 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								classes,
 								sections,
 								weeklySchedules,
-								initialAnnouncements: announcements
+								initialAnnouncements: announcements,
+								readOnly: isArchivedTeacherView
 							}),
 							activeSection === "inquiries" && canAccessMainSection(admin, "inquiries") && /* @__PURE__ */ _jsx(PrivateInquiryCenter, {
 								viewerRole: admin.role,
@@ -1191,6 +1246,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								sections,
 								subjects,
 								weeklySchedules,
+								readOnly: isArchivedTeacherView,
 								onOpenCountChanged: setOpenInquiriesCount
 							})
 						]

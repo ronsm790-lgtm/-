@@ -38,6 +38,10 @@ import {
   validateApprovedStudentCandidate,
 } from './pwaAuthRules.ts';
 import {
+  deriveDynamicAcademicYearLabel,
+  resolveDefaultAcademicYear,
+} from './academicYearRules.ts';
+import {
   getLocalBucketSync,
   getLocalCacheEpoch,
   getLocalKvSync,
@@ -104,7 +108,7 @@ export const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   republicHeader: 'جمهورية العراق',
   ministryHeader: 'وزارة التربية',
   directorate: 'المديرية العامة لتربية واسط',
-  academicYear: '2025 - 2026',
+  academicYear: '',
   contactInfo: 'محافظة واسط — جمهورية العراق · البريد الرسمي لإدارة الامتحانات',
   footerText:
     'هذا الكشف صادر إلكترونياً عن اللجنة الامتحانية وإدارة إعدادية المنتظر للبنين، ولا يعتد بالنسخ المعدلة يدوياً.',
@@ -221,10 +225,11 @@ export function getDefaultCurriculumForClassName(className: string): string[] {
 
 export function buildDefaultStructure(): StoredStructure {
   const now = new Date().toISOString();
+  const dynamicYearLabel = deriveDynamicAcademicYearLabel();
   const years: AcademicYear[] = [
     {
       id: 1,
-      name: '2025 - 2026',
+      name: dynamicYearLabel,
       isCurrent: true,
       isActive: true,
       grade6MaxFailSubjects: 3,
@@ -302,7 +307,7 @@ export function buildDefaultStructure(): StoredStructure {
     name,
     displayOrder: idx + 1,
     isActive: true,
-    academicYear: '2025 - 2026',
+    academicYear: dynamicYearLabel,
     createdAt: now,
   }));
 
@@ -557,7 +562,20 @@ export function resolveYearFromStructure(
     const found = structure.years.find((y) => y.id === num);
     if (found) return found;
   }
-  return structure.years.find((y) => y.isCurrent) ?? structure.years[0];
+  return resolveDefaultAcademicYear(structure.years) ?? structure.years[0];
+}
+
+export function isYearCurrentInStructure(
+  structure: StoredStructure | null | undefined,
+  yearId?: number | null
+): boolean {
+  if (!structure || !Array.isArray(structure.years) || structure.years.length === 0) {
+    return true;
+  }
+  if (!yearId) return true;
+  const yr = structure.years.find((y) => y.id === yearId);
+  if (!yr) return true;
+  return yr.isCurrent === true;
 }
 
 // ============================================================================
@@ -1634,6 +1652,10 @@ export async function getSingleStudentFromFirestore(
         if (exact) {
           return saveMatch(exact);
         }
+        // Online authoritative query succeeded and returned zero records for this yearId:
+        // remove any stale cache for this year instead of serving outdated year data.
+        removeLocalKv(bucketKey);
+        return null;
       }
     }
   }
@@ -1792,23 +1814,31 @@ export async function upsertStudentDocInFirestore(params: {
     }
   }
 
-  await setDoc(
-    doc(db, 'users', `student_${code}`),
-    {
-      id: `student_${code}`,
-      role: 'student',
-      fullName: docPayload.fullName,
-      nationalId: code,
-      classId: params.classId,
-      className: clsName,
-      sectionId: params.sectionId,
-      sectionName: secName,
-      ...(cleanWhatsapp !== undefined ? { parentWhatsapp: cleanWhatsapp } : {}),
-      isActive: params.isActive,
-      updatedAt: now,
-    },
-    { merge: true }
-  ).catch(() => {});
+  const currentYearObj = resolveDefaultAcademicYear(stStruct.years);
+  const isTargetCurrentYear = !currentYearObj || currentYearObj.id === params.academicYearId;
+  const existingUserSnap = isTargetCurrentYear
+    ? null
+    : await resilientGetDoc(doc(db, 'users', `student_${code}`)).catch(() => null);
+
+  if (isTargetCurrentYear || !existingUserSnap?.exists()) {
+    await setDoc(
+      doc(db, 'users', `student_${code}`),
+      {
+        id: `student_${code}`,
+        role: 'student',
+        fullName: docPayload.fullName,
+        nationalId: code,
+        classId: params.classId,
+        className: clsName,
+        sectionId: params.sectionId,
+        sectionName: secName,
+        ...(cleanWhatsapp !== undefined ? { parentWhatsapp: cleanWhatsapp } : {}),
+        isActive: params.isActive,
+        updatedAt: now,
+      },
+      { merge: true }
+    ).catch(() => {});
+  }
 
   const normalized = normalizeStudentDoc(targetDocId, docPayload, stStruct);
   if (!normalized) {

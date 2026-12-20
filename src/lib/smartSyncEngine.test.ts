@@ -258,3 +258,28 @@ test('computeSafeDeltaQueryCursor rewinds safely and resolveNextSyncCursor advan
     '2026-12-12T10:05:00.000Z'
   );
 });
+
+test('filterAnnouncementsForRoleScope preserves student posts matched via audienceTargets or omitted status', () => {
+  const posts: Announcement[] = [
+    makeAnnouncement({
+      id: 10,
+      status: undefined as unknown as Announcement['status'],
+      audienceMode: 'section',
+      audienceTargetKeys: [],
+      audienceTargets: [{ classId: 3, className: 'السادس العلمي', sectionId: 2, sectionName: 'ب' }],
+    }),
+    makeAnnouncement({
+      id: 11,
+      audienceMode: 'section',
+      audienceTargetKeys: [],
+      audienceTargets: [{ classId: 3, className: 'السادس العلمي', sectionId: 1, sectionName: 'أ' }],
+    }),
+  ];
+
+  const visible = filterAnnouncementsForRoleScope(posts, {
+    role: 'student',
+    student: { inquiryCode: '11223344', classId: 3, sectionId: 2 },
+  });
+  assert.deepEqual(visible.map((p) => p.id), [10]);
+});
+

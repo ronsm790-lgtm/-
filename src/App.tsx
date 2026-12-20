@@ -9,6 +9,7 @@ import { PublicPortal } from './components/PublicPortal.tsx';
 import { OfflineStatusPill } from './components/PwaStatusAndInstall.tsx';
 import { StudentDashboard } from './components/StudentDashboard.tsx';
 import { AppearanceProvider, useAppearance } from './lib/appearanceContext.tsx';
+import { PrintSettingsProvider } from './lib/printSettingsContext.tsx';
 import {
   HOME_BACKGROUND_PRESETS,
   resolveBackgroundStyle,
@@ -30,11 +31,13 @@ import {
   clearAllLocalRoleCaches,
   hydrateLocalDbCache,
 } from './lib/localDbCache.ts';
-import { resetInMemorySyncMeta } from './lib/syncMetaService.ts';
+import { resetInMemorySyncMeta, subscribeToSyncMeta } from './lib/syncMetaService.ts';
+import { resolveEffectiveSelectedYearId } from './lib/academicYearRules.ts';
 import {
   clearOfflineAdminSession,
   loadOfflineAdminSession,
   loadOfflineBootstrap,
+  pruneStaleYearsFromOfflineCaches,
   saveOfflineAdminSession,
   saveOfflineBootstrap,
 } from './lib/offlineCache.ts';
@@ -58,7 +61,7 @@ const DEFAULT_SETTINGS: SchoolSettings = {
   republicHeader: 'جمهورية العراق',
   ministryHeader: 'وزارة التربية',
   directorate: 'المديرية العامة لتربية واسط',
-  academicYear: '2025 - 2026',
+  academicYear: '',
   contactInfo: '',
   footerText: '',
   printNote: 'معتمد للطباعة الرسمية على ورق A4',
@@ -85,6 +88,7 @@ function AppShell() {
   );
   const [bootLoading, setBootLoading] = useState(true);
 
+  const selectedYearIdRef = useRef<number | null>(null);
   const applyBootstrapPayload = useCallback(
     (data: {
       settings?: Partial<SchoolSettings>;
@@ -93,13 +97,33 @@ function AppShell() {
       exams?: Exam[];
       announcements?: Announcement[];
     }) => {
-      if (data?.settings) {
-        setSettings((prev) => ({ ...prev, ...data.settings }));
+      let resolvedYearName: string | undefined;
+      if (Array.isArray(data?.academicYears)) {
+        setAcademicYears(data.academicYears);
+        if (data.academicYears.length > 0) {
+          pruneStaleYearsFromOfflineCaches(data.academicYears.map((y) => y.id));
+        }
+        const effectiveId = resolveEffectiveSelectedYearId(
+          data.academicYears,
+          data.selectedYear?.id ?? selectedYearIdRef.current
+        );
+        setSelectedYearId(effectiveId);
+        selectedYearIdRef.current = effectiveId;
+        resolvedYearName = data.academicYears.find((y) => y.id === effectiveId)?.name;
+      } else if (data?.selectedYear) {
+        setSelectedYearId(data.selectedYear.id);
+        selectedYearIdRef.current = data.selectedYear.id;
+        resolvedYearName = data.selectedYear.name;
+      }
+      if (data?.settings || resolvedYearName) {
+        setSettings((prev) => ({
+          ...prev,
+          ...(data?.settings ?? {}),
+          ...(resolvedYearName ? { academicYear: resolvedYearName } : {}),
+        }));
       }
       if (Array.isArray(data?.exams)) setExams(data.exams);
       if (Array.isArray(data?.announcements)) setAnnouncements(data.announcements);
-      if (Array.isArray(data?.academicYears)) setAcademicYears(data.academicYears);
-      if (data?.selectedYear) setSelectedYearId(data.selectedYear.id);
     },
     []
   );
@@ -248,15 +272,32 @@ function AppShell() {
   const handleSelectPublicYear = useCallback(
     async (yearId: number) => {
       setSelectedYearId(yearId);
+      selectedYearIdRef.current = yearId;
       await loadPublicBootstrap(yearId);
     },
     [loadPublicBootstrap]
   );
 
-  const selectedYearIdRef = useRef(selectedYearId);
   selectedYearIdRef.current = selectedYearId;
   const adminRef = useRef(admin);
   adminRef.current = admin;
+
+  useEffect(() => {
+    let lastStructureTs = '';
+    let lastSettingsTs = '';
+    const unsubMeta = subscribeToSyncMeta((meta) => {
+      const nextStructureTs = meta.sections?.structure || '';
+      const nextSettingsTs = meta.sections?.settings || '';
+      const structureChanged = Boolean(lastStructureTs && nextStructureTs !== lastStructureTs);
+      const settingsChanged = Boolean(lastSettingsTs && nextSettingsTs !== lastSettingsTs);
+      if (nextStructureTs) lastStructureTs = nextStructureTs;
+      if (nextSettingsTs) lastSettingsTs = nextSettingsTs;
+      if (structureChanged || settingsChanged) {
+        void loadPublicBootstrap(selectedYearIdRef.current);
+      }
+    });
+    return () => unsubMeta();
+  }, [loadPublicBootstrap]);
 
   const handlePublicDataChanged = useCallback(() => {
     void loadPublicBootstrap(selectedYearIdRef.current);
@@ -356,99 +397,101 @@ function AppShell() {
 
   return (
     <ErrorBoundary>
-      <div
-        dir="rtl"
-        style={rootBgInline}
-        className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#071224] text-[#0F172A] dark:text-slate-100 transition-colors pb-[env(safe-area-inset-bottom,0px)] print:pb-0"
-      >
-        <Navbar
-          settings={settings}
-          admin={admin}
-          studentSession={studentSession}
-          currentView={view}
-          onNavigate={handleNavigate}
-          onStudentLogout={() => void handleStudentLogout()}
-        />
-
-        {bootLoading && !isStudentSuperAppActive ? (
-          <div className="flex-1 flex items-center justify-center p-12 text-sm text-slate-600">
-            جاري تهيئة البوابة المدرسية...
-          </div>
-        ) : view === 'login' && !admin ? (
-          <AdminLogin
-            settings={settings}
-            onSuccess={(loggedAdmin) => {
-              saveOfflineAdminSession(loggedAdmin, getAdminSessionToken());
-              setAdmin(loggedAdmin);
-              setView('admin');
-            }}
-            onBack={() => handleNavigate('public')}
-          />
-        ) : view === 'admin' && admin ? (
-          <AdminDashboard
-            admin={admin}
-            settings={settings}
-            onAdminUpdated={handleAdminUpdated}
-            onSettingsUpdated={setSettings}
-            onPublicDataChanged={handlePublicDataChanged}
-            onLogout={handleLogout}
-            onViewPublic={handleViewPublic}
-          />
-        ) : isStudentSuperAppActive && studentSession ? (
-          <StudentDashboard
-            session={studentSession}
-            settings={settings}
-            exams={exams}
-            academicYears={academicYears}
-            selectedYearId={selectedYearId}
-            announcements={announcements}
-            onSelectYear={handleSelectPublicYear}
-            onSessionUpdated={(next) => {
-              saveStoredStudentSession(next);
-              setStudentSession(next);
-            }}
-            onLogout={() => void handleStudentLogout()}
-          />
-        ) : (
-          <PublicPortal
-            settings={settings}
-            exams={exams}
-            academicYears={academicYears}
-            selectedYearId={selectedYearId}
-            onSelectYear={handleSelectPublicYear}
-            announcements={announcements}
-            onRefreshBootstrap={() => loadPublicBootstrap(selectedYearId)}
-            onSettingsUpdated={setSettings}
-            onGoLogin={() => handleNavigate(admin ? 'admin' : 'login')}
-            onStudentLogin={handleStudentLogin}
-            onAdminLogin={(loggedAdmin) => {
-              saveOfflineAdminSession(loggedAdmin, getAdminSessionToken());
-              setAdmin(loggedAdmin);
-              setView('admin');
-              if (!window.location.pathname.startsWith('/admin')) {
-                window.history.pushState(null, '', '/admin');
-              }
-            }}
-          />
-        )}
-
-        {view !== 'admin' && !isStudentSuperAppActive && (
-          <Footer
+      <PrintSettingsProvider academicYearId={selectedYearId}>
+        <div
+          dir="rtl"
+          style={rootBgInline}
+          className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#071224] text-[#0F172A] dark:text-slate-100 transition-colors pb-[env(safe-area-inset-bottom,0px)] print:pb-0"
+        >
+          <Navbar
             settings={settings}
             admin={admin}
+            studentSession={studentSession}
+            currentView={view}
             onNavigate={handleNavigate}
+            onStudentLogout={() => void handleStudentLogout()}
           />
-        )}
 
-        <AppearanceSidebarDrawer
-          settings={settings}
-          academicYears={academicYears}
-          selectedYearId={selectedYearId}
-          onSelectYear={handleSelectPublicYear}
-          announcements={announcements}
-        />
-        <OfflineStatusPill />
-      </div>
+          {bootLoading && !isStudentSuperAppActive ? (
+            <div className="flex-1 flex items-center justify-center p-12 text-sm text-slate-600">
+              جاري تهيئة البوابة المدرسية...
+            </div>
+          ) : view === 'login' && !admin ? (
+            <AdminLogin
+              settings={settings}
+              onSuccess={(loggedAdmin) => {
+                saveOfflineAdminSession(loggedAdmin, getAdminSessionToken());
+                setAdmin(loggedAdmin);
+                setView('admin');
+              }}
+              onBack={() => handleNavigate('public')}
+            />
+          ) : view === 'admin' && admin ? (
+            <AdminDashboard
+              admin={admin}
+              settings={settings}
+              onAdminUpdated={handleAdminUpdated}
+              onSettingsUpdated={setSettings}
+              onPublicDataChanged={handlePublicDataChanged}
+              onLogout={handleLogout}
+              onViewPublic={handleViewPublic}
+            />
+          ) : isStudentSuperAppActive && studentSession ? (
+            <StudentDashboard
+              session={studentSession}
+              settings={settings}
+              exams={exams}
+              academicYears={academicYears}
+              selectedYearId={selectedYearId}
+              announcements={announcements}
+              onSelectYear={handleSelectPublicYear}
+              onSessionUpdated={(next) => {
+                saveStoredStudentSession(next);
+                setStudentSession(next);
+              }}
+              onLogout={() => void handleStudentLogout()}
+            />
+          ) : (
+            <PublicPortal
+              settings={settings}
+              exams={exams}
+              academicYears={academicYears}
+              selectedYearId={selectedYearId}
+              onSelectYear={handleSelectPublicYear}
+              announcements={announcements}
+              onRefreshBootstrap={() => loadPublicBootstrap(selectedYearId)}
+              onSettingsUpdated={setSettings}
+              onGoLogin={() => handleNavigate(admin ? 'admin' : 'login')}
+              onStudentLogin={handleStudentLogin}
+              onAdminLogin={(loggedAdmin) => {
+                saveOfflineAdminSession(loggedAdmin, getAdminSessionToken());
+                setAdmin(loggedAdmin);
+                setView('admin');
+                if (!window.location.pathname.startsWith('/admin')) {
+                  window.history.pushState(null, '', '/admin');
+                }
+              }}
+            />
+          )}
+
+          {view !== 'admin' && !isStudentSuperAppActive && (
+            <Footer
+              settings={settings}
+              admin={admin}
+              onNavigate={handleNavigate}
+            />
+          )}
+
+          <AppearanceSidebarDrawer
+            settings={settings}
+            academicYears={academicYears}
+            selectedYearId={selectedYearId}
+            onSelectYear={handleSelectPublicYear}
+            announcements={announcements}
+          />
+          <OfflineStatusPill />
+        </div>
+      </PrintSettingsProvider>
     </ErrorBoundary>
   );
 }

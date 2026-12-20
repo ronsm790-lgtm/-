@@ -46,6 +46,7 @@ interface GradesHubTabProps {
   settings?: SchoolSettings;
   selectedYearId: number | null;
   selectedYear: AcademicYear | null;
+  isReadOnlyArchiveYear?: boolean;
   syncVersion?: number;
   initialSubTab?: GradesHubSubTab;
   pendingObjectionsCount?: number;
@@ -64,6 +65,7 @@ export function GradesHubTab({
   settings,
   selectedYearId,
   selectedYear,
+  isReadOnlyArchiveYear = false,
   syncVersion = 0,
   initialSubTab,
   pendingObjectionsCount = 0,
@@ -72,8 +74,13 @@ export function GradesHubTab({
   onChanged,
 }: GradesHubTabProps) {
   const isTeacher = currentAdmin.role === 'teacher';
-  const canEditGrades = currentAdmin.role === 'owner' || currentAdmin.permissions.manageGrades;
-  const canPublishGrades = currentAdmin.role === 'owner' || currentAdmin.permissions.publishGrades;
+  const teacherArchiveReadOnly = isTeacher && Boolean(isReadOnlyArchiveYear);
+  const canEditGrades =
+    !teacherArchiveReadOnly &&
+    (currentAdmin.role === 'owner' || currentAdmin.permissions.manageGrades);
+  const canPublishGrades =
+    !teacherArchiveReadOnly &&
+    (currentAdmin.role === 'owner' || currentAdmin.permissions.publishGrades);
   const canManageControl =
     !isTeacher &&
     (currentAdmin.role === 'owner' ||
@@ -87,27 +94,39 @@ export function GradesHubTab({
       currentAdmin.permissions.manageGrades);
 
   const defaultTab: GradesHubSubTab = isTeacher
-    ? initialSubTab === 'voice' || initialSubTab === 'daily_evaluation'
-      ? initialSubTab
-      : 'grades'
+    ? initialSubTab === 'daily_evaluation'
+      ? 'daily_evaluation'
+      : initialSubTab === 'group_results'
+        ? 'group_results'
+        : initialSubTab === 'voice' && !teacherArchiveReadOnly
+          ? 'voice'
+          : 'grades'
     : initialSubTab || (canManageControl ? 'control' : 'grades');
 
   const [subTab, setSubTab] = useState<GradesHubSubTab>(defaultTab);
 
   useEffect(() => {
+    if (teacherArchiveReadOnly && subTab === 'voice') {
+      setSubTab('grades');
+    }
+  }, [teacherArchiveReadOnly, subTab]);
+
+  useEffect(() => {
     if (initialSubTab) {
       if (
         isTeacher &&
-        initialSubTab !== 'grades' &&
-        initialSubTab !== 'daily_evaluation' &&
-        initialSubTab !== 'voice'
+        ((initialSubTab !== 'grades' &&
+          initialSubTab !== 'daily_evaluation' &&
+          initialSubTab !== 'group_results' &&
+          initialSubTab !== 'voice') ||
+          (teacherArchiveReadOnly && initialSubTab === 'voice'))
       ) {
         setSubTab('grades');
       } else {
         setSubTab(initialSubTab);
       }
     }
-  }, [initialSubTab, isTeacher]);
+  }, [initialSubTab, isTeacher, teacherArchiveReadOnly]);
 
   const handleSelectSubTab = (next: GradesHubSubTab) => {
     setSubTab(next);
@@ -143,13 +162,13 @@ export function GradesHubTab({
       id: 'voice',
       label: 'الإدخال الصوتي',
       icon: Mic,
-      visible: canEditGrades || isTeacher,
+      visible: !teacherArchiveReadOnly && (canEditGrades || isTeacher),
     },
     {
       id: 'group_results',
-      label: 'قوائم الطلاب والبطاقات',
+      label: isTeacher ? 'قوائم النتائج والطباعة' : 'قوائم الطلاب والبطاقات',
       icon: Layers,
-      visible: !isTeacher,
+      visible: true,
     },
     {
       id: 'exam_seating',
@@ -251,10 +270,11 @@ export function GradesHubTab({
           students={students}
           selectedYearId={selectedYearId}
           selectedYearLabel={selectedYear?.name}
+          readOnly={teacherArchiveReadOnly}
         />
       )}
 
-      {subTab === 'voice' && (
+      {subTab === 'voice' && !teacherArchiveReadOnly && (
         <VoiceGradeWorkspace
           currentAdmin={currentAdmin}
           classes={classes}
@@ -267,8 +287,9 @@ export function GradesHubTab({
         />
       )}
 
-      {subTab === 'group_results' && !isTeacher && (
+      {subTab === 'group_results' && (
         <GroupResultsTab
+          currentAdmin={currentAdmin}
           selectedYearId={selectedYearId}
           classes={classes}
           sections={sections}

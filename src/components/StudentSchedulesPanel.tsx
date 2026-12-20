@@ -490,7 +490,7 @@ export function StudentSchedulesFullView({
             <div
               ref={printSheetRef}
               dir="rtl"
-              className="print-sheet a4-landscape-sheet mx-auto border-2 border-black p-4 print:p-2.5 shadow-md bg-white text-black flex flex-col"
+              className="print-a4-root print-sheet a4-landscape-sheet mx-auto border-2 border-black p-4 print:p-2.5 shadow-md bg-white text-black flex flex-col"
             >
               <div className="border border-black p-4 print:p-2.5 flex-1 flex flex-col justify-between gap-3">
                 <div className="space-y-3">
@@ -502,15 +502,15 @@ export function StudentSchedulesFullView({
                     schoolName={settings.schoolName}
                     emblemUrl={settings.emblemUrl}
                     metaItems={[
-                      <span key="scope" className="font-bold text-black">
+                      <span key="scope" className="print-text-sm font-bold text-black">
                         {session.className} — شعبة {session.sectionName}
                       </span>,
-                      <span key="form" className="font-extrabold text-black tabular-nums">
-                        نموذج رقم ({weeklyFormNumber})
+                      <span key="form" className="print-text-sm font-extrabold text-black tabular-nums">
+                        نموذج رقم (<span className="print-number-sm">{weeklyFormNumber}</span>)
                       </span>,
-                      <span key="year" className="font-semibold text-black">
+                      <span key="year" className="print-text-sm font-semibold text-black">
                         العام الدراسي:{' '}
-                        <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+                        <span dir="ltr" className="print-number-sm font-bold tabular-nums whitespace-nowrap">
                           {settings.academicYear}
                         </span>
                       </span>,
@@ -518,7 +518,7 @@ export function StudentSchedulesFullView({
                   />
 
                   <div className="text-center border-b border-black/30 pb-2">
-                    <h3 className="font-display text-lg font-extrabold text-black">
+                    <h3 className="print-heading font-display text-lg font-extrabold text-black">
                       جدول الدروس الأسبوعي
                     </h3>
                   </div>
@@ -526,9 +526,9 @@ export function StudentSchedulesFullView({
                   <table className="w-full table-fixed border-collapse text-center text-base">
                     <thead>
                       <tr className="bg-[#0B1F3A] text-white">
-                        <th className="w-28 p-3.5 border border-black text-base font-extrabold text-center">الحصة</th>
+                        <th className="print-text w-28 p-3.5 border border-black text-base font-extrabold text-center">الحصة</th>
                         {WEEKDAYS_SUNDAY_TO_THURSDAY.map((day) => (
-                          <th key={day} className="p-3.5 border border-black text-base font-extrabold text-center">
+                          <th key={day} className="print-text p-3.5 border border-black text-base font-extrabold text-center">
                             {DAY_OF_WEEK_LABELS[day]}
                           </th>
                         ))}
@@ -537,15 +537,15 @@ export function StudentSchedulesFullView({
                     <tbody>
                       {Array.from({ length: maxPeriods }, (_, idx) => idx + 1).map((period) => (
                         <tr key={period} className="odd:bg-white even:bg-slate-50/70">
-                          <td className="h-[74px] px-3 py-4 border border-black font-extrabold bg-slate-100 text-black text-base tabular-nums text-center">
-                            الحصة {period}
+                          <td className="print-text h-[74px] px-3 py-4 border border-black font-extrabold bg-slate-100 text-black text-base tabular-nums text-center">
+                            الحصة <span className="print-number">{period}</span>
                           </td>
                           {WEEKDAYS_SUNDAY_TO_THURSDAY.map((day) => {
                             const slot = weeklyMatrix.get(`${day}::${period}`);
                             return (
                               <td
                                 key={day}
-                                className="h-[74px] px-3 py-4 border border-black align-middle font-extrabold text-black text-base sm:text-[17px] text-center"
+                                className="print-text-lg h-[74px] px-3 py-4 border border-black align-middle font-extrabold text-black text-base sm:text-[17px] text-center"
                               >
                                 {slot ? slot.subjectName : ''}
                               </td>
@@ -558,10 +558,10 @@ export function StudentSchedulesFullView({
                 </div>
 
                 <div className="pt-2 border-t border-black flex items-end justify-between gap-4">
-                  <div className="space-y-1 text-[11px] text-neutral-700 font-semibold">
-                    <p>{settings.footerText}</p>
-                    <p className="tabular-nums">
-                      تاريخ الطباعة: {new Date().toLocaleDateString('ar-IQ')}
+                  <div className="print-footer space-y-1 text-[11px] text-neutral-700 font-semibold">
+                    <p className="print-footer">{settings.footerText}</p>
+                    <p className="print-footer tabular-nums">
+                      تاريخ الطباعة: <span className="print-number-sm">{new Date().toLocaleDateString('ar-IQ')}</span>
                     </p>
                   </div>
                   <PrincipalSignature density="roster" />
@@ -581,7 +581,7 @@ export function StudentSchedulesFullView({
             <div
               ref={printSheetRef}
               dir="rtl"
-              className="print-sheet a4-sheet mx-auto border-2 border-black p-5 print:p-3 shadow-md bg-white text-black flex flex-col"
+              className="print-a4-root print-sheet a4-sheet mx-auto border-2 border-black p-5 print:p-3 shadow-md bg-white text-black flex flex-col"
             >
               <div className="border border-black p-5 print:p-3 flex-1 flex flex-col justify-between gap-4">
                 <div className="space-y-4">
@@ -593,15 +593,15 @@ export function StudentSchedulesFullView({
                     schoolName={settings.schoolName}
                     emblemUrl={settings.emblemUrl}
                     metaItems={[
-                      <span key="exam" className="font-extrabold text-black">
+                      <span key="exam" className="print-text-sm font-extrabold text-black">
                         الامتحان: {activeExamTitle || 'الامتحانات'}
                       </span>,
-                      <span key="scope" className="font-bold text-black">
+                      <span key="scope" className="print-text-sm font-bold text-black">
                         {session.className} — شعبة {session.sectionName}
                       </span>,
-                      <span key="year" className="font-semibold text-black">
+                      <span key="year" className="print-text-sm font-semibold text-black">
                         العام الدراسي:{' '}
-                        <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+                        <span dir="ltr" className="print-number-sm font-bold tabular-nums whitespace-nowrap">
                           {settings.academicYear}
                         </span>
                       </span>,
@@ -609,7 +609,7 @@ export function StudentSchedulesFullView({
                   />
 
                   <div className="text-center border-b border-black/30 pb-2.5">
-                    <h3 className="font-display text-lg font-extrabold text-black">
+                    <h3 className="print-heading font-display text-lg font-extrabold text-black">
                       جدول {activeExamTitle || 'الامتحانات المعتمد'}
                     </h3>
                   </div>
@@ -617,10 +617,10 @@ export function StudentSchedulesFullView({
                   <table className="w-full text-center border-collapse text-xs sm:text-sm">
                     <thead>
                       <tr className="bg-[#0B1F3A] text-white">
-                        <th className="p-2.5 border border-black text-center w-12">ت</th>
-                        <th className="p-2.5 border border-black text-center">المادة</th>
-                        <th className="p-2.5 border border-black text-center w-36">التاريخ</th>
-                        <th className="p-2.5 border border-black text-center">الملاحظات</th>
+                        <th className="print-text p-2.5 border border-black text-center w-12">ت</th>
+                        <th className="print-text p-2.5 border border-black text-center">المادة</th>
+                        <th className="print-text p-2.5 border border-black text-center w-36">التاريخ</th>
+                        <th className="print-text p-2.5 border border-black text-center">الملاحظات</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -628,7 +628,7 @@ export function StudentSchedulesFullView({
                         <tr>
                           <td
                             colSpan={4}
-                            className="p-6 border border-black text-center text-neutral-500 font-semibold"
+                            className="print-text p-6 border border-black text-center text-neutral-500 font-semibold"
                           >
                             لا توجد امتحانات منشورة حالياً.
                           </td>
@@ -636,18 +636,18 @@ export function StudentSchedulesFullView({
                       ) : (
                         displayedExams.map((ex, idx) => (
                           <tr key={ex.id} className="odd:bg-white even:bg-slate-50">
-                            <td className="p-2.5 border border-black text-center font-bold tabular-nums">
+                            <td className="print-number-sm p-2.5 border border-black text-center font-bold tabular-nums">
                               {idx + 1}
                             </td>
-                            <td className="p-2.5 border border-black text-center font-extrabold">
+                            <td className="print-text p-2.5 border border-black text-center font-extrabold">
                               {ex.subjectName}
                             </td>
-                            <td dir="ltr" className="p-2.5 border border-black font-mono text-center tabular-nums">
+                            <td dir="ltr" className="print-number-sm p-2.5 border border-black font-mono text-center tabular-nums">
                               {ex.status === 'postponed' && ex.newExamDate
                                 ? `${ex.newExamDate} (بدل ${ex.examDate})`
                                 : ex.examDate}
                             </td>
-                            <td className="p-2.5 border border-black text-center">
+                            <td className="print-text-sm p-2.5 border border-black text-center">
                               {formatExamScheduleNotesCell(ex)}
                             </td>
                           </tr>
@@ -658,11 +658,11 @@ export function StudentSchedulesFullView({
 
                   {/* Dedicated Instructions Block Below Exam Table */}
                   <div className="border border-black p-3.5 min-h-[116px] text-right bg-white">
-                    <h4 className="font-display text-sm font-extrabold text-black pb-1.5 mb-2 border-b border-black/30">
+                    <h4 className="print-subheading font-display text-sm font-extrabold text-black pb-1.5 mb-2 border-b border-black/30">
                       التعليمات
                     </h4>
                     {activeExamInstructions ? (
-                      <p className="text-xs leading-relaxed text-black whitespace-pre-line">
+                      <p className="print-text-sm text-xs leading-relaxed text-black whitespace-pre-line">
                         {activeExamInstructions}
                       </p>
                     ) : (
@@ -672,10 +672,10 @@ export function StudentSchedulesFullView({
                 </div>
 
                 <div className="pt-3 border-t border-black flex items-end justify-between gap-4">
-                  <div className="space-y-1 text-[11px] text-neutral-700 font-semibold">
-                    <p>{settings.footerText}</p>
-                    <p className="tabular-nums">
-                      تاريخ الإصدار: {new Date().toLocaleDateString('ar-IQ')}
+                  <div className="print-footer space-y-1 text-[11px] text-neutral-700 font-semibold">
+                    <p className="print-footer">{settings.footerText}</p>
+                    <p className="print-footer tabular-nums">
+                      تاريخ الإصدار: <span className="print-number-sm">{new Date().toLocaleDateString('ar-IQ')}</span>
                     </p>
                   </div>
                   <PrincipalSignature compact />

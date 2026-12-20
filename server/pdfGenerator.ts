@@ -768,13 +768,14 @@ export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<B
       });
     }
 
+    const examTitle = roster.examLabel || roster.examName;
     let curY = drawOfficialHeader(doc, {
       republicHeader: roster.republicHeader,
       ministryHeader: roster.ministryHeader,
       directorate: roster.directorate,
       schoolName: roster.schoolName,
       academicYear: roster.academicYear,
-      title: `كشف درجات: ${roster.examName} - ${roster.className} - ${roster.sectionLabel}`,
+      title: `كشف درجات: ${examTitle} - ${roster.className} - ${roster.sectionLabel} - ${roster.subjectLabel}`,
       emblemUrl: roster.emblemUrl,
       x: margin,
       y: 14,
@@ -782,47 +783,48 @@ export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<B
     });
 
     const includeSecCol = Boolean(roster.includeAllSections);
-    const secColW = includeSecCol ? 26 : 0;
+    const secColW = includeSecCol ? 24 : 0;
     const seqW = 18;
-    const codeW = 48;
-    const minNameW = 98;
+    const minNameW = 104;
     const subjCount = Math.max(1, roster.subjects.length);
-    const rawSubjW = Math.floor((contentW - (seqW + minNameW + codeW + secColW)) / subjCount);
-    const subjW = subjCount === 1 ? Math.min(95, rawSubjW) : Math.max(30, rawSubjW);
-    const actualFixedNameW = contentW - (seqW + codeW + secColW + subjW * roster.subjects.length);
+    const rawSubjW = Math.floor((contentW - (seqW + minNameW + secColW)) / subjCount);
+    const subjW = subjCount === 1 ? 64 : subjCount <= 4 ? Math.min(54, rawSubjW) : Math.max(30, Math.min(44, rawSubjW));
+    const actualFixedNameW = Math.max(minNameW, Math.min(148, contentW - (seqW + secColW + subjW * roster.subjects.length)));
+    const totalTableW = seqW + actualFixedNameW + secColW + subjW * roster.subjects.length;
+    const tableLeftX = margin + Math.max(0, (contentW - totalTableW) / 2);
 
     const cols = [
       { key: 'seq', label: 'ت', w: seqW },
       { key: 'name', label: 'اسم الطالب', w: actualFixedNameW },
-      { key: 'code', label: 'رقم الهوية', w: codeW },
       ...(includeSecCol ? [{ key: 'sec', label: 'الشعبة', w: secColW }] : []),
       ...roster.subjects.map((s) => ({ key: `sub_${s.id}`, label: s.name, w: subjW })),
     ];
 
-    const hdrH = roster.subjects.length > 8 ? 30 : roster.subjects.length > 5 ? 26 : 22;
-    let hx = margin + contentW;
+    const hdrH = roster.subjects.length > 8 ? 32 : roster.subjects.length > 5 ? 28 : 26;
+    let hx = tableLeftX + totalTableW;
     for (const c of cols) {
       hx -= c.w;
       drawCell(doc, hx, curY, c.w, hdrH, c.label, {
         bg: '#0B1F3A',
         border: '#0B1F3A',
-        fontSize: roster.subjects.length > 8 ? 5.6 : roster.subjects.length > 5 ? 6.4 : 7.6,
+        fontSize: roster.subjects.length > 8 ? 5.6 : roster.subjects.length > 5 ? 6.4 : 7.4,
         bold: true,
         color: '#FFFFFF',
+        align: 'center',
         singleLine: roster.subjects.length <= 5,
       });
     }
     curY += hdrH;
 
     const availH = pageH - curY - 24;
-    const rowH = Math.max(9.5, Math.floor((availH / ROWS_PER_PAGE) * 10) / 10);
+    const rowH = Math.max(10.5, Math.floor((availH / ROWS_PER_PAGE) * 10) / 10);
 
     for (let slot = 0; slot < ROWS_PER_PAGE; slot++) {
       const r = chunk[slot];
       const seqNum = pageIdx * ROWS_PER_PAGE + slot + 1;
       const bg = slot % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
 
-      let rx = margin + contentW;
+      let rx = tableLeftX + totalTableW;
       for (const c of cols) {
         rx -= c.w;
         let text = '';
@@ -830,7 +832,6 @@ export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<B
         if (c.key === 'seq') text = String(seqNum);
         else if (r) {
           if (c.key === 'name') text = r.fullName;
-          else if (c.key === 'code') text = r.inquiryCode;
           else if (c.key === 'sec') text = r.sectionName;
           else if (c.key.startsWith('sub_')) {
             const sid = Number(c.key.slice(4));
@@ -847,7 +848,7 @@ export async function generateGroupRosterPdf(roster: GroupExamRoster): Promise<B
           fontSize: 6.4,
           bold: c.key === 'name',
           color,
-          align: c.key === 'name' ? 'right' : 'center',
+          align: 'center',
           singleLine: true,
         });
       }

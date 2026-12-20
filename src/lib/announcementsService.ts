@@ -2,6 +2,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
+  onSnapshot,
   query,
   setDoc,
   where,
@@ -15,6 +17,10 @@ import {
   resilientGetDocs,
   uploadAnnouncementMediaFile,
 } from './firebase.ts';
+import {
+  GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+  getGenericNotificationTitle,
+} from './notificationRules.ts';
 import { emitAppNotification } from './notificationsService.ts';
 import {
   loadOfflineHomeAnnouncements,
@@ -24,7 +30,6 @@ import {
   getLocalCacheEpoch,
   getLocalKvSync,
   getSectionSyncCursor,
-  hasAnyStoredRoleSession,
   setLocalKv,
   setSectionSyncCursor,
 } from './localDbCache.ts';
@@ -170,10 +175,20 @@ export function subscribeToHomeAnnouncements(
   roleScope?: HomeAnnouncementsRoleScope
 ): Unsubscribe {
   let disposed = false;
+  let hasAuthoritativeRemote = false;
+  let latestRemoteList: Announcement[] = [];
 
-  const emitFromCache = () => {
-    const cached = loadOfflineHomeAnnouncements(scopeCacheKey) ?? [];
+  const emitCombined = () => {
     const deletedIds = readDeletedAnnouncementIds();
+    if (hasAuthoritativeRemote) {
+      const filteredRemote = applyScopeFilterIfNeeded(latestRemoteList, roleScope).filter(
+        (item) => !deletedIds.has(item.id)
+      );
+      onData(sortHomeAnnouncements(filteredRemote));
+      return;
+    }
+
+    const cached = loadOfflineHomeAnnouncements(scopeCacheKey) ?? [];
     const byId = new Map<number, Announcement>();
 
     for (const item of applyScopeFilterIfNeeded(initialSeed, roleScope)) {
@@ -191,11 +206,41 @@ export function subscribeToHomeAnnouncements(
     onData(sortHomeAnnouncements(Array.from(byId.values())));
   };
 
-  emitFromCache();
-  const onLocalEvent = () => emitFromCache();
+  emitCombined();
+  const onLocalEvent = () => emitCombined();
   if (typeof window !== 'undefined') {
     window.addEventListener(HOME_ANNOUNCEMENTS_EVENT, onLocalEvent);
   }
+
+  // Real-time direct Firestore subscription so announcements appear immediately without waiting for tab switches
+  const unsubLiveAnnouncements = onSnapshot(
+    query(collection(db, 'announcements'), limit(200)),
+    (snap) => {
+      if (disposed) return;
+      if (snap.metadata.fromCache && snap.empty) return;
+      const epoch = getLocalCacheEpoch();
+      const localDeleted = readDeletedAnnouncementIds();
+      const remoteItems: Announcement[] = [];
+      snap.forEach((d) => {
+        const item = normalizeFirestoreAnnouncement(d.id, d.data() as Record<string, unknown>);
+        if (!localDeleted.has(item.id)) {
+          remoteItems.push(item);
+        }
+      });
+
+      const scoped = sortHomeAnnouncements(applyScopeFilterIfNeeded(remoteItems, roleScope));
+      if (!snap.metadata.fromCache && snap.size < 200) {
+        hasAuthoritativeRemote = true;
+      }
+      latestRemoteList = scoped;
+      saveOfflineHomeAnnouncements(scopeCacheKey, scoped);
+      setSectionSyncCursor('announcements', new Date().toISOString(), scopeCacheKey, epoch);
+      emitCombined();
+    },
+    () => {
+      // Fallback gracefully to cached + sync_meta delta sync if snapshot temporarily errors
+    }
+  );
 
   let syncing = false;
   const runDeltaSync = async (prefetchedMeta?: Awaited<ReturnType<typeof fetchSyncMetaFromFirestore>>) => {
@@ -218,7 +263,7 @@ export function subscribeToHomeAnnouncements(
       if (!needSync) return;
 
       const q =
-        localCursor && Array.isArray(cached)
+        localCursor && Array.isArray(cached) && cached.length > 0
           ? query(collection(db, 'announcements'), where('updatedAt', '>', localCursor))
           : collection(db, 'announcements');
       const snap = await resilientGetDocs(q).catch(() => null);
@@ -248,7 +293,7 @@ export function subscribeToHomeAnnouncements(
       });
 
       const scoped = sortHomeAnnouncements(applyScopeFilterIfNeeded(mergedRaw, roleScope));
-      if (disposed || epoch !== getLocalCacheEpoch() || !hasAnyStoredRoleSession()) return;
+      if (disposed || epoch !== getLocalCacheEpoch()) return;
       saveOfflineHomeAnnouncements(scopeCacheKey, scoped);
       setSectionSyncCursor(
         'announcements',
@@ -256,7 +301,7 @@ export function subscribeToHomeAnnouncements(
         scopeCacheKey,
         epoch
       );
-      emitFromCache();
+      emitCombined();
     } finally {
       syncing = false;
     }
@@ -272,6 +317,7 @@ export function subscribeToHomeAnnouncements(
     if (typeof window !== 'undefined') {
       window.removeEventListener(HOME_ANNOUNCEMENTS_EVENT, onLocalEvent);
     }
+    unsubLiveAnnouncements();
     unsubMeta();
   };
 }
@@ -409,7 +455,7 @@ export async function createHomeAnnouncement(params: {
   await firestoreCommitOfflineSafe(setDoc(doc(db, 'announcements', String(id)), entry));
   bumpSyncMetaSection('announcements');
 
-  // Emit targeted in-app notification pointing directly to 'home'
+  // Emit targeted in-app notification pointing directly to 'home' (generic title only, no content details)
   try {
     await emitAppNotification({
       recipientKey: audienceCheck.audienceTargetKeys[0] || 'all',
@@ -417,12 +463,8 @@ export async function createHomeAnnouncement(params: {
       targetKeys: audienceCheck.audienceTargetKeys,
       category: 'announcement',
       isRead: false,
-      title: `${contentCheck.category}: ${contentCheck.resolvedTitle}`,
-      body: contentCheck.cleanBody
-        ? contentCheck.cleanBody.slice(0, 140)
-        : voiceNote
-          ? 'بصمة صوتية جديدة في الصفحة الرئيسية'
-          : 'مرفق جديد في الصفحة الرئيسية',
+      title: getGenericNotificationTitle({ category: 'announcement', navigationTarget: 'home' }),
+      body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
       navigationTarget: 'home',
       navigationMeta: {
         announcementId: id,

@@ -147,6 +147,7 @@ import {
   matchIraqiExamSlot,
   normalizeArabicIndicDigits,
   normalizeArabicText,
+  parseRequestedRosterExamIds,
   resolveStatusOnGradeEdit,
   roundIraqiHalfUp,
   sortStudentsAlphabetically,
@@ -6841,20 +6842,23 @@ async function startServer() {
   // MANAGER-ONLY GROUP EXAM RESULTS ROSTER (JSON / WORD / EXCEL)
   // =========================================================================
 
-  function computeRosterFromQuery(req: express.Request) {
+  function computeRosterFromQuery(req: AdminRequest): { roster: ReturnType<typeof buildGroupExamRoster> } | { status: number; error: string } {
+    const admin = req.admin;
+    const isTeacher = admin?.role === 'teacher';
     const yearId = resolveAcademicYearId(req.query.yearId);
     const yearObj = getAcademicYearById(yearId) ?? getCurrentAcademicYear();
-    const examId = Number(req.query.examId);
     const classId = Number(req.query.classId);
     const rawSection = String(req.query.sectionId ?? 'all').trim();
     const rawSubject = String(req.query.subjectId ?? 'all').trim();
     const onlyPublished = req.query.onlyPublished !== 'false';
 
-    const exam = listExams(yearId).find((e) => e.id === examId);
+    const yearExams = listExams(yearId);
+    const selectedExams = parseRequestedRosterExamIds(req.query.examId, req.query.examIds, yearExams);
     const schoolClass = listClasses().find((c) => c.id === classId);
-    if (!exam || !schoolClass) {
-      return { error: 'يرجى اختيار الامتحان والصف الدراسي الصحيحين.' };
+    if (selectedExams.length === 0 || !schoolClass) {
+      return { status: 400, error: 'يرجى اختيار الامتحان والصف الدراسي الصحيحين.' };
     }
+
     const section =
       rawSection && rawSection !== 'all'
         ? listSections(yearId).find((s) => s.id === Number(rawSection) && s.classId === schoolClass.id) ?? null
@@ -6864,9 +6868,29 @@ async function startServer() {
         ? Number(rawSubject)
         : null;
 
+    if (isTeacher) {
+      if (subjectId === null) {
+        return { status: 403, error: 'لا يُسمح للمدرس بطباعة كل المواد؛ يرجى اختيار مادة مسندة إليك فقط.' };
+      }
+      const assignments = admin?.assignments ?? [];
+      const authorizedForSection =
+        section !== null
+          ? isTeacherAuthorizedForScope(assignments, schoolClass.id, section.id, subjectId)
+          : assignments.some((a) => a.classId === schoolClass.id && a.subjectId === subjectId);
+      if (!authorizedForSection) {
+        return { status: 403, error: 'غير مصرح لك بالوصول إلى درجات أو قوائم هذه المادة أو الشعبة.' };
+      }
+      if (yearExams.some((e) => isTeacherAllowedExamName(e.name))) {
+        const disallowedExam = selectedExams.find((e) => !isTeacherAllowedExamName(e.name));
+        if (disallowedExam) {
+          return { status: 403, error: `غير مصرح للمدرس بعرض أو طباعة نتائج (${disallowedExam.name}).` };
+        }
+      }
+    }
+
     const roster = buildGroupExamRoster({
       settings: { ...getSettings(), academicYear: yearObj.name },
-      exam,
+      exams: selectedExams,
       schoolClass,
       section,
       students: listStudents(yearId),
@@ -6874,14 +6898,16 @@ async function startServer() {
       grades: listGrades(yearId),
       onlyPublished,
       subjectId,
+      teacherAssignments: admin?.assignments,
+      restrictToTeacher: isTeacher,
     });
     return { roster };
   }
 
-  app.get('/api/admin/group-results', requireAdmin, requireManager, (req, res) => {
+  app.get('/api/admin/group-results', requireAdmin, (req: AdminRequest, res) => {
     const result = computeRosterFromQuery(req);
     if ('error' in result) {
-      res.status(400).json({ error: result.error });
+      res.status(result.status).json({ error: result.error });
       return;
     }
     res.json({ roster: result.roster });
@@ -7137,21 +7163,22 @@ async function startServer() {
     sendAttachmentBuffer(res, pdfBuf, 'application/pdf', fname, 'group-cards.pdf');
   });
 
-  app.get('/api/admin/group-results/word', requireAdmin, requireManager, async (req: AdminRequest, res) => {
+  app.get('/api/admin/group-results/word', requireAdmin, async (req: AdminRequest, res) => {
     const result = computeRosterFromQuery(req);
     if ('error' in result) {
-      res.status(400).json({ error: result.error });
+      res.status(result.status).json({ error: result.error });
       return;
     }
     const { roster } = result;
     const docxBuffer = await generateGroupRosterDocx(roster);
+    const examTitle = roster.examLabel || roster.examName;
 
     recordAuditLog(
       req.admin!.username,
       'EXPORT_GROUP_WORD',
       'exam_class',
       `${roster.examId}:${roster.className}`,
-      `تصدير قائمة نتائج جماعية Word .docx (${roster.examName} - ${roster.className} - ${roster.sectionLabel})`
+      `تصدير قائمة نتائج جماعية Word .docx (${examTitle} - ${roster.className} - ${roster.sectionLabel})`
     );
 
     const fname = buildScopedArabicFilename({
@@ -7172,20 +7199,21 @@ async function startServer() {
     );
   });
 
-  app.get('/api/admin/group-results/pdf', requireAdmin, requireManager, async (req: AdminRequest, res) => {
+  app.get('/api/admin/group-results/pdf', requireAdmin, async (req: AdminRequest, res) => {
     const result = computeRosterFromQuery(req);
     if ('error' in result) {
-      res.status(400).json({ error: result.error });
+      res.status(result.status).json({ error: result.error });
       return;
     }
     const { roster } = result;
     const pdfBuf = await generateGroupRosterPdf(roster);
+    const examTitle = roster.examLabel || roster.examName;
     recordAuditLog(
       req.admin!.username,
       'EXPORT_GROUP_PDF',
       'exam_class',
       `${roster.examId}:${roster.className}`,
-      `تصدير قائمة نتائج جماعية PDF (${roster.examName} - ${roster.className})`
+      `تصدير قائمة نتائج جماعية PDF (${examTitle} - ${roster.className})`
     );
     const fname = buildScopedArabicFilename({
       prefix: 'قائمة_نتائج',
@@ -7199,18 +7227,18 @@ async function startServer() {
     sendAttachmentBuffer(res, pdfBuf, 'application/pdf', fname, `group-results-${roster.examId}.pdf`);
   });
 
-  app.get('/api/admin/group-results/xlsx', requireAdmin, requireManager, (req: AdminRequest, res) => {
+  app.get('/api/admin/group-results/xlsx', requireAdmin, (req: AdminRequest, res) => {
     const result = computeRosterFromQuery(req);
     if ('error' in result) {
-      res.status(400).json({ error: result.error });
+      res.status(result.status).json({ error: result.error });
       return;
     }
     const { roster } = result;
+    const examTitle = roster.examLabel || roster.examName;
     const sheetRows = roster.rows.map((row) => {
       const out: Record<string, string | number> = {
         'ت': row.sequence,
         'اسم الطالب': row.fullName,
-        'رقم الهوية الوطنية': row.inquiryCode,
       };
       if (roster.includeAllSections) {
         out['الشعبة'] = row.sectionName;
@@ -7226,7 +7254,6 @@ async function startServer() {
     const fallbackHeaders = [
       'ت',
       'اسم الطالب',
-      'رقم الهوية الوطنية',
       ...(roster.includeAllSections ? ['الشعبة'] : []),
       ...roster.subjects.map((s) => s.name),
     ];
@@ -7238,7 +7265,7 @@ async function startServer() {
       'EXPORT_GROUP_XLSX',
       'exam_class',
       `${roster.examId}:${roster.className}`,
-      `تصدير قائمة نتائج جماعية Excel (${roster.examName} - ${roster.className} - ${roster.subjectLabel})`
+      `تصدير قائمة نتائج جماعية Excel (${examTitle} - ${roster.className} - ${roster.subjectLabel})`
     );
 
     const fname = buildScopedArabicFilename({

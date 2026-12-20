@@ -637,6 +637,22 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "planId", "academicYearId", "examKind", "examTitle", "planStatus", "studentId", "studentNationalId", "studentFullName", "classId", "className", "sectionId", "sectionName", "hallId", "hallName", "sectorId", "sectorName", "columnId", "columnName", "benchId", "benchNumber", "seatIndex", "seatSlotKey", "examSeatNumber", "updatedBy", "updatedAt"]
+    },
+    "PrintSettings": {
+      "title": "PrintSettings",
+      "description": "Global or per-academic-year unified A4 print typography and font isolation configuration managed strictly by school administration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "scopeMode": { "type": "string", "enum": ["global", "per_year"] },
+        "academicYearId": { "type": ["integer", "null"] },
+        "enabled": { "type": "boolean" },
+        "settings": { "type": "object" },
+        "updatedByUsername": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "updatedByName": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "scopeMode", "enabled", "settings", "updatedByUsername", "updatedAt"]
     }
   },
   "firestore": {
@@ -755,6 +771,10 @@
     "/exam_seat_assignments/{assignmentId}": {
       "schema": { "$ref": "#/entities/ExamSeatAssignment" },
       "description": "Student seat placements and unique exam seat numbers; verified signed-in students can view published placements within their exam hall while parents and guests remain excluded."
+    },
+    "/print_settings/{scopeId}": {
+      "schema": { "$ref": "#/entities/PrintSettings" },
+      "description": "Admin-managed unified print font family, custom font face, and separate text/number sizes for all A4 sheets across devices."
     }
   }
 }

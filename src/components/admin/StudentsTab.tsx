@@ -350,6 +350,7 @@ export function StudentsTab({
                   sectionId: prevStudent.sectionId,
                   isActive: prevStudent.isActive,
                   notes: prevStudent.notes,
+                  yearId: prevStudent.academicYearId ?? selectedYearId ?? undefined,
                 }),
               });
               onChanged();
@@ -388,10 +389,12 @@ export function StudentsTab({
     setError(null);
     setNotice(null);
     try {
+      const targetYearId = st.academicYearId ?? selectedYearId;
+      const yearQs = targetYearId ? `?yearId=${targetYearId}` : '';
       const res = await saveWithOfflineFallback(
-        `/api/admin/students/${st.id}`,
+        `/api/admin/students/${st.id}${yearQs}`,
         'DELETE',
-        {},
+        { yearId: targetYearId ?? undefined },
         `حذف سجل الطالب (${st.fullName})`
       );
       if (res.queued) {
@@ -409,6 +412,7 @@ export function StudentsTab({
     setError(null);
     setNotice(null);
     const prevActive = st.isActive;
+    const targetYearId = st.academicYearId ?? selectedYearId;
     try {
       await apiFetch(`/api/admin/students/${st.id}`, {
         method: 'PUT',
@@ -419,6 +423,7 @@ export function StudentsTab({
           sectionId: st.sectionId,
           isActive: !prevActive,
           notes: st.notes,
+          ...(targetYearId ? { yearId: targetYearId } : {}),
         }),
       });
       pushUndo(
@@ -433,6 +438,7 @@ export function StudentsTab({
               sectionId: st.sectionId,
               isActive: prevActive,
               notes: st.notes,
+              ...(targetYearId ? { yearId: targetYearId } : {}),
             }),
           });
           onChanged();
@@ -580,7 +586,9 @@ export function StudentsTab({
     setPreviewReport(null);
     setPreviewAllReport(null);
     try {
-      const data = await apiFetch<{ grades: any[] }>(`/api/admin/students/${st.id}/academic`);
+      const targetYearId = st.academicYearId ?? selectedYearId;
+      const yearQs = targetYearId ? `?yearId=${targetYearId}` : '';
+      const data = await apiFetch<{ grades: any[] }>(`/api/admin/students/${st.id}/academic${yearQs}`);
       setAcademicRows(data.grades);
     } catch {
       setAcademicRows([]);

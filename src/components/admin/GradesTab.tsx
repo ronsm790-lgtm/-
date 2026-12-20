@@ -2136,14 +2136,16 @@ export function GradesTab({
                 <span>تأهيل السادس الوزاري</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setIsVoiceModalOpen(true)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-[#0B1F3A] to-[#1E4E8C] text-[#C59B27] border border-[#C59B27]/40 hover:scale-105 transition shadow cursor-pointer ml-auto"
-            >
-              <Mic className="w-4 h-4 animate-pulse text-[#C59B27]" />
-              <span>الرصد الصوتي بالذكاء الاصطناعي 🎙️</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => setIsVoiceModalOpen(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-[#0B1F3A] to-[#1E4E8C] text-[#C59B27] border border-[#C59B27]/40 hover:scale-105 transition shadow cursor-pointer ml-auto"
+              >
+                <Mic className="w-4 h-4 animate-pulse text-[#C59B27]" />
+                <span>الرصد الصوتي بالذكاء الاصطناعي 🎙️</span>
+              </button>
+            )}
           </div>
 
           <span className="text-xs text-slate-600">
@@ -2537,16 +2539,20 @@ export function GradesTab({
                         },
                       ]
                     : []),
-                  {
-                    id: 'imp-grades-upload',
-                    label: 'رفع ملف Excel / CSV لمعاينة الدرجات',
-                    description: 'فحص الصفوف قبل اعتماد الحفظ في قاعدة البيانات',
-                    icon: Upload,
-                    tone: 'primary',
-                    dividerBefore: true,
-                    fileAccept: '.xlsx,.xls,.csv',
-                    onFileChange: handleBatchExcelUpload,
-                  },
+                  ...(canEdit
+                    ? [
+                        {
+                          id: 'imp-grades-upload',
+                          label: 'رفع ملف Excel / CSV لمعاينة الدرجات',
+                          description: 'فحص الصفوف قبل اعتماد الحفظ في قاعدة البيانات',
+                          icon: Upload,
+                          tone: 'primary' as const,
+                          dividerBefore: true,
+                          fileAccept: '.xlsx,.xls,.csv',
+                          onFileChange: handleBatchExcelUpload,
+                        },
+                      ]
+                    : []),
                 ]}
               />
             </div>
@@ -2632,7 +2638,7 @@ export function GradesTab({
                     </span>
                   )}
                 </div>
-                {batchPreview.validCount > 0 && (
+                {canEdit && batchPreview.validCount > 0 && (
                   <button
                     type="button"
                     disabled={saving || !batchGate.canSave}

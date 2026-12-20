@@ -15,9 +15,9 @@ const baseConfig: AttendanceConfig = {
   academicYearId: 1,
   lessonsPerDay: 6,
   absentLessonsToFullDay: 4,
-  warning1Days: 5,
-  warning2Days: 10,
-  warning3Days: 15,
+  warning1Days: 7,
+  warning2Days: 14,
+  warning3Days: 21,
 };
 
 const sampleStudent: Student = {
@@ -103,7 +103,7 @@ test('computeStudentAttendanceSummary converts partial absent lessons and exclud
   assert.equal(summary.publishStatus, 'mixed');
 });
 
-test('computeStudentAttendanceSummary triggers Warning 1 and Warning 2 accurately', () => {
+test('computeStudentAttendanceSummary triggers Warning 1, Warning 2, and Final Warning at 7/14/21 days', () => {
   const mkDay = (date: string) =>
     [1, 2, 3, 4, 5, 6].map((lessonNumber) => ({
       academicYearId: 1,
@@ -116,41 +116,25 @@ test('computeStudentAttendanceSummary triggers Warning 1 and Warning 2 accuratel
       publishStatus: 'published' as const,
     }));
 
-  const fiveDays = [
-    ...mkDay('2026-10-01'),
-    ...mkDay('2026-10-02'),
-    ...mkDay('2026-10-03'),
-    ...mkDay('2026-10-04'),
-    ...mkDay('2026-10-05'),
-  ];
-  const s1 = computeStudentAttendanceSummary(sampleStudent, fiveDays, baseConfig);
-  assert.equal(s1.effectiveAbsentDays, 5);
+  const days = (count: number) =>
+    Array.from({ length: count }, (_, i) => mkDay(`2026-10-${String(i + 1).padStart(2, '0')}`)).flat();
+
+  const s0 = computeStudentAttendanceSummary(sampleStudent, days(6), baseConfig);
+  assert.equal(s0.effectiveAbsentDays, 6);
+  assert.equal(s0.warningLevel, 'none');
+
+  const s1 = computeStudentAttendanceSummary(sampleStudent, days(7), baseConfig);
+  assert.equal(s1.effectiveAbsentDays, 7);
   assert.equal(s1.warningLevel, 'warning1');
 
-  const tenDays = [
-    ...fiveDays,
-    ...mkDay('2026-10-06'),
-    ...mkDay('2026-10-07'),
-    ...mkDay('2026-10-08'),
-    ...mkDay('2026-10-09'),
-    ...mkDay('2026-10-10'),
-  ];
-  const s2 = computeStudentAttendanceSummary(sampleStudent, tenDays, baseConfig);
-  assert.equal(s2.effectiveAbsentDays, 10);
+  const s2 = computeStudentAttendanceSummary(sampleStudent, days(14), baseConfig);
+  assert.equal(s2.effectiveAbsentDays, 14);
   assert.equal(s2.warningLevel, 'warning2');
 
-  const fifteenDays = [
-    ...tenDays,
-    ...mkDay('2026-10-11'),
-    ...mkDay('2026-10-12'),
-    ...mkDay('2026-10-13'),
-    ...mkDay('2026-10-14'),
-    ...mkDay('2026-10-15'),
-  ];
-  const s3 = computeStudentAttendanceSummary(sampleStudent, fifteenDays, baseConfig);
-  assert.equal(s3.effectiveAbsentDays, 15);
+  const s3 = computeStudentAttendanceSummary(sampleStudent, days(21), baseConfig);
+  assert.equal(s3.effectiveAbsentDays, 21);
   assert.equal(s3.warningLevel, 'warning3');
-  assert.equal(s3.warningLabel, 'إنذار ثالث نهائي (15+ يوم)');
+  assert.equal(s3.warningLabel, 'إنذار ثالث نهائي (21+ يوم)');
 });
 
 test('parseAttendanceToken & validateAttendanceImportRows parse غ, غياب, إجازة, هروب, طرد and leave blanks as present', () => {
@@ -214,8 +198,8 @@ test('computeStudentAttendanceSummary handles direct days/lessons & distinguishe
   assert.equal(directOnly.leaveDaysCount, 2);
   assert.equal(directOnly.hasDirectRecord, true);
   assert.equal(directOnly.publishStatus, 'published');
-  assert.equal(directOnly.warningLevel, 'warning3');
-  assert.equal(directOnly.warningLabel, 'إنذار ثالث نهائي (15+ يوم)');
+  assert.equal(directOnly.warningLevel, 'warning2');
+  assert.equal(directOnly.warningLabel, 'إنذار ثانٍ (14+ يوم)');
   assert.equal(
     formatAbsenceDurationArabic(directOnly.effectiveAbsentDays, directOnly.remainingAbsentLessons),
     '16 يوماً و درسان'

@@ -233,19 +233,19 @@ export function ExamHallMapView({
         >
           {isVacant ? (
             <div className="w-full h-full flex items-center justify-center">
-              <span className="text-[11px] font-bold text-slate-500">شاغر</span>
+              <span className="print-dense-text-xs text-[11px] font-bold text-slate-500">شاغر</span>
             </div>
           ) : (
             <div className="flex flex-row items-center justify-between w-full h-full">
               <div className="min-w-0 flex-1 pr-1.5 flex flex-col justify-center">
-                <p className="font-display font-extrabold text-[11px] leading-tight truncate text-black">
+                <p className="print-dense-text font-display font-extrabold text-[11px] leading-tight truncate text-black">
                   {occupant?.studentFullName || 'موقعك الامتحاني'}
                 </p>
-                <p className="text-[9px] font-bold text-neutral-800 truncate leading-none pt-0.5">
+                <p className="print-dense-text-xs text-[9px] font-bold text-neutral-800 truncate leading-none pt-0.5">
                   {occupant ? `${occupant.className} — شعبة ${occupant.sectionName}` : 'موقعك الحالي'}
                 </p>
               </div>
-              <div className="border border-black px-1.5 py-0.5 bg-white text-black font-mono text-[11px] font-extrabold tabular-nums shrink-0 ml-1">
+              <div className="print-dense-number border border-black px-1.5 py-0.5 bg-white text-black font-mono text-[11px] font-extrabold tabular-nums shrink-0 ml-1">
                 {effectiveSeatNumber}
               </div>
             </div>
@@ -416,11 +416,11 @@ export function ExamHallMapView({
       {isPrintLike ? (
         <div className="border-2 border-[#0B1F3A] bg-white p-1.5 space-y-1.5">
           <div className="bg-[#0B1F3A] text-white px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-extrabold">
-            <span>{hall.name}</span>
-            <span className="text-[#C59B27]">
+            <span className="print-dense-text">{hall.name}</span>
+            <span className="print-dense-text text-[#C59B27]">
               {hall.frontLabel || 'مقدمة القاعة (منصة المراقبة / السبورة)'}
             </span>
-            <span className="tabular-nums text-[10px] text-slate-200">
+            <span className="print-dense-text-xs tabular-nums text-[10px] text-slate-200">
               {sortedSectors.map((s) => s.name).join(' + ')}
             </span>
           </div>
@@ -440,11 +440,11 @@ export function ExamHallMapView({
                   <div className="flex items-center justify-between gap-1 pb-1 border-b border-[#0B1F3A]">
                     <div className="flex items-center gap-1.5">
                       <div className="w-1.5 h-3.5 bg-[#C59B27]" aria-hidden="true" />
-                      <h4 className="font-display text-xs font-extrabold text-[#0B1F3A]">
+                      <h4 className="print-dense-heading font-display text-xs font-extrabold text-[#0B1F3A]">
                         {sec.name}
                       </h4>
                     </div>
-                    <span className="text-[9.5px] font-bold text-[#0B1F3A] tabular-nums">
+                    <span className="print-dense-number-sm text-[9.5px] font-bold text-[#0B1F3A] tabular-nums">
                       {sortedCols.length} سرر ·{' '}
                       {colSlotsLists.reduce((acc, list) => acc + list.length, 0)} مقعد
                     </span>
@@ -468,7 +468,7 @@ export function ExamHallMapView({
                           <div
                             className={`border border-[#0B1F3A] px-1 py-0.5 text-center ${tone.printHeaderBg}`}
                           >
-                            <span className="text-[10px] font-extrabold text-[#0B1F3A] block truncate">
+                            <span className="print-dense-text text-[10px] font-extrabold text-[#0B1F3A] block truncate">
                               {col.name}
                             </span>
                           </div>

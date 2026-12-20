@@ -1202,11 +1202,11 @@ export function ControlTab({
                         qrPageRefs.current[pageIdx] = el;
                       }}
                       dir="rtl"
-                      className="print-sheet a4-sheet mx-auto border border-slate-300 bg-white text-black p-[6.5mm] flex flex-col gap-[3mm] shadow-xs print:shadow-none"
+                      className="print-a4-root print-dense-sheet print-sheet a4-sheet mx-auto border border-slate-300 bg-white text-black p-[6.5mm] flex flex-col gap-[3mm] shadow-xs print:shadow-none"
                     >
-                      <div className="flex items-center justify-between border-b border-black pb-1.5 text-[11px] font-bold text-[#0B1F3A]">
+                      <div className="print-dense-heading flex items-center justify-between border-b border-black pb-1.5 text-[11px] font-bold text-[#0B1F3A]">
                         <span>إعدادية المنتظر للبنين — بطاقات باركود الكونترول (4×5)</span>
-                        <span className="tabular-nums">
+                        <span className="print-dense-number-sm tabular-nums">
                           صفحة {pageIdx + 1} من {cardPages.length} ({pageCards.length} بطاقة)
                         </span>
                       </div>
@@ -1220,10 +1220,10 @@ export function ControlTab({
                               className={`border border-dashed border-slate-500 rounded-md p-[2mm] flex flex-col items-center justify-between text-center gap-1 h-[51mm] print:border-black ${theme.cardBg}`}
                             >
                               <div className="w-full space-y-0.5">
-                                <p className="text-[10.5px] font-extrabold text-[#0B1F3A] leading-tight line-clamp-2">
+                                <p className="print-dense-text text-[10.5px] font-extrabold text-[#0B1F3A] leading-tight line-clamp-2">
                                   {card.fullName}
                                 </p>
-                                <p className="text-[9.5px] font-semibold text-slate-700">
+                                <p className="print-dense-text-xs text-[9.5px] font-semibold text-slate-700">
                                   {card.className} · شعبة {card.sectionName}
                                 </p>
                               </div>
@@ -1234,7 +1234,7 @@ export function ControlTab({
                                   className="w-[24.5mm] h-[24.5mm] object-contain bg-white p-0.5 rounded border border-slate-300"
                                 />
                               )}
-                              <span className="font-mono text-[10.5px] font-bold text-[#1E4E8C] tabular-nums">
+                              <span className="print-dense-number font-mono text-[10.5px] font-bold text-[#1E4E8C] tabular-nums">
                                 {card.inquiryCode}
                               </span>
                             </div>

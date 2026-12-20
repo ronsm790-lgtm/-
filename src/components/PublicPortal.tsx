@@ -39,6 +39,11 @@ import {
   fetchGradesForStudentFromFirestore,
   getStudentFromFirestore,
 } from '../lib/firestoreService.ts';
+import { loadSchoolStructure } from '../lib/firestoreStore.ts';
+import {
+  buildAllPublishedReportCard,
+  buildComputedSingleExamReportCard,
+} from '../lib/gradeRules.ts';
 import {
   clearAllLocalRoleCaches,
   clearStoredParentSession,
@@ -78,7 +83,9 @@ import type {
   PublicReportCard,
   PublishLink,
   SchoolSettings,
+  Student,
   StudentPersistentSession,
+  Subject,
   SyncEvent,
   SyncEventCategory,
 } from '../types/school.ts';
@@ -613,64 +620,102 @@ export function PublicPortal({
       try {
         const fsStudent = await getStudentFromFirestore(code);
         if (fsStudent) {
-          const fsGrades = await fetchGradesForStudentFromFirestore(fsStudent.inquiryCode);
+          const [fsGrades, structure] = await Promise.all([
+            fetchGradesForStudentFromFirestore(fsStudent.inquiryCode, selectedYearId),
+            loadSchoolStructure().catch(() => null),
+          ]);
           const published = fsGrades.filter((g) => g.status === 'published' && g.score !== null);
-          if (published.length > 0 && !isAll) {
-            const targetExId = Number(targetExamValue);
-            const matchedExam = exams.find((e) => e.id === targetExId);
-            const examGrades = published.filter((g) => g.examId === targetExId);
-            if (examGrades.length > 0 && matchedExam) {
-              const totalScore = examGrades.reduce((sum, g) => sum + Number(g.score || 0), 0);
-              const avg = Number((totalScore / examGrades.length).toFixed(2));
-              const scoreRating = (val: number) =>
-                val >= 90 ? 'امتياز' : val >= 80 ? 'جيد جداً' : val >= 70 ? 'جيد' : val >= 60 ? 'متوسط' : val >= 50 ? 'مقبول' : 'راسب';
-              const fallbackReport: PublicReportCard = {
-                schoolName: settings.schoolName,
-                republicHeader: settings.republicHeader,
-                ministryHeader: settings.ministryHeader,
-                directorate: settings.directorate,
-                academicYear: settings.academicYear,
-                footerText: settings.footerText,
-                emblemUrl: settings.emblemUrl,
-                ministrySealUrl: settings.ministrySealUrl,
-                primaryColor: settings.primaryColor,
-                accentColor: settings.accentColor,
-                examName: matchedExam.name,
-                issuedAt: new Date().toISOString(),
-                student: {
-                  fullName: fsStudent.fullName,
-                  inquiryCode: fsStudent.inquiryCode,
-                  className: fsStudent.className || 'السادس العلمي',
-                  sectionName: fsStudent.sectionName || 'أ',
-                },
-                hasNotesColumn: examGrades.some((g) => Boolean(g.notes?.trim())),
-                hasMaxScoreColumn: true,
-                rows: examGrades.map((g, idx) => {
-                  const sc = Number(g.score ?? 0);
-                  return {
-                    sequence: idx + 1,
-                    subjectId: g.subjectId,
-                    subjectName: g.subjectName || `مادة ${g.subjectId}`,
-                    maxScore: 100,
-                    score: sc,
-                    rating: scoreRating(sc),
-                    notes: g.notes || '',
-                  };
-                }),
-                summary: {
-                  subjectCount: examGrades.length,
-                  totalScore,
-                  totalMaxScore: examGrades.length * 100,
-                  average: avg,
-                  overallRating: scoreRating(avg),
-                },
-              };
-              setReport(fallbackReport);
-              setReportExamId(targetExId);
+          const currentStructYearId =
+            structure?.years?.find((y) => y.isCurrent)?.id || structure?.years?.[0]?.id || 0;
+          const effectiveYearId = selectedYearId || fsStudent.academicYearId || currentStructYearId;
+          const rawSubjects = structure?.subjects ?? [];
+          const matchingYearSubjects = rawSubjects.filter(
+            (s) =>
+              s.isActive &&
+              (effectiveYearId ? s.academicYearId === effectiveYearId : true) &&
+              (s.classId == null || Number(s.classId) === Number(fsStudent.classId)) &&
+              (s.sectionId == null || Number(s.sectionId) === Number(fsStudent.sectionId))
+          );
+          const baseSubjects =
+            matchingYearSubjects.length > 0
+              ? matchingYearSubjects
+              : rawSubjects.filter(
+                  (s) =>
+                    s.isActive &&
+                    (s.classId == null || Number(s.classId) === Number(fsStudent.classId)) &&
+                    (s.sectionId == null || Number(s.sectionId) === Number(fsStudent.sectionId))
+                );
+          const mergedSubjectsMap = new Map<number, Subject>();
+          for (const s of baseSubjects) mergedSubjectsMap.set(s.id, s);
+          for (const g of published) {
+            if (!mergedSubjectsMap.has(g.subjectId)) {
+              mergedSubjectsMap.set(g.subjectId, {
+                id: g.subjectId,
+                academicYearId: effectiveYearId,
+                name: g.subjectName || `مادة ${g.subjectId}`,
+                maxScore: 100,
+                displayOrder: mergedSubjectsMap.size + 1,
+                classId: fsStudent.classId || null,
+                sectionId: null,
+                isActive: true,
+              });
+            }
+          }
+          const offlineSubjects = Array.from(mergedSubjectsMap.values());
+          const clsName = fsStudent.className || 'السادس العلمي';
+          const secName = fsStudent.sectionName || 'أ';
+          const matchedClassObj = structure?.classes?.find(
+            (c) => Number(c.id) === Number(fsStudent.classId)
+          );
+          const isMinisterial = Boolean(
+            matchedClassObj?.isMinisterial || clsName.includes('السادس')
+          );
+          const studentObj: Student = {
+            id: fsStudent.id || 1,
+            academicYearId: effectiveYearId,
+            fullName: fsStudent.fullName,
+            inquiryCode: fsStudent.inquiryCode,
+            classId: fsStudent.classId || 0,
+            className: clsName,
+            sectionId: fsStudent.sectionId || 0,
+            sectionName: secName,
+            isActive: true,
+            notes: '',
+            createdAt: '',
+            updatedAt: '',
+          };
+          const gradeRecords = published.map((g, idx) => ({
+            id: idx + 1,
+            studentId: studentObj.id,
+            subjectId: g.subjectId,
+            examId: g.examId,
+            score: g.score,
+            status: 'published' as const,
+            notes: g.notes || '',
+            updatedBy: g.updatedBy || 'system',
+            updatedAt: g.updatedAt || '',
+            publishedAt: g.publishedAt || null,
+          }));
+
+          if (isAll) {
+            const builtAll = buildAllPublishedReportCard({
+              student: studentObj,
+              className: clsName,
+              sectionName: secName,
+              exams,
+              subjects: offlineSubjects,
+              grades: gradeRecords,
+              settings,
+              academicYearLabel: settings.academicYear,
+              isMinisterial,
+              allowEmptyCard: true,
+            });
+            if (builtAll) {
+              setAllReport(builtAll);
+              setReport(null);
               saveOfflineStudentResults(code, selectedYearId, targetExamValue, {
-                mode: 'single',
-                examId: targetExId,
-                report: fallbackReport,
+                mode: 'all',
+                allReport: builtAll,
               });
               saveStoredParentSession({
                 inquiryCode: code,
@@ -678,13 +723,52 @@ export function PublicPortal({
                 className: fsStudent.className || '',
                 sectionName: fsStudent.sectionName || '',
                 mode: 'grades',
-                examId: targetExamValue,
+                examId: 'all',
                 yearId: selectedYearId ?? null,
                 savedAt: new Date().toISOString(),
                 persistent: true,
               });
               setParentSessionActive(true);
               return;
+            }
+          } else {
+            const targetExId = Number(targetExamValue);
+            const matchedExam = exams.find((e) => e.id === targetExId) ?? exams[0];
+            if (matchedExam) {
+              const builtSingle = buildComputedSingleExamReportCard({
+                student: studentObj,
+                className: clsName,
+                sectionName: secName,
+                targetExam: matchedExam,
+                allExams: exams,
+                subjects: offlineSubjects,
+                allGrades: gradeRecords,
+                settings,
+                allowEmptyCard: true,
+                isMinisterial,
+              });
+              if (builtSingle) {
+                setReport(builtSingle);
+                setReportExamId(matchedExam.id);
+                saveOfflineStudentResults(code, selectedYearId, targetExamValue, {
+                  mode: 'single',
+                  examId: matchedExam.id,
+                  report: builtSingle,
+                });
+                saveStoredParentSession({
+                  inquiryCode: code,
+                  studentName: fsStudent.fullName,
+                  className: fsStudent.className || '',
+                  sectionName: fsStudent.sectionName || '',
+                  mode: 'grades',
+                  examId: targetExamValue,
+                  yearId: selectedYearId ?? null,
+                  savedAt: new Date().toISOString(),
+                  persistent: true,
+                });
+                setParentSessionActive(true);
+                return;
+              }
             }
           }
           setRegisteredStudentInfo({
@@ -789,9 +873,9 @@ export function PublicPortal({
                 academicYearId: selectedYearId || 1,
                 lessonsPerDay: 6,
                 absentLessonsToFullDay: 4,
-                warning1Days: 5,
-                warning2Days: 10,
-                warning3Days: 15,
+                warning1Days: 7,
+                warning2Days: 14,
+                warning3Days: 21,
               },
               summary: {
                 studentId: fsStudent.id,

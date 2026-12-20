@@ -244,6 +244,38 @@ export function removeLocalBucket(bucketKey: string): void {
   void idbDelete(COLLECTIONS_STORE, bucketKey, epoch);
 }
 
+export function removeLocalKeysMatching(predicate: (key: string) => boolean): void {
+  const epoch = cacheEpoch;
+  for (const key of Array.from(memoryKv.keys())) {
+    if (predicate(key)) {
+      memoryKv.delete(key);
+      void idbDelete(KV_STORE, key, epoch);
+    }
+  }
+  for (const key of Array.from(memoryBuckets.keys())) {
+    if (predicate(key)) {
+      memoryBuckets.delete(key);
+      void idbDelete(COLLECTIONS_STORE, key, epoch);
+    }
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const toDelete: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && predicate(k)) {
+          toDelete.push(k);
+        }
+      }
+      for (const k of toDelete) {
+        window.localStorage.removeItem(k);
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
 // ============================================================================
 // SECTION CURSORS & ROLE SCOPE TRACKING
 // ============================================================================

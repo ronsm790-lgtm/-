@@ -51,10 +51,18 @@ import {
   resilientGetDocs,
 } from './firebase.ts';
 import {
+  isYearCurrentInStructure,
+  loadSchoolStructure,
+} from './firestoreStore.ts';
+import {
   getLocalCacheEpoch,
   getSectionSyncCursor,
   setSectionSyncCursor,
 } from './localDbCache.ts';
+import {
+  GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+  getGenericNotificationTitle,
+} from './notificationRules.ts';
 import { emitAppNotification } from './notificationsService.ts';
 import {
   loadOfflineDailyEvalAuditLogs,
@@ -584,6 +592,10 @@ export async function createDailyEvaluationSheet(params: {
   if (!canTeacherManageDailyEval(admin)) {
     throw new Error('إنشاء التقييم اليومي متاح للمدرس فقط.');
   }
+  const structure = await loadSchoolStructure().catch(() => null);
+  if (!isYearCurrentInStructure(structure, academicYearId)) {
+    throw new Error('هذا العام الدراسي مؤرشف (للعرض فقط) ولا يمكن للأستاذ التعديل عليه.');
+  }
   if (
     !isTeacherAuthorizedForDailyEvalScope(admin, {
       classId: classObj.id,
@@ -722,12 +734,20 @@ function assertTeacherOwnsSheet(admin: AdminUser, sheet: DailyEvaluationSheet): 
   }
 }
 
+async function assertSheetYearCurrentForTeacher(academicYearId: number): Promise<void> {
+  const structure = await loadSchoolStructure().catch(() => null);
+  if (!isYearCurrentInStructure(structure, academicYearId)) {
+    throw new Error('هذا العام الدراسي مؤرشف (للعرض فقط) ولا يمكن للأستاذ التعديل عليه.');
+  }
+}
+
 export async function addPrepColumnToSheet(params: {
   admin: AdminUser;
   sheet: DailyEvaluationSheet;
   topic?: string;
 }): Promise<DailyEvaluationSheet> {
   assertTeacherOwnsSheet(params.admin, params.sheet);
+  await assertSheetYearCurrentForTeacher(params.sheet.academicYearId);
   const nowIso = new Date().toISOString();
   const nextColumns = addSequentialPrepColumn(params.sheet.prepColumns, nowIso, params.topic);
   const nextSheet: DailyEvaluationSheet = {
@@ -766,6 +786,7 @@ export async function removePrepColumnFromSheet(params: {
   entries: DailyStudentEvaluationEntry[];
 }): Promise<{ sheet: DailyEvaluationSheet; entries: DailyStudentEvaluationEntry[] }> {
   assertTeacherOwnsSheet(params.admin, params.sheet);
+  await assertSheetYearCurrentForTeacher(params.sheet.academicYearId);
   const targetCol = params.sheet.prepColumns.find((c) => c.id === params.columnId);
   const nowIso = new Date().toISOString();
   const nextColumns = removePrepColumnAndRenumber(params.sheet.prepColumns, params.columnId);
@@ -830,6 +851,7 @@ export async function updateActiveSheetRubricSnapshot(params: {
   formula: DailyEvalFormulaConfig;
 }): Promise<DailyEvaluationSheet> {
   assertTeacherOwnsSheet(params.admin, params.sheet);
+  await assertSheetYearCurrentForTeacher(params.sheet.academicYearId);
   const nowIso = new Date().toISOString();
   const nextSheet: DailyEvaluationSheet = {
     ...params.sheet,
@@ -869,6 +891,7 @@ export async function saveDailyEvalSheetEntries(params: {
   summaryNote?: string;
 }): Promise<{ sheet: DailyEvaluationSheet; entries: DailyStudentEvaluationEntry[] }> {
   assertTeacherOwnsSheet(params.admin, params.sheet);
+  await assertSheetYearCurrentForTeacher(params.sheet.academicYearId);
   const nowIso = new Date().toISOString();
 
   const normalizedEntries: DailyStudentEvaluationEntry[] = params.entriesDraft.map((entry) => ({
@@ -942,6 +965,7 @@ export async function approveAndPublishDailyEvalSheet(params: {
   entries: DailyStudentEvaluationEntry[];
 }): Promise<{ sheet: DailyEvaluationSheet; entries: DailyStudentEvaluationEntry[] }> {
   assertTeacherOwnsSheet(params.admin, params.sheet);
+  await assertSheetYearCurrentForTeacher(params.sheet.academicYearId);
   const nowIso = new Date().toISOString();
   const isPublishing = params.targetStatus === 'published';
   const isApproving = params.targetStatus === 'approved' || isPublishing;
@@ -1016,8 +1040,8 @@ export async function approveAndPublishDailyEvalSheet(params: {
         recipientKey: entry.studentNationalId,
         recipientRole: 'student',
         category: 'grade',
-        title: `تقييم يومي جديد: ${params.sheet.subjectName}`,
-        body: `نشر الأستاذ ${params.sheet.teacherName} التقييم اليومي (${DAILY_EVAL_SEMESTER_LABELS[params.sheet.semester]} — ${DAILY_EVAL_MONTH_LABELS[params.sheet.month]}).`,
+        title: getGenericNotificationTitle({ category: 'grade', navigationTarget: 'grades' }),
+        body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
         isRead: false,
         navigationTarget: 'grades',
         createdBy: params.admin.fullName || params.admin.username,

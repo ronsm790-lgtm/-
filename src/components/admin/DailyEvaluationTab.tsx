@@ -82,6 +82,7 @@ interface DailyEvaluationTabProps {
   students: Student[];
   selectedYearId: number | null;
   selectedYearLabel?: string;
+  readOnly?: boolean;
 }
 
 const TONE_OPTIONS: Array<{ value: DailyEvalColorTone; label: string }> = [
@@ -122,8 +123,10 @@ export function DailyEvaluationTab({
   students,
   selectedYearId,
   selectedYearLabel,
+  readOnly = false,
 }: DailyEvaluationTabProps) {
   const isTeacher = canTeacherManageDailyEval(currentAdmin);
+  const isTeacherReadOnly = isTeacher && Boolean(readOnly);
   const isAdminViewer = canAdminAuditDailyEval(currentAdmin);
 
   const [sheets, setSheets] = useState<DailyEvaluationSheet[]>([]);
@@ -887,7 +890,7 @@ export function DailyEvaluationTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isTeacher && (
+          {isTeacher && !isTeacherReadOnly && (
             <button
               type="button"
               onClick={handleOpenSettingsModal}
@@ -1066,24 +1069,30 @@ export function DailyEvaluationTab({
                     </p>
                   </div>
 
-                  <div className="max-w-md mx-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-                    <input
-                      type="text"
-                      value={initialTopic}
-                      onChange={(e) => setInitialTopic(e.target.value)}
-                      placeholder="موضوع تحضير 1 (اختياري)"
-                      className="flex-1 min-h-[42px] px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
-                    />
-                    <button
-                      type="button"
-                      disabled={busyAction || !selectedSubjectId || !selectedClassId || !selectedSectionId}
-                      onClick={() => void handleCreateSheet()}
-                      className="min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs sm:text-sm font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                    >
-                      <Plus className="w-4 h-4 text-[#C59B27]" />
-                      <span>إنشاء التقييم الشهري</span>
-                    </button>
-                  </div>
+                  {isTeacherReadOnly ? (
+                    <div className="max-w-md mx-auto rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs font-bold text-amber-900">
+                      هذا العام الدراسي مؤرشف (للعرض فقط) — لا يمكن إنشاء تقييم يومي جديد في عام سابق.
+                    </div>
+                  ) : (
+                    <div className="max-w-md mx-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                      <input
+                        type="text"
+                        value={initialTopic}
+                        onChange={(e) => setInitialTopic(e.target.value)}
+                        placeholder="موضوع تحضير 1 (اختياري)"
+                        className="flex-1 min-h-[42px] px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyAction || !selectedSubjectId || !selectedClassId || !selectedSectionId}
+                        onClick={() => void handleCreateSheet()}
+                        className="min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs sm:text-sm font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Plus className="w-4 h-4 text-[#C59B27]" />
+                        <span>إنشاء التقييم الشهري</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div
@@ -1144,83 +1153,85 @@ export function DailyEvaluationTab({
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      {!showAddPrepInput ? (
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() => setShowAddPrepInput(true)}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C59B27]/15 hover:bg-[#C59B27]/25 border border-[#C59B27]/40 text-[#0B1F3A] dark:text-[#f2d06b] text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>إضافة تحضير {activeTeacherSheet.prepColumns.length + 1}</span>
-                        </button>
-                      ) : (
-                        <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
-                          <input
-                            type="text"
-                            value={newPrepTopic}
-                            onChange={(e) => setNewPrepTopic(e.target.value)}
-                            placeholder={`موضوع تحضير ${activeTeacherSheet.prepColumns.length + 1} (اختياري)`}
-                            className="min-h-[32px] px-2.5 py-1 text-xs rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white w-44"
-                          />
+                    {!isTeacherReadOnly && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!showAddPrepInput ? (
                           <button
                             type="button"
                             disabled={busyAction}
-                            onClick={() => void handleAddPrepColumn()}
-                            className="min-h-[32px] px-2.5 py-1 rounded bg-[#0B1F3A] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                            onClick={() => setShowAddPrepInput(true)}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C59B27]/15 hover:bg-[#C59B27]/25 border border-[#C59B27]/40 text-[#0B1F3A] dark:text-[#f2d06b] text-xs font-extrabold cursor-pointer whitespace-nowrap"
                           >
-                            تأكيد الإضافة
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>إضافة تحضير {activeTeacherSheet.prepColumns.length + 1}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowAddPrepInput(false);
-                              setNewPrepTopic('');
-                            }}
-                            aria-label="إلغاء"
-                            className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
+                        ) : (
+                          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                            <input
+                              type="text"
+                              value={newPrepTopic}
+                              onChange={(e) => setNewPrepTopic(e.target.value)}
+                              placeholder={`موضوع تحضير ${activeTeacherSheet.prepColumns.length + 1} (اختياري)`}
+                              className="min-h-[32px] px-2.5 py-1 text-xs rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white w-44"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyAction}
+                              onClick={() => void handleAddPrepColumn()}
+                              className="min-h-[32px] px-2.5 py-1 rounded bg-[#0B1F3A] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              تأكيد الإضافة
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowAddPrepInput(false);
+                                setNewPrepTopic('');
+                              }}
+                              aria-label="إلغاء"
+                              className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
 
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => void handleSaveEntries(false)}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                      >
-                        <Save className="w-3.5 h-3.5 text-[#C59B27]" />
-                        <span>حفظ التقييمات</span>
-                      </button>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void handleSaveEntries(false)}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Save className="w-3.5 h-3.5 text-[#C59B27]" />
+                          <span>حفظ التقييمات</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => void handlePublishStatus('approved')}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                      >
-                        <UserCheck className="w-3.5 h-3.5" />
-                        <span>اعتماد</span>
-                      </button>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void handlePublishStatus('approved')}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <UserCheck className="w-3.5 h-3.5" />
+                          <span>اعتماد</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => void handlePublishStatus('published')}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>اعتماد ونشر للطلبة</span>
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void handlePublishStatus('published')}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>اعتماد ونشر للطلبة</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Display Size / Mode Controls + Quick Search */}
                   <SheetViewControlsBar
-                    readOnly={false}
+                    readOnly={isTeacherReadOnly}
                     entryMode={entryMode}
                     onEntryModeChange={setEntryMode}
                     matrixScale={matrixScale}
@@ -1234,7 +1245,7 @@ export function DailyEvaluationTab({
                   />
 
                   {/* Bulk Quick Column Fill Bar (Table Mode) */}
-                  {entryMode === 'table' && (
+                  {entryMode === 'table' && !isTeacherReadOnly && (
                     <QuickColumnFillBar
                       key={`${activeTeacherSheet.id}:${activeTeacherSheet.prepColumns.length}`}
                       sheet={activeTeacherSheet}
@@ -1249,6 +1260,7 @@ export function DailyEvaluationTab({
                       key={activeTeacherSheet.id}
                       sheet={activeTeacherSheet}
                       entries={filteredDraftEntries}
+                      readOnly={isTeacherReadOnly}
                       busy={busyAction}
                       onPrepChange={handlePrepCellChange}
                       onGeneralChange={handleGeneralCellChange}
@@ -1261,7 +1273,7 @@ export function DailyEvaluationTab({
                     <EvaluationMatrixTable
                       sheet={activeTeacherSheet}
                       entries={filteredDraftEntries}
-                      readOnly={false}
+                      readOnly={isTeacherReadOnly}
                       busy={busyAction}
                       matrixScale={matrixScale}
                       isFullscreen={isFullscreen}

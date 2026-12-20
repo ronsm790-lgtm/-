@@ -177,6 +177,7 @@ export function buildPublicReportCard(params: {
   grades: GradeRecord[];
   settings: SchoolSettings;
   allowEmptyCard?: boolean;
+  isMinisterial?: boolean;
 }): PublicReportCard | null {
   const {
     student,
@@ -187,6 +188,7 @@ export function buildPublicReportCard(params: {
     grades,
     settings,
     allowEmptyCard = false,
+    isMinisterial = false,
   } = params;
 
   // Strictly filter ONLY published grades for this exact student and this exact exam
@@ -208,7 +210,7 @@ export function buildPublicReportCard(params: {
   }
 
   const orderedSubjects = [...subjects]
-    .filter((s) => !isSubjectExcludedForClass(s.name, className))
+    .filter((s) => !isSubjectExcludedForClass(s.name, className, isMinisterial))
     .sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id);
 
   const rawRows: Array<{
@@ -227,8 +229,8 @@ export function buildPublicReportCard(params: {
     if (!hasScore) {
       if (!allowEmptyCard) continue;
       if (!subj.isActive) continue;
-      const classOk = subj.classId === null || subj.classId === student.classId;
-      const sectionOk = subj.sectionId === null || subj.sectionId === student.sectionId;
+      const classOk = subj.classId === null || subj.classId === undefined || subj.classId === student.classId;
+      const sectionOk = subj.sectionId === null || subj.sectionId === undefined || subj.sectionId === student.sectionId;
       if (!classOk || !sectionOk) continue;
     }
 
@@ -362,6 +364,7 @@ function summarizeIraqiColumn(values: Array<number | null>): IraqiCardColumnSumm
 
 function buildStudentIraqiMatrix(params: {
   student: Student;
+  className?: string;
   exams: Exam[];
   subjects: Subject[];
   publishedGrades: GradeRecord[];
@@ -373,6 +376,7 @@ function buildStudentIraqiMatrix(params: {
 }): { iraqiRows: IraqiCardRow[]; iraqiSummary: IraqiCardSummary } {
   const {
     student,
+    className,
     exams,
     subjects,
     publishedGrades,
@@ -382,6 +386,7 @@ function buildStudentIraqiMatrix(params: {
     subjectExemptions = [],
     overallExemption = null,
   } = params;
+  const effectiveClassName = className || student.className;
 
   const examIdsBySlot = new Map<IraqiExamSlot, number[]>();
   for (const ex of exams) {
@@ -438,11 +443,11 @@ function buildStudentIraqiMatrix(params: {
 
   const applicableSubjects = [...subjects]
     .filter((s) => {
-      if (isSubjectExcludedForClass(s.name, student.className, isMinisterial)) return false;
+      if (isSubjectExcludedForClass(s.name, effectiveClassName, isMinisterial)) return false;
       if (subjectIdsWithGrades.has(s.id) || qualBySubject.has(s.id) || exemptBySubject.has(s.id)) return true;
       if (!s.isActive) return false;
-      const classOk = s.classId === null || s.classId === student.classId;
-      const sectionOk = s.sectionId === null || s.sectionId === student.sectionId;
+      const classOk = s.classId === null || s.classId === undefined || s.classId === student.classId;
+      const sectionOk = s.sectionId === null || s.sectionId === undefined || s.sectionId === student.sectionId;
       return classOk && sectionOk;
     })
     .sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id);
@@ -617,6 +622,7 @@ export function buildComputedSingleExamReportCard(params: {
   settings: SchoolSettings;
   filterSubjectId?: number | null;
   allowEmptyCard?: boolean;
+  isMinisterial?: boolean;
 }): PublicReportCard | null {
   const effectiveSubjects = params.filterSubjectId
     ? params.subjects.filter((s) => s.id === params.filterSubjectId)
@@ -631,6 +637,7 @@ export function buildComputedSingleExamReportCard(params: {
     grades: params.allGrades,
     settings: params.settings,
     allowEmptyCard: params.allowEmptyCard,
+    isMinisterial: params.isMinisterial,
   });
 }
 
@@ -836,6 +843,8 @@ export function buildAllPublishedReportCard(params: {
       subjects,
       grades: publishedGrades,
       settings,
+      allowEmptyCard,
+      isMinisterial,
     });
     if (single) {
       builtExams.push({
@@ -861,12 +870,15 @@ export function buildAllPublishedReportCard(params: {
   const matrixSubjects: AllPublishedReportCard['matrixSubjects'] = [];
   let seq = 1;
   for (const subj of orderedSubjects) {
+    if (isSubjectExcludedForClass(subj.name, className, isMinisterial)) continue;
     const scoresByExam: Record<number, { score: number | null; rating: string; notes?: string } | undefined> = {};
     let hasAny = false;
     for (const ex of builtExams) {
       const found = ex.rows.find((r) => r.subjectId === subj.id);
       if (found) {
-        hasAny = true;
+        if (found.score !== null) {
+          hasAny = true;
+        }
         scoresByExam[ex.examId] = {
           score: found.score,
           rating: found.rating,
@@ -874,7 +886,11 @@ export function buildAllPublishedReportCard(params: {
         };
       }
     }
-    if (hasAny) {
+    const isApplicableCurriculum =
+      subj.isActive &&
+      (subj.classId === null || subj.classId === undefined || subj.classId === student.classId) &&
+      (subj.sectionId === null || subj.sectionId === undefined || subj.sectionId === student.sectionId);
+    if (hasAny || (allowEmptyCard && isApplicableCurriculum)) {
       matrixSubjects.push({
         sequence: seq++,
         subjectId: subj.id,
@@ -887,6 +903,7 @@ export function buildAllPublishedReportCard(params: {
 
   const { iraqiRows, iraqiSummary } = buildStudentIraqiMatrix({
     student,
+    className,
     exams: orderedExams,
     subjects: orderedSubjects,
     publishedGrades,
@@ -1550,9 +1567,136 @@ export function validateGradeImportRows(
   };
 }
 
+export function parseRequestedRosterExamIds(
+  examIdParam: unknown,
+  examIdsParam: unknown,
+  availableExams: Exam[]
+): Exam[] {
+  const activeMap = new Map<number, Exam>();
+  for (const ex of availableExams) {
+    activeMap.set(ex.id, ex);
+  }
+
+  const orderedIds: number[] = [];
+  const rawList = String(examIdsParam ?? '').trim();
+  if (rawList) {
+    for (const part of rawList.split(',')) {
+      const n = Number(part.trim());
+      if (Number.isInteger(n) && n > 0 && !orderedIds.includes(n)) {
+        orderedIds.push(n);
+      }
+    }
+  }
+
+  const singleId = Number(examIdParam);
+  if (orderedIds.length === 0 && Number.isInteger(singleId) && singleId > 0) {
+    orderedIds.push(singleId);
+  }
+
+  const resolved: Exam[] = [];
+  for (const id of orderedIds) {
+    const found = activeMap.get(id);
+    if (found) resolved.push(found);
+  }
+  return resolved.sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id);
+}
+
+export function resolveGroupRosterAccessForAdmin(params: {
+  role: 'owner' | 'supervisor' | 'teacher';
+  assignments?: TeacherAssignment[];
+  classes: SchoolClass[];
+  sections: Section[];
+  subjects: Subject[];
+  exams: Exam[];
+  selectedClassId: number | null;
+  selectedSubjectId: number | null;
+}) {
+  const {
+    role,
+    assignments = [],
+    classes,
+    sections,
+    subjects,
+    exams,
+    selectedClassId,
+    selectedSubjectId,
+  } = params;
+  const isTeacher = role === 'teacher';
+
+  const allowedClasses = isTeacher
+    ? classes.filter((c) => assignments.some((a) => a.classId === c.id))
+    : classes;
+
+  const effectiveClass =
+    (selectedClassId ? allowedClasses.find((c) => c.id === selectedClassId) : null) ??
+    allowedClasses[0] ??
+    null;
+  const effectiveClassId = effectiveClass?.id ?? null;
+
+  const classApplicableSubjects = subjects
+    .filter(
+      (sub) =>
+        sub.isActive &&
+        (sub.classId === null || sub.classId === undefined || sub.classId === effectiveClassId) &&
+        !isSubjectExcludedForClass(
+          sub.name,
+          effectiveClass?.name,
+          effectiveClass?.isMinisterial
+        )
+    )
+    .sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id);
+
+  const allowedSubjects = isTeacher
+    ? classApplicableSubjects.filter((sub) =>
+        assignments.some(
+          (a) => a.classId === effectiveClassId && a.subjectId === sub.id
+        )
+      )
+    : classApplicableSubjects;
+
+  const effectiveSubjectId =
+    selectedSubjectId && allowedSubjects.some((s) => s.id === selectedSubjectId)
+      ? selectedSubjectId
+      : isTeacher
+        ? allowedSubjects[0]?.id ?? null
+        : null;
+
+  const classSections = sections.filter((s) => s.classId === effectiveClassId);
+  const allowedSections = !isTeacher
+    ? classSections
+    : effectiveClassId && effectiveSubjectId
+      ? classSections.filter((sec) =>
+          isTeacherAuthorizedForScope(
+            assignments,
+            effectiveClassId,
+            sec.id,
+            effectiveSubjectId
+          )
+        )
+      : [];
+
+  const allowedExams =
+    isTeacher && exams.some((e) => isTeacherAllowedExamName(e.name))
+      ? exams.filter((e) => isTeacherAllowedExamName(e.name))
+      : exams;
+
+  return {
+    isTeacher,
+    canSelectAllSubjects: !isTeacher,
+    canViewIndividualCards: !isTeacher,
+    allowedClasses,
+    allowedSubjects,
+    allowedSections,
+    allowedExams,
+    effectiveClassId,
+    effectiveSubjectId,
+  };
+}
+
 export function buildGroupExamRoster(params: {
   settings: SchoolSettings;
-  exam: Exam;
+  exam?: Exam;
+  exams?: Exam[];
   schoolClass: SchoolClass;
   section: Section | null;
   students: Student[];
@@ -1560,10 +1704,13 @@ export function buildGroupExamRoster(params: {
   grades: GradeRecord[];
   onlyPublished: boolean;
   subjectId?: number | null;
+  teacherAssignments?: TeacherAssignment[];
+  restrictToTeacher?: boolean;
 }): GroupExamRoster {
   const {
     settings,
     exam,
+    exams,
     schoolClass,
     section,
     students,
@@ -1571,15 +1718,33 @@ export function buildGroupExamRoster(params: {
     grades,
     onlyPublished,
     subjectId = null,
+    teacherAssignments = [],
+    restrictToTeacher = false,
   } = params;
 
+  const examList =
+    exams && exams.length > 0
+      ? [...exams].sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id)
+      : exam
+        ? [exam]
+        : [];
+  const primaryExam = examList[0] ?? exam!;
+  const isMultiExamSubjectMode = Boolean(subjectId !== null && examList.length > 1);
+
   const filteredStudents = [...students]
-    .filter(
-      (s) =>
-        s.isActive &&
-        s.classId === schoolClass.id &&
-        (section === null || s.sectionId === section.id)
-    )
+    .filter((s) => {
+      if (!s.isActive || s.classId !== schoolClass.id) return false;
+      if (section !== null && s.sectionId !== section.id) return false;
+      if (restrictToTeacher && subjectId !== null) {
+        return isTeacherAuthorizedForScope(
+          teacherAssignments,
+          s.classId,
+          s.sectionId,
+          subjectId
+        );
+      }
+      return true;
+    })
     .sort((a, b) => {
       const secCmp = (a.sectionName || '').localeCompare(b.sectionName || '', 'ar');
       if (secCmp !== 0) return secCmp;
@@ -1587,19 +1752,100 @@ export function buildGroupExamRoster(params: {
     });
 
   const applicableSubjects = [...subjects]
-    .filter(
-      (sub) =>
-        sub.isActive &&
-        !isSubjectExcludedForClass(sub.name, schoolClass.name, schoolClass.isMinisterial) &&
-        (sub.classId === null || sub.classId === schoolClass.id) &&
-        (sub.sectionId === null || (section !== null && sub.sectionId === section.id)) &&
-        (subjectId === null || sub.id === subjectId)
-    )
+    .filter((sub) => {
+      if (!sub.isActive) return false;
+      if (isSubjectExcludedForClass(sub.name, schoolClass.name, schoolClass.isMinisterial)) {
+        return false;
+      }
+      if (sub.classId !== null && sub.classId !== undefined && sub.classId !== schoolClass.id) {
+        return false;
+      }
+      if (
+        sub.sectionId !== null &&
+        sub.sectionId !== undefined &&
+        (section === null || sub.sectionId !== section.id)
+      ) {
+        return false;
+      }
+      if (subjectId !== null && sub.id !== subjectId) {
+        return false;
+      }
+      if (restrictToTeacher) {
+        if (subjectId === null) return false;
+        return teacherAssignments.some(
+          (a) =>
+            a.classId === schoolClass.id &&
+            a.subjectId === sub.id &&
+            (a.sectionId === null || section === null || a.sectionId === section.id)
+        );
+      }
+      return true;
+    })
     .sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id);
+
+  const selectedSubject =
+    subjectId !== null ? applicableSubjects.find((s) => s.id === subjectId) ?? null : null;
+
+  if (isMultiExamSubjectMode && selectedSubject) {
+    const allowedExamIds = new Set(examList.map((e) => e.id));
+    const gradeByStudentExam = new Map<string, GradeRecord>();
+    for (const g of grades) {
+      if (g.subjectId !== selectedSubject.id) continue;
+      if (!allowedExamIds.has(g.examId)) continue;
+      if (onlyPublished && g.status !== 'published') continue;
+      gradeByStudentExam.set(`${g.studentId}:${g.examId}`, g);
+    }
+
+    const rows = filteredStudents.map((st, idx) => {
+      const scoresBySubject: Record<number, { score: number | null; status: GradeStatus; notes: string }> = {};
+      for (const ex of examList) {
+        const rec = gradeByStudentExam.get(`${st.id}:${ex.id}`);
+        scoresBySubject[ex.id] = rec
+          ? { score: rec.score, status: rec.status, notes: rec.notes }
+          : { score: null, status: 'draft', notes: '' };
+      }
+      return {
+        sequence: idx + 1,
+        studentId: st.id,
+        fullName: st.fullName,
+        inquiryCode: st.inquiryCode,
+        className: st.className || schoolClass.name,
+        sectionName: st.sectionName || section?.name || '',
+        scoresBySubject,
+      };
+    });
+
+    const joinedExamNames = examList.map((e) => e.name).join('، ');
+    return {
+      schoolName: settings.schoolName,
+      republicHeader: settings.republicHeader,
+      ministryHeader: settings.ministryHeader,
+      directorate: settings.directorate,
+      academicYear: primaryExam.academicYear || settings.academicYear,
+      footerText: settings.footerText,
+      emblemUrl: settings.emblemUrl,
+      rosterMode: 'subject_multi_exams',
+      examId: primaryExam.id,
+      examIds: examList.map((e) => e.id),
+      examName: `${examList.length} امتحانات`,
+      examLabel: joinedExamNames,
+      className: schoolClass.name,
+      sectionLabel: section ? `شعبة ${section.name}` : 'جميع الشعب',
+      includeAllSections: section === null,
+      subjectId: selectedSubject.id,
+      subjectLabel: selectedSubject.name,
+      subjects: examList.map((ex) => ({
+        id: ex.id,
+        name: ex.name,
+        maxScore: selectedSubject.maxScore,
+      })),
+      rows,
+    };
+  }
 
   const gradeMap = new Map<string, GradeRecord>();
   for (const g of grades) {
-    if (g.examId !== exam.id) continue;
+    if (g.examId !== primaryExam.id) continue;
     if (onlyPublished && g.status !== 'published') continue;
     gradeMap.set(`${g.studentId}:${g.subjectId}`, g);
   }
@@ -1623,19 +1869,19 @@ export function buildGroupExamRoster(params: {
     };
   });
 
-  const selectedSubject =
-    subjectId !== null ? applicableSubjects.find((s) => s.id === subjectId) ?? null : null;
-
   return {
     schoolName: settings.schoolName,
     republicHeader: settings.republicHeader,
     ministryHeader: settings.ministryHeader,
     directorate: settings.directorate,
-    academicYear: exam.academicYear || settings.academicYear,
+    academicYear: primaryExam.academicYear || settings.academicYear,
     footerText: settings.footerText,
     emblemUrl: settings.emblemUrl,
-    examId: exam.id,
-    examName: exam.name,
+    rosterMode: 'exam_all_subjects',
+    examId: primaryExam.id,
+    examIds: [primaryExam.id],
+    examName: primaryExam.name,
+    examLabel: primaryExam.name,
     className: schoolClass.name,
     sectionLabel: section ? `شعبة ${section.name}` : 'جميع الشعب',
     includeAllSections: section === null,

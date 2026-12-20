@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  Archive,
   Armchair,
   BookOpen,
   CalendarRange,
@@ -7,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Home,
+  Info,
   LogOut,
   MapPin,
   MessageSquare,
@@ -17,13 +19,25 @@ import {
   ShieldCheck,
   User,
 } from 'lucide-react';
+import {
+  getAcademicYearPermissions,
+  resolveEffectiveSelectedYearId,
+  resolveStudentProfileForYear,
+} from '../lib/academicYearRules.ts';
 import { apiFetch } from '../lib/api.ts';
 import {
   fetchAttendanceForStudentFromFirestore,
   fetchGradesForStudentFromFirestore,
 } from '../lib/firestoreService.ts';
-import { buildAllPublishedReportCard } from '../lib/gradeRules.ts';
-import { fetchPrivateInquiries } from '../lib/inquiriesService.ts';
+import { getSingleStudentFromFirestore, loadSchoolStructure } from '../lib/firestoreStore.ts';
+import {
+  buildAllPublishedReportCard,
+  buildComputedSingleExamReportCard,
+} from '../lib/gradeRules.ts';
+import {
+  fetchPrivateInquiries,
+  subscribeToStudentInquiries,
+} from '../lib/inquiriesService.ts';
 import { countUnreadNotifications } from '../lib/notificationRules.ts';
 import {
   registerPushNotificationsForUser,
@@ -63,7 +77,9 @@ import type {
   PublicObjectionNoticeItem,
   PublicReportCard,
   SchoolSettings,
+  Student,
   StudentPersistentSession,
+  Subject,
   WeeklyScheduleEntry,
 } from '../types/school.ts';
 import { AttendanceReportCard } from './AttendanceReportCard.tsx';
@@ -155,13 +171,80 @@ export function StudentDashboard({
   const [weeklySchedules, setWeeklySchedules] = useState<WeeklyScheduleEntry[]>([]);
   const [examSchedules, setExamSchedules] = useState<ExamScheduleEntry[]>([]);
 
+  // Per-year resolved student enrollment record so grade/section changes cleanly per selected academic year
+  const effectiveSelectedYearId = useMemo(
+    () => resolveEffectiveSelectedYearId(academicYears, selectedYearId),
+    [academicYears, selectedYearId]
+  );
+  const selectedYearObj = useMemo(
+    () => academicYears.find((y) => y.id === effectiveSelectedYearId) ?? null,
+    [academicYears, effectiveSelectedYearId]
+  );
+  const yearPermissions = useMemo(
+    () => getAcademicYearPermissions({ year: selectedYearObj, role: 'student' }),
+    [selectedYearObj]
+  );
+
+  const [yearStudentRecord, setYearStudentRecord] = useState<Student | null>(null);
+  const [yearStudentLoaded, setYearStudentLoaded] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    if (!session.nationalId || !effectiveSelectedYearId) {
+      setYearStudentRecord(null);
+      setYearStudentLoaded(false);
+      return;
+    }
+    setYearStudentLoaded(false);
+    getSingleStudentFromFirestore(session.nationalId, effectiveSelectedYearId)
+      .then((rec) => {
+        if (!active) return;
+        setYearStudentRecord(rec);
+        setYearStudentLoaded(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setYearStudentLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [effectiveSelectedYearId, session.nationalId]);
+
+  const resolvedProfile = useMemo(
+    () =>
+      resolveStudentProfileForYear(
+        session,
+        yearStudentRecord,
+        effectiveSelectedYearId,
+        yearStudentLoaded
+      ),
+    [session, yearStudentRecord, effectiveSelectedYearId, yearStudentLoaded]
+  );
+  const effectiveSession = resolvedProfile.effectiveSession;
+
+  // When switching to an archived year, lock UI exclusively to official grades & attendance
+  useEffect(() => {
+    if (yearPermissions.isArchived) {
+      if (
+        !yearPermissions.allowedStudentTabs.includes(activeTab)
+      ) {
+        setActiveTab('grades');
+      }
+      if (gradesSubTab !== 'official') {
+        setGradesSubTab('official');
+      }
+      setShowObjectionForm(false);
+    }
+  }, [yearPermissions.isArchived, yearPermissions.allowedStudentTabs, activeTab, gradesSubTab]);
+
   useEffect(() => {
     const unsubSeating = subscribeToStudentPublishedSeating({
       viewerRole: 'student',
-      studentNationalId: session.nationalId,
+      studentNationalId: effectiveSession.nationalId,
       onData: (rows) => {
-        const filtered = selectedYearId
-          ? rows.filter((r) => r.plan.academicYearId === selectedYearId)
+        const filtered = effectiveSelectedYearId
+          ? rows.filter((r) => r.plan.academicYearId === effectiveSelectedYearId)
           : rows;
         setPublishedSeatingBanner(
           filtered[0] ? { plan: filtered[0].plan, assignment: filtered[0].assignment } : null
@@ -169,16 +252,18 @@ export function StudentDashboard({
       },
     });
     return () => unsubSeating();
-  }, [selectedYearId, session.nationalId]);
+  }, [effectiveSelectedYearId, effectiveSession.nationalId]);
 
   const studentTargetKeys = useMemo(
     () => [
-      `student:${session.nationalId}`,
-      `class:${session.classId}`,
-      `section:${session.classId}:${session.sectionId}`,
+      `student:${effectiveSession.nationalId}`,
+      ...(effectiveSession.classId ? [`class:${effectiveSession.classId}`] : []),
+      ...(effectiveSession.classId && effectiveSession.sectionId
+        ? [`section:${effectiveSession.classId}:${effectiveSession.sectionId}`]
+        : []),
       'all',
     ],
-    [session.classId, session.nationalId, session.sectionId]
+    [effectiveSession.classId, effectiveSession.nationalId, effectiveSession.sectionId]
   );
 
   const unreadNotificationsCount = useMemo(
@@ -198,48 +283,66 @@ export function StudentDashboard({
     () => ({
       kind: 'student' as const,
       role: 'student' as const,
-      nationalId: session.nationalId,
-      fullName: session.fullName,
-      classId: session.classId,
-      className: session.className,
-      sectionId: session.sectionId,
-      sectionName: session.sectionName,
+      nationalId: effectiveSession.nationalId,
+      fullName: effectiveSession.fullName,
+      classId: effectiveSession.classId,
+      className: effectiveSession.className,
+      sectionId: effectiveSession.sectionId,
+      sectionName: effectiveSession.sectionName,
     }),
     [
-      session.classId,
-      session.className,
-      session.fullName,
-      session.nationalId,
-      session.sectionId,
-      session.sectionName,
+      effectiveSession.classId,
+      effectiveSession.className,
+      effectiveSession.fullName,
+      effectiveSession.nationalId,
+      effectiveSession.sectionId,
+      effectiveSession.sectionName,
     ]
   );
 
   const upcomingExamsCount = useMemo(
     () =>
-      filterExamScheduleForStudent(examSchedules, {
-        classId: session.classId,
-        sectionId: session.sectionId,
-      }).filter((e) => e.status === 'scheduled').length,
-    [examSchedules, session.classId, session.sectionId]
+      effectiveSession.classId
+        ? filterExamScheduleForStudent(examSchedules, {
+            classId: effectiveSession.classId,
+            sectionId: effectiveSession.sectionId,
+          }).filter((e) => e.status === 'scheduled').length
+        : 0,
+    [examSchedules, effectiveSession.classId, effectiveSession.sectionId]
   );
 
   useEffect(() => {
     const unsubNotifs = subscribeToNotifications({
-      recipientKey: session.nationalId,
+      recipientKey: effectiveSession.nationalId,
       role: 'student',
       targetKeys: studentTargetKeys,
       onNotifications: setNotifications,
     });
+    const studentInqActor = {
+      kind: 'student' as const,
+      role: 'student' as const,
+      fullName: effectiveSession.fullName,
+      nationalId: effectiveSession.nationalId,
+      classId: effectiveSession.classId,
+      sectionId: effectiveSession.sectionId,
+    };
+    let unsubLiveInq: (() => void) | null = null;
+    if (!yearPermissions.isArchived && resolvedProfile.enrolledInSelectedYear) {
+      unsubLiveInq = subscribeToStudentInquiries(studentInqActor, (list) => {
+        setUnreadInquiriesCount(
+          list.filter((i) => i.unreadByStudent || i.unreadForStudent).length
+        );
+      });
+    } else {
+      setUnreadInquiriesCount(0);
+    }
+
     const refreshUnreadInquiries = () => {
-      fetchPrivateInquiries({
-        kind: 'student',
-        role: 'student',
-        fullName: session.fullName,
-        nationalId: session.nationalId,
-        classId: session.classId,
-        sectionId: session.sectionId,
-      })
+      if (yearPermissions.isArchived || !resolvedProfile.enrolledInSelectedYear) {
+        setUnreadInquiriesCount(0);
+        return;
+      }
+      fetchPrivateInquiries(studentInqActor)
         .then((list) => {
           setUnreadInquiriesCount(
             list.filter((i) => i.unreadByStudent || i.unreadForStudent).length
@@ -259,14 +362,22 @@ export function StudentDashboard({
     window.addEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
 
     void registerPushNotificationsForUser({
-      recipientKey: session.nationalId,
+      recipientKey: effectiveSession.nationalId,
       role: 'student',
       targetKeys: studentTargetKeys,
     });
     const unsubForegroundPush = setupForegroundPushListener({
-      recipientKey: session.nationalId,
+      recipientKey: effectiveSession.nationalId,
       role: 'student',
       onNotificationClick: ({ navigationTarget }) => {
+        if (yearPermissions.isArchived) {
+          if (navigationTarget === 'grades' || navigationTarget === 'attendance') {
+            setActiveTab(navigationTarget);
+          } else {
+            setActiveTab('grades');
+          }
+          return;
+        }
         if (
           navigationTarget === 'grades' ||
           navigationTarget === 'schedules' ||
@@ -284,17 +395,20 @@ export function StudentDashboard({
     return () => {
       unsubNotifs();
       unsubForegroundPush();
+      unsubLiveInq?.();
       unsubMetaInq();
       window.removeEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
       unsubWeekly();
       unsubExams();
     };
   }, [
-    session.classId,
-    session.fullName,
-    session.nationalId,
-    session.sectionId,
+    effectiveSession.classId,
+    effectiveSession.fullName,
+    effectiveSession.nationalId,
+    effectiveSession.sectionId,
+    resolvedProfile.enrolledInSelectedYear,
     studentTargetKeys,
+    yearPermissions.isArchived,
   ]);
 
   useEffect(() => {
@@ -308,7 +422,19 @@ export function StudentDashboard({
       const targetExamId = overrideExamId ?? selectedExamId;
       setLoadingReport(true);
       setGradesMessage(null);
-      const cached = loadOfflineStudentResults(session.nationalId, selectedYearId, targetExamId);
+      if (yearStudentLoaded && !resolvedProfile.enrolledInSelectedYear) {
+        setReport(null);
+        setAllReport(null);
+        setObjectionNotices([]);
+        setGradesMessage('لا يوجد تسجيل أو درجات لك في هذا العام الدراسي.');
+        setLoadingReport(false);
+        return;
+      }
+      const cached = loadOfflineStudentResults(
+        effectiveSession.nationalId,
+        effectiveSelectedYearId,
+        targetExamId
+      );
       if (cached) {
         setObjectionNotices(cached.objectionNotices || []);
         if (cached.mode === 'all' && cached.allReport) {
@@ -335,21 +461,31 @@ export function StudentDashboard({
         }>('/api/public/results', {
           method: 'POST',
           body: JSON.stringify({
-            inquiryCode: session.nationalId,
+            inquiryCode: effectiveSession.nationalId,
             examId: targetExamId === 'all' ? 'all' : Number(targetExamId),
-            ...(selectedYearId ? { yearId: selectedYearId } : {}),
+            ...(effectiveSelectedYearId ? { yearId: effectiveSelectedYearId } : {}),
           }),
         });
         setObjectionNotices(data.objectionNotices || []);
         if (data.mode === 'all' && data.allReport) {
           setAllReport(data.allReport);
           setReport(null);
-          saveOfflineStudentResults(session.nationalId, selectedYearId, targetExamId, data);
+          saveOfflineStudentResults(
+            effectiveSession.nationalId,
+            effectiveSelectedYearId,
+            targetExamId,
+            data
+          );
         } else if (data.report) {
           setReport(data.report);
           setAllReport(null);
           setReportExamId(data.examId ?? (targetExamId === 'all' ? null : Number(targetExamId)));
-          saveOfflineStudentResults(session.nationalId, selectedYearId, targetExamId, data);
+          saveOfflineStudentResults(
+            effectiveSession.nationalId,
+            effectiveSelectedYearId,
+            targetExamId,
+            data
+          );
         } else if (!cached) {
           setGradesMessage(
             data.message || 'لم تُنشر درجات معتمدة لهذا الامتحان بعد.'
@@ -361,145 +497,150 @@ export function StudentDashboard({
           return;
         }
         try {
-          const fsGrades = await fetchGradesForStudentFromFirestore(session.nationalId);
+          const [fsGrades, structure] = await Promise.all([
+            fetchGradesForStudentFromFirestore(
+              effectiveSession.nationalId,
+              effectiveSelectedYearId
+            ),
+            loadSchoolStructure().catch(() => null),
+          ]);
           const published = fsGrades.filter((g) => g.status === 'published' && g.score !== null);
-          if (targetExamId === 'all') {
-            const derivedSubjectsMap = new Map<number, { id: number; name: string }>();
-            for (const g of published) {
-              if (!derivedSubjectsMap.has(g.subjectId)) {
-                derivedSubjectsMap.set(g.subjectId, {
-                  id: g.subjectId,
-                  name: g.subjectName || `مادة ${g.subjectId}`,
-                });
-              }
+
+          const currentStructYearId =
+            structure?.years?.find((y) => y.isCurrent)?.id || structure?.years?.[0]?.id || 0;
+          const effectiveYearId = effectiveSelectedYearId || currentStructYearId;
+          const rawSubjects = structure?.subjects ?? [];
+          const matchingYearSubjects = rawSubjects.filter(
+            (s) =>
+              s.isActive &&
+              (effectiveYearId ? s.academicYearId === effectiveYearId : true) &&
+              (s.classId == null || Number(s.classId) === Number(effectiveSession.classId)) &&
+              (s.sectionId == null || Number(s.sectionId) === Number(effectiveSession.sectionId))
+          );
+          const baseSubjects =
+            matchingYearSubjects.length > 0
+              ? matchingYearSubjects
+              : rawSubjects.filter(
+                  (s) =>
+                    s.isActive &&
+                    (s.classId == null || Number(s.classId) === Number(effectiveSession.classId)) &&
+                    (s.sectionId == null || Number(s.sectionId) === Number(effectiveSession.sectionId))
+                );
+
+          const mergedSubjectsMap = new Map<number, Subject>();
+          for (const s of baseSubjects) {
+            mergedSubjectsMap.set(s.id, s);
+          }
+          for (const g of published) {
+            if (!mergedSubjectsMap.has(g.subjectId)) {
+              mergedSubjectsMap.set(g.subjectId, {
+                id: g.subjectId,
+                academicYearId: effectiveYearId,
+                name: g.subjectName || `مادة ${g.subjectId}`,
+                maxScore: 100,
+                displayOrder: mergedSubjectsMap.size + 1,
+                classId: effectiveSession.classId,
+                sectionId: null,
+                isActive: true,
+              });
             }
-            const offlineSubjects = Array.from(derivedSubjectsMap.values()).map((s, idx) => ({
-              id: s.id,
-              academicYearId: selectedYearId || 1,
-              name: s.name,
-              maxScore: 100,
-              displayOrder: idx + 1,
-              classId: session.classId,
-              sectionId: null,
-              isActive: true,
-            }));
-            const studentObj = {
-              id: session.studentId || 1,
-              academicYearId: selectedYearId || 1,
-              fullName: session.fullName,
-              inquiryCode: session.nationalId,
-              classId: session.classId,
-              className: session.className,
-              sectionId: session.sectionId,
-              sectionName: session.sectionName,
-              isActive: true,
-              notes: '',
-              createdAt: '',
-              updatedAt: '',
-            };
-            const gradeRecords = published.map((g, idx) => ({
-              id: idx + 1,
-              studentId: studentObj.id,
-              subjectId: g.subjectId,
-              examId: g.examId,
-              score: g.score,
-              status: 'published' as const,
-              notes: g.notes || '',
-              updatedBy: g.updatedBy || 'system',
-              updatedAt: g.updatedAt || '',
-              publishedAt: g.publishedAt || null,
-            }));
+          }
+          const offlineSubjects = Array.from(mergedSubjectsMap.values());
+          const matchedClassObj = structure?.classes?.find(
+            (c) => Number(c.id) === Number(effectiveSession.classId)
+          );
+          const isMinisterial = Boolean(
+            matchedClassObj?.isMinisterial || effectiveSession.className.includes('السادس')
+          );
+          const studentObj: Student = {
+            id: effectiveSession.studentId || 1,
+            academicYearId: effectiveYearId,
+            fullName: effectiveSession.fullName,
+            inquiryCode: effectiveSession.nationalId,
+            classId: effectiveSession.classId,
+            className: effectiveSession.className,
+            sectionId: effectiveSession.sectionId,
+            sectionName: effectiveSession.sectionName,
+            isActive: true,
+            notes: '',
+            createdAt: '',
+            updatedAt: '',
+          };
+          const gradeRecords = published.map((g, idx) => ({
+            id: idx + 1,
+            studentId: studentObj.id,
+            subjectId: g.subjectId,
+            examId: g.examId,
+            score: g.score,
+            status: 'published' as const,
+            notes: g.notes || '',
+            updatedBy: g.updatedBy || 'system',
+            updatedAt: g.updatedAt || '',
+            publishedAt: g.publishedAt || null,
+          }));
+
+          if (targetExamId === 'all') {
             const builtAll = buildAllPublishedReportCard({
               student: studentObj,
-              className: session.className,
-              sectionName: session.sectionName,
+              className: effectiveSession.className,
+              sectionName: effectiveSession.sectionName,
               exams,
               subjects: offlineSubjects,
               grades: gradeRecords,
               settings,
-              isMinisterial: session.className.includes('السادس'),
+              academicYearLabel: selectedYearObj?.name || settings.academicYear,
+              isMinisterial,
               allowEmptyCard: true,
             });
             if (builtAll) {
               setAllReport(builtAll);
               setReport(null);
-              saveOfflineStudentResults(session.nationalId, selectedYearId, targetExamId, {
-                mode: 'all',
-                allReport: builtAll,
-              });
+              saveOfflineStudentResults(
+                effectiveSession.nationalId,
+                effectiveSelectedYearId,
+                targetExamId,
+                {
+                  mode: 'all',
+                  allReport: builtAll,
+                }
+              );
               return;
             }
-          } else if (published.length > 0) {
+          } else {
             const targetExId = Number(targetExamId);
-            const examGrades = published.filter((g) => g.examId === targetExId);
-            const matchedExam = exams.find((e) => e.id === targetExId);
-            if (examGrades.length > 0) {
-              const totalScore = examGrades.reduce((s, g) => s + Number(g.score || 0), 0);
-              const avg = Number((totalScore / examGrades.length).toFixed(2));
-              const scoreRating = (val: number) =>
-                val >= 90
-                  ? 'امتياز'
-                  : val >= 80
-                    ? 'جيد جداً'
-                    : val >= 70
-                      ? 'جيد'
-                      : val >= 60
-                        ? 'متوسط'
-                        : val >= 50
-                          ? 'مقبول'
-                          : 'راسب';
-              const fallbackReport: PublicReportCard = {
-                schoolName: settings.schoolName,
-                republicHeader: settings.republicHeader,
-                ministryHeader: settings.ministryHeader,
-                directorate: settings.directorate,
-                academicYear: settings.academicYear,
-                footerText: settings.footerText,
-                emblemUrl: settings.emblemUrl,
-                ministrySealUrl: settings.ministrySealUrl,
-                primaryColor: settings.primaryColor,
-                accentColor: settings.accentColor,
-                examName: matchedExam?.name || examGrades[0].examName || 'نتيجة الامتحان',
-                issuedAt: new Date().toISOString(),
-                student: {
-                  fullName: session.fullName,
-                  inquiryCode: session.nationalId,
-                  className: session.className,
-                  sectionName: session.sectionName,
-                },
-                hasNotesColumn: examGrades.some((g) => Boolean(g.notes?.trim())),
-                hasMaxScoreColumn: true,
-                rows: examGrades.map((g, idx) => {
-                  const sc = Number(g.score ?? 0);
-                  return {
-                    sequence: idx + 1,
-                    subjectId: g.subjectId,
-                    subjectName: g.subjectName || `مادة ${g.subjectId}`,
-                    maxScore: 100,
-                    score: sc,
-                    rating: scoreRating(sc),
-                    notes: g.notes || '',
-                  };
-                }),
-                summary: {
-                  subjectCount: examGrades.length,
-                  totalScore,
-                  totalMaxScore: examGrades.length * 100,
-                  average: avg,
-                  overallRating: scoreRating(avg),
-                },
-              };
-              setReport(fallbackReport);
-              setReportExamId(targetExId);
-              saveOfflineStudentResults(session.nationalId, selectedYearId, targetExamId, {
-                mode: 'single',
-                examId: targetExId,
-                report: fallbackReport,
+            const matchedExam = exams.find((e) => e.id === targetExId) ?? exams[0];
+            if (matchedExam) {
+              const builtSingle = buildComputedSingleExamReportCard({
+                student: studentObj,
+                className: effectiveSession.className,
+                sectionName: effectiveSession.sectionName,
+                targetExam: matchedExam,
+                allExams: exams,
+                subjects: offlineSubjects,
+                allGrades: gradeRecords,
+                settings,
+                allowEmptyCard: true,
+                isMinisterial,
               });
-              return;
+              if (builtSingle) {
+                setReport(builtSingle);
+                setAllReport(null);
+                setReportExamId(matchedExam.id);
+                saveOfflineStudentResults(
+                  effectiveSession.nationalId,
+                  effectiveSelectedYearId,
+                  targetExamId,
+                  {
+                    mode: 'single',
+                    examId: matchedExam.id,
+                    report: builtSingle,
+                  }
+                );
+                return;
+              }
             }
           }
-          setGradesMessage('لا توجد درجات منشورة متاحة في الذاكرة المحلية حالياً.');
+          setGradesMessage('لا توجد درجات منشورة متاحة لهذا العام الدراسي.');
         } catch {
           setGradesMessage('تعذر تحميل الدرجات حالياً.');
         }
@@ -507,13 +648,31 @@ export function StudentDashboard({
         setLoadingReport(false);
       }
     },
-    [exams, selectedExamId, selectedYearId, session, settings]
+    [
+      effectiveSelectedYearId,
+      effectiveSession,
+      exams,
+      resolvedProfile.enrolledInSelectedYear,
+      selectedExamId,
+      selectedYearObj?.name,
+      settings,
+      yearStudentLoaded,
+    ]
   );
 
   const loadAttendance = useCallback(async () => {
     setLoadingAttendance(true);
     setAttendanceMessage(null);
-    const cachedAtt = loadOfflineStudentAttendance(session.nationalId, selectedYearId);
+    if (yearStudentLoaded && !resolvedProfile.enrolledInSelectedYear) {
+      setAttendanceReport(null);
+      setAttendanceMessage('لا يوجد تسجيل أو سجل غيابات لك في هذا العام الدراسي.');
+      setLoadingAttendance(false);
+      return;
+    }
+    const cachedAtt = loadOfflineStudentAttendance(
+      effectiveSession.nationalId,
+      effectiveSelectedYearId
+    );
     if (cachedAtt) {
       setAttendanceReport(cachedAtt);
     } else {
@@ -523,19 +682,26 @@ export function StudentDashboard({
       const data = await apiFetch<{ report: PublicAttendanceReport }>('/api/public/attendance', {
         method: 'POST',
         body: JSON.stringify({
-          inquiryCode: session.nationalId,
-          ...(selectedYearId ? { yearId: selectedYearId } : {}),
+          inquiryCode: effectiveSession.nationalId,
+          ...(effectiveSelectedYearId ? { yearId: effectiveSelectedYearId } : {}),
         }),
       });
       setAttendanceReport(data.report);
-      saveOfflineStudentAttendance(session.nationalId, selectedYearId, data.report);
+      saveOfflineStudentAttendance(
+        effectiveSession.nationalId,
+        effectiveSelectedYearId,
+        data.report
+      );
     } catch {
       if (cachedAtt) {
         setLoadingAttendance(false);
         return;
       }
       try {
-        const fsAtt = await fetchAttendanceForStudentFromFirestore(session.nationalId);
+        const fsAtt = await fetchAttendanceForStudentFromFirestore(
+          effectiveSession.nationalId,
+          effectiveSelectedYearId
+        );
         const directDays =
           fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.fullAbsentDays : 0;
         const directLessons =
@@ -547,31 +713,31 @@ export function StudentDashboard({
             republicHeader: settings.republicHeader,
             ministryHeader: settings.ministryHeader,
             directorate: settings.directorate,
-            academicYear: settings.academicYear,
+            academicYear: selectedYearObj?.name || settings.academicYear,
             footerText: settings.footerText,
             emblemUrl: settings.emblemUrl,
             student: {
-              fullName: session.fullName,
-              inquiryCode: session.nationalId,
-              className: session.className,
-              sectionName: session.sectionName,
+              fullName: effectiveSession.fullName,
+              inquiryCode: effectiveSession.nationalId,
+              className: effectiveSession.className,
+              sectionName: effectiveSession.sectionName,
             },
             config: {
-              academicYearId: selectedYearId || 1,
+              academicYearId: effectiveSelectedYearId || 0,
               lessonsPerDay: 6,
               absentLessonsToFullDay: 4,
-              warning1Days: 5,
-              warning2Days: 10,
-              warning3Days: 15,
+              warning1Days: 7,
+              warning2Days: 14,
+              warning3Days: 21,
             },
             summary: {
-              studentId: session.studentId || 1,
-              fullName: session.fullName,
-              inquiryCode: session.nationalId,
-              classId: session.classId,
-              className: session.className,
-              sectionId: session.sectionId,
-              sectionName: session.sectionName,
+              studentId: effectiveSession.studentId || 1,
+              fullName: effectiveSession.fullName,
+              inquiryCode: effectiveSession.nationalId,
+              classId: effectiveSession.classId,
+              className: effectiveSession.className,
+              sectionId: effectiveSession.sectionId,
+              sectionName: effectiveSession.sectionName,
               dailyFullAbsentDays: 0,
               dailyPartialAbsentLessons: 0,
               directFullAbsentDays: directDays,
@@ -605,7 +771,14 @@ export function StudentDashboard({
     } finally {
       setLoadingAttendance(false);
     }
-  }, [selectedYearId, session, settings]);
+  }, [
+    effectiveSelectedYearId,
+    effectiveSession,
+    resolvedProfile.enrolledInSelectedYear,
+    selectedYearObj?.name,
+    settings,
+    yearStudentLoaded,
+  ]);
 
   useEffect(() => {
     void loadGrades();
@@ -653,7 +826,7 @@ export function StudentDashboard({
 
   const handleSubmitObjection = async (e: FormEvent) => {
     e.preventDefault();
-    if (!objSubjectId || !objExamId || objReason.trim().length < 4) return;
+    if (!yearPermissions.canSubmitObjection || !objSubjectId || !objExamId || objReason.trim().length < 4) return;
     setObjSubmitting(true);
     setObjNotice(null);
     try {
@@ -661,13 +834,13 @@ export function StudentDashboard({
         '/api/public/objections',
         'POST',
         {
-          yearId: selectedYearId,
-          inquiryCode: session.nationalId,
+          yearId: effectiveSelectedYearId,
+          inquiryCode: effectiveSession.nationalId,
           examId: Number(objExamId),
           subjectId: Number(objSubjectId),
           reason: objReason.trim(),
         },
-        `إرسال اعتراض درجة للطالب: ${session.fullName}`
+        `إرسال اعتراض درجة للطالب: ${effectiveSession.fullName}`
       );
       setObjNotice(
         result.queued
@@ -699,7 +872,7 @@ export function StudentDashboard({
         ]
       : [];
 
-  const navTabs: Array<{ key: StudentTabKey; label: string; icon: typeof BookOpen }> = [
+  const allNavTabs: Array<{ key: StudentTabKey; label: string; icon: typeof BookOpen }> = [
     { key: 'home', label: 'الرئيسية', icon: Home },
     { key: 'inquiries', label: 'الاستفسارات', icon: MessageSquare },
     { key: 'attendance', label: 'الغيابات', icon: CalendarX2 },
@@ -707,6 +880,9 @@ export function StudentDashboard({
     { key: 'schedules', label: 'الجداول', icon: CalendarRange },
     { key: 'profile', label: 'بياناتي', icon: User },
   ];
+  const navTabs = allNavTabs.filter((t) =>
+    yearPermissions.allowedStudentTabs.includes(t.key)
+  );
 
   return (
     <main
@@ -718,6 +894,42 @@ export function StudentDashboard({
       }`}
     >
       <div className="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5 space-y-5">
+        {yearPermissions.isArchived && (
+          <div
+            role="status"
+            data-testid="student-archived-year-banner"
+            className="no-print bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-2xl p-3.5 sm:p-4 flex items-start gap-3 text-xs sm:text-sm text-amber-950 dark:text-amber-200 shadow-xs"
+          >
+            <Archive className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-extrabold">
+                العام الدراسي ({selectedYearObj?.name || 'المحدد'}) مؤرشف — وضع العرض فقط
+              </p>
+              <p className="text-xs opacity-90">
+                في الأعوام السابقة المؤرشفة تقتصر الصلاحيات على استعراض الدرجات الرسمية وسجل الغيابات فقط بدون إمكانية إرسال اعتراضات أو استفسارات أو تعديلات.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {yearStudentLoaded && !resolvedProfile.enrolledInSelectedYear && (
+          <div
+            role="status"
+            data-testid="student-not-enrolled-year-banner"
+            className="no-print bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-2xl p-3.5 sm:p-4 flex items-start gap-3 text-xs sm:text-sm text-slate-800 dark:text-slate-200"
+          >
+            <Info className="w-5 h-5 text-[#1E4E8C] dark:text-[#C59B27] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-extrabold">
+                لا يوجد سجل قيد لطالب برقم هويتك في العام الدراسي ({selectedYearObj?.name || 'المختار'}).
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                بيانات كل عام دراسي مستقلة؛ اختر عاماً دراسياً مسجلاً به من القائمة الجانبية لعرض صفك ونتائجك الخاصة بذلك العام.
+              </p>
+            </div>
+          </div>
+        )}
+
         <div className="min-w-0 space-y-5">
         {/* TAB 1: GRADES */}
         {activeTab === 'grades' && (
@@ -743,29 +955,31 @@ export function StudentDashboard({
                 <span>الدرجات والنتائج الرسمية</span>
               </button>
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={gradesSubTab === 'daily_evaluation'}
-                onClick={() => setGradesSubTab('daily_evaluation')}
-                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
-                  gradesSubTab === 'daily_evaluation'
-                    ? 'bg-[#0B1F3A] text-white shadow-xs'
-                    : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
-                <span>التقييم اليومي</span>
-              </button>
+              {yearPermissions.canViewDailyEvaluation && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={gradesSubTab === 'daily_evaluation'}
+                  onClick={() => setGradesSubTab('daily_evaluation')}
+                  className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
+                    gradesSubTab === 'daily_evaluation'
+                      ? 'bg-[#0B1F3A] text-white shadow-xs'
+                      : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
+                  <span>التقييم اليومي</span>
+                </button>
+              )}
             </div>
 
-            {gradesSubTab === 'daily_evaluation' ? (
+            {yearPermissions.canViewDailyEvaluation && gradesSubTab === 'daily_evaluation' ? (
               <StudentDailyEvaluationPanel
-                studentNationalId={session.nationalId}
-                studentName={session.fullName}
-                academicYearId={selectedYearId}
+                studentNationalId={effectiveSession.nationalId}
+                studentName={effectiveSession.fullName}
+                academicYearId={effectiveSelectedYearId}
                 academicYearLabel={
-                  academicYears.find((y) => y.id === selectedYearId)?.name ?? settings.academicYear
+                  selectedYearObj?.name ?? settings.academicYear
                 }
                 viewerMode="student"
               />
@@ -868,18 +1082,18 @@ export function StudentDashboard({
               <AllResultsReportCard
                 allReport={allReport}
                 pdfParams={{
-                  inquiryCode: session.nationalId,
+                  inquiryCode: effectiveSession.nationalId,
                   examId: 'all',
-                  yearId: selectedYearId,
+                  yearId: effectiveSelectedYearId,
                 }}
               />
             ) : report ? (
               <ReportCard
                 report={report}
                 pdfParams={{
-                  inquiryCode: session.nationalId,
+                  inquiryCode: effectiveSession.nationalId,
                   examId: reportExamId ?? selectedExamId,
-                  yearId: selectedYearId,
+                  yearId: effectiveSelectedYearId,
                 }}
                 onShowAllResults={() => setSelectedExamId('all')}
               />
@@ -889,7 +1103,7 @@ export function StudentDashboard({
               </div>
             )}
 
-            {examChoicesForObjection.length > 0 && (
+            {yearPermissions.canSubmitObjection && examChoicesForObjection.length > 0 && (
               <div className="no-print bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -1019,7 +1233,7 @@ export function StudentDashboard({
         )}
 
         {/* TAB 3: HOME FEED (الصفحة الرئيسية — التبليغات والمنشورات فقط) */}
-        {activeTab === 'home' && (
+        {activeTab === 'home' && !yearPermissions.isArchived && (
           <div className="space-y-6">
             <HomeFeedSection
               actor={studentHomeActor}
@@ -1031,25 +1245,25 @@ export function StudentDashboard({
         )}
 
         {/* TAB 3A: STANDALONE PRIVATE INQUIRIES (الاستفسارات) */}
-        {activeTab === 'inquiries' && (
+        {activeTab === 'inquiries' && !yearPermissions.isArchived && (
           <PrivateInquiryCenter
             viewerRole="student"
-            viewerName={session.fullName}
-            viewerNationalId={session.nationalId}
-            viewerClassId={session.classId}
-            viewerClassName={session.className}
-            viewerSectionId={session.sectionId}
-            viewerSectionName={session.sectionName}
+            viewerName={effectiveSession.fullName}
+            viewerNationalId={effectiveSession.nationalId}
+            viewerClassId={effectiveSession.classId}
+            viewerClassName={effectiveSession.className}
+            viewerSectionId={effectiveSession.sectionId}
+            viewerSectionName={effectiveSession.sectionName}
             settings={settings}
             onOpenCountChanged={setUnreadInquiriesCount}
           />
         )}
 
         {/* TAB 3B: STUDENT FULL SCHEDULES & EXAMS */}
-        {activeTab === 'schedules' && (
+        {activeTab === 'schedules' && !yearPermissions.isArchived && (
           <StudentSchedulesFullView
-            session={session}
-            selectedYearId={selectedYearId}
+            session={effectiveSession}
+            selectedYearId={effectiveSelectedYearId}
             settings={settings}
             weeklySchedules={weeklySchedules}
             examSchedules={examSchedules}
@@ -1059,7 +1273,7 @@ export function StudentDashboard({
         )}
 
         {/* TAB 4: STUDENT PROFILE & GOOGLE BINDING */}
-        {activeTab === 'profile' && (
+        {activeTab === 'profile' && !yearPermissions.isArchived && (
           <div className="space-y-5">
             <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xs">
               <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
@@ -1079,24 +1293,26 @@ export function StudentDashboard({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-xs text-slate-500 block">الاسم الكامل للطالب</span>
-                  <span className="font-bold text-[#0B1F3A] mt-0.5 block">{session.fullName}</span>
+                  <span className="font-bold text-[#0B1F3A] mt-0.5 block">{effectiveSession.fullName}</span>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-xs text-slate-500 block">رقم البطاقة الوطنية</span>
                   <span dir="ltr" className="font-mono font-bold text-[#1E4E8C] mt-0.5 inline-block">
-                    {session.nationalId}
+                    {effectiveSession.nationalId}
                   </span>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                  <span className="text-xs text-slate-500 block">الصف والشعبة</span>
+                  <span className="text-xs text-slate-500 block">الصف والشعبة ({selectedYearObj?.name || ''})</span>
                   <span className="font-bold text-[#0B1F3A] mt-0.5 block">
-                    {session.className} — شعبة {session.sectionName}
+                    {resolvedProfile.enrolledInSelectedYear
+                      ? `${effectiveSession.className} — شعبة ${effectiveSession.sectionName}`
+                      : 'غير مسجل في هذا العام الدراسي'}
                   </span>
                 </div>
                 <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
                   <span className="text-xs text-emerald-800 block">حساب Google المرتبط</span>
                   <span dir="ltr" className="font-mono font-bold text-emerald-950 mt-0.5 inline-block">
-                    {session.googleEmail}
+                    {effectiveSession.googleEmail}
                   </span>
                 </div>
               </div>
@@ -1157,14 +1373,23 @@ export function StudentDashboard({
         open={notificationsOpen}
         onClose={() => setNotificationsOpen(false)}
         notifications={notifications}
-        viewerScope={`student_${session.nationalId}`}
+        viewerScope={`student_${effectiveSession.nationalId}`}
         viewerRole="student"
-        recipientKey={session.nationalId}
+        recipientKey={effectiveSession.nationalId}
         targetKeys={studentTargetKeys}
         onNavigateTarget={(dest: {
           tab: AppNotificationNavigationTarget;
           examId?: number;
         }) => {
+          if (yearPermissions.isArchived) {
+            if (dest.tab === 'attendance') {
+              setActiveTab('attendance');
+            } else {
+              setActiveTab('grades');
+              if (dest.examId) setSelectedExamId(String(dest.examId));
+            }
+            return;
+          }
           if (dest.tab === 'grades') {
             setActiveTab('grades');
             if (dest.examId) setSelectedExamId(String(dest.examId));
@@ -1185,7 +1410,11 @@ export function StudentDashboard({
         aria-label="التنقل السفلي الثابت للطالب"
         className="no-print fixed bottom-0 pb-[env(safe-area-inset-bottom,0px)] inset-x-0 z-40 bg-white/95 dark:bg-[#071224]/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.06)]"
       >
-        <div className="max-w-2xl mx-auto px-1.5 py-1.5 grid grid-cols-6 gap-1">
+        <div
+          className={`max-w-2xl mx-auto px-1.5 py-1.5 grid ${
+            navTabs.length === 2 ? 'grid-cols-2' : 'grid-cols-6'
+          } gap-1`}
+        >
           {navTabs.map((t) => {
             const Icon = t.icon;
             const isActive = activeTab === t.key;

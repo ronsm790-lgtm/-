@@ -905,6 +905,7 @@ export function EvaluationMatrixTable({
 interface StudentFocusEntryCardProps {
   sheet: DailyEvaluationSheet;
   entries: DailyStudentEvaluationEntry[];
+  readOnly?: boolean;
   busy: boolean;
   onPrepChange: (studentNationalId: string, colId: string, val: string) => void;
   onGeneralChange: (studentNationalId: string, critId: string, val: string) => void;
@@ -922,6 +923,7 @@ interface StudentFocusEntryCardProps {
 export function StudentFocusEntryCard({
   sheet,
   entries,
+  readOnly = false,
   busy,
   onPrepChange,
   onGeneralChange,
@@ -1077,16 +1079,17 @@ export function StudentFocusEntryCard({
                         <button
                           key={lvl.id}
                           type="button"
-                          disabled={busy}
+                          disabled={busy || readOnly}
                           aria-pressed={active}
                           onClick={() =>
+                            !readOnly &&
                             onPrepChange(
                               currentEntry.studentNationalId,
                               col.id,
                               active ? '' : lvl.id
                             )
                           }
-                          className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                          className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors ${readOnly ? 'cursor-default opacity-80' : 'cursor-pointer'} ${
                             active
                               ? TONE_ACTIVE_BUTTON_CLASSES[lvl.colorTone || 'blue']
                               : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
@@ -1096,7 +1099,7 @@ export function StudentFocusEntryCard({
                         </button>
                       );
                     })}
-                    {currentVal && (
+                    {currentVal && !readOnly && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1138,16 +1141,17 @@ export function StudentFocusEntryCard({
                         <button
                           key={lvl.id}
                           type="button"
-                          disabled={busy}
+                          disabled={busy || readOnly}
                           aria-pressed={active}
                           onClick={() =>
+                            !readOnly &&
                             onGeneralChange(
                               currentEntry.studentNationalId,
                               crit.id,
                               active ? '' : lvl.id
                             )
                           }
-                          className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                          className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors ${readOnly ? 'cursor-default opacity-80' : 'cursor-pointer'} ${
                             active
                               ? TONE_ACTIVE_BUTTON_CLASSES[lvl.colorTone || 'blue']
                               : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
@@ -1157,7 +1161,7 @@ export function StudentFocusEntryCard({
                         </button>
                       );
                     })}
-                    {currentVal && (
+                    {currentVal && !readOnly && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1190,8 +1194,10 @@ export function StudentFocusEntryCard({
           <label className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
             <input
               type="checkbox"
+              disabled={readOnly}
               checked={currentEntry.noteVisibleToStudent !== false}
               onChange={(e) =>
+                !readOnly &&
                 onInlineNoteChange(
                   currentEntry.studentNationalId,
                   currentEntry.teacherNote || '',
@@ -1206,6 +1212,7 @@ export function StudentFocusEntryCard({
         <textarea
           id={`focus-note-${currentEntry.studentNationalId}`}
           rows={2}
+          disabled={readOnly}
           value={currentEntry.teacherNote || ''}
           onChange={(e) =>
             onInlineNoteChange(

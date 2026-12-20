@@ -345,27 +345,28 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
   if (chunks.length === 0) chunks.push([]);
 
   const includeSecCol = Boolean(roster.includeAllSections);
-  const seqW = 380;
-  const codeW = 1020;
-  const secW = includeSecCol ? 540 : 0;
+  const seqW = 360;
+  const secW = includeSecCol ? 500 : 0;
   const subjCount = Math.max(1, roster.subjects.length);
-  const nameMinW = 2100;
-  const rawSubjW = Math.floor((PRINTABLE_PORTRAIT_DXA - (seqW + nameMinW + codeW + secW)) / subjCount);
-  const subjW = subjCount === 1 ? Math.min(1800, rawSubjW) : Math.max(580, rawSubjW);
-  const nameW = PRINTABLE_PORTRAIT_DXA - (seqW + codeW + secW + subjW * roster.subjects.length);
+  const nameMinW = 1950;
+  const rawSubjW = Math.floor((PRINTABLE_PORTRAIT_DXA - (seqW + nameMinW + secW)) / subjCount);
+  const subjW = subjCount === 1 ? 1150 : subjCount <= 4 ? Math.min(980, rawSubjW) : Math.max(540, Math.min(760, rawSubjW));
+  const nameW = Math.max(nameMinW, Math.min(2750, PRINTABLE_PORTRAIT_DXA - (seqW + secW + subjW * roster.subjects.length)));
+  const totalTableW = seqW + nameW + secW + subjW * roster.subjects.length;
   const colWidths = [
     seqW,
     nameW,
-    codeW,
     ...(includeSecCol ? [secW] : []),
     ...roster.subjects.map(() => subjW),
   ];
+
+  const examTitle = roster.examLabel || roster.examName;
 
   const sections = chunks.map((chunk, pageIdx) => {
     const headerRow = new TableRow({
       tableHeader: true,
       cantSplit: true,
-      height: { value: 360, rule: HeightRule.ATLEAST },
+      height: { value: 420, rule: HeightRule.ATLEAST },
       children: [
         makeTableCell('ت', {
           widthDxa: seqW,
@@ -373,8 +374,9 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
           color: 'FFFFFF',
           bold: true,
           size: 13,
-          padV: 14,
-          padH: 20,
+          align: AlignmentType.CENTER,
+          padV: 18,
+          padH: 16,
         }),
         makeTableCell('اسم الطالب', {
           widthDxa: nameW,
@@ -382,17 +384,8 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
           color: 'FFFFFF',
           bold: true,
           size: 13,
-          align: AlignmentType.RIGHT,
-          padV: 14,
-          padH: 28,
-        }),
-        makeTableCell('رقم الهوية', {
-          widthDxa: codeW,
-          bg: '0B1F3A',
-          color: 'FFFFFF',
-          bold: true,
-          size: 13,
-          padV: 14,
+          align: AlignmentType.CENTER,
+          padV: 18,
           padH: 20,
         }),
         ...(includeSecCol
@@ -403,8 +396,9 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
                 color: 'FFFFFF',
                 bold: true,
                 size: 13,
-                padV: 14,
-                padH: 20,
+                align: AlignmentType.CENTER,
+                padV: 18,
+                padH: 16,
               }),
             ]
           : []),
@@ -415,8 +409,9 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
             color: 'FFFFFF',
             bold: true,
             size: roster.subjects.length > 8 ? 11 : roster.subjects.length > 5 ? 12 : 13,
-            padV: 14,
-            padH: 18,
+            align: AlignmentType.CENTER,
+            padV: 18,
+            padH: 14,
           })
         ),
       ],
@@ -431,30 +426,24 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
       dataRows.push(
         new TableRow({
           cantSplit: true,
-          height: { value: 196, rule: HeightRule.ATLEAST },
+          height: { value: 230, rule: HeightRule.ATLEAST },
           children: [
             makeTableCell(String(seqNum), {
               widthDxa: seqW,
               bg,
               size: 12,
-              padV: 6,
-              padH: 18,
+              align: AlignmentType.CENTER,
+              padV: 8,
+              padH: 14,
             }),
             makeTableCell(r ? r.fullName : '', {
               widthDxa: nameW,
               bg,
               bold: Boolean(r),
               size: 12,
-              align: AlignmentType.RIGHT,
-              padV: 6,
-              padH: 26,
-            }),
-            makeTableCell(r ? r.inquiryCode : '', {
-              widthDxa: codeW,
-              bg,
-              size: 12,
-              padV: 6,
-              padH: 18,
+              align: AlignmentType.CENTER,
+              padV: 8,
+              padH: 16,
             }),
             ...(includeSecCol
               ? [
@@ -462,8 +451,9 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
                     widthDxa: secW,
                     bg,
                     size: 12,
-                    padV: 6,
-                    padH: 18,
+                    align: AlignmentType.CENTER,
+                    padV: 8,
+                    padH: 14,
                   }),
                 ]
               : []),
@@ -477,8 +467,9 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
                 size: 12,
                 color: isFail ? 'B91C1C' : '0B1F3A',
                 bold: Boolean(scoreText),
-                padV: 6,
-                padH: 16,
+                align: AlignmentType.CENTER,
+                padV: 8,
+                padH: 12,
               });
             }),
           ],
@@ -488,8 +479,9 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
 
     const table = new Table({
       visuallyRightToLeft: true,
+      alignment: AlignmentType.CENTER,
       layout: TableLayoutType.FIXED,
-      width: { size: PRINTABLE_PORTRAIT_DXA, type: WidthType.DXA },
+      width: { size: totalTableW, type: WidthType.DXA },
       columnWidths: colWidths,
       rows: [headerRow, ...dataRows],
     });
@@ -500,7 +492,7 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
           size: {
             orientation: PageOrientation.PORTRAIT,
           },
-          margin: { top: 260, right: 540, bottom: 240, left: 540 },
+          margin: { top: 240, right: 540, bottom: 220, left: 540 },
         },
       },
       children: [
@@ -511,7 +503,7 @@ export async function generateGroupRosterDocx(roster: GroupExamRoster): Promise<
           schoolName: roster.schoolName,
           academicYear: roster.academicYear,
           emblemUrl: roster.emblemUrl,
-          leftPrimaryLine: `كشف ${roster.examName} — ${roster.className} (${roster.sectionLabel}) · صفحة ${pageIdx + 1} من ${chunks.length}`,
+          leftPrimaryLine: `كشف ${examTitle} — ${roster.className} (${roster.sectionLabel}) — ${roster.subjectLabel} · صفحة ${pageIdx + 1} من ${chunks.length}`,
           printableWidth: PRINTABLE_PORTRAIT_DXA,
           compact: true,
         }),

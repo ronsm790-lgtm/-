@@ -1,12 +1,16 @@
 import {
   collection,
   doc,
+  limit,
+  onSnapshot,
   query,
   setDoc,
   where,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { sanitizeTargetIdSegment } from './announcementRules.ts';
 import {
+  auth,
   db,
   firestoreCommitOfflineSafe,
   isClientOffline,
@@ -45,6 +49,10 @@ import {
   validateStaffDirectMessageInput,
   type InquiryActor,
 } from './inquiryRules.ts';
+import {
+  GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+  getGenericNotificationTitle,
+} from './notificationRules.ts';
 import { emitAppNotification } from './notificationsService.ts';
 import {
   loadOfflinePrivateInquiries,
@@ -342,6 +350,106 @@ export async function fetchPrivateInquiries(actor?: InquiryActor): Promise<Priva
   return filterInquiryInboxForActor(resolvedActor, merged);
 }
 
+export function subscribeToStudentInquiries(
+  actor: InquiryActor,
+  onThreads: (threads: PrivateInquiryThread[]) => void
+): Unsubscribe {
+  let disposed = false;
+  const emitLocal = () => {
+    const local = loadOfflinePrivateInquiries();
+    onThreads(filterInquiryInboxForActor(actor, local));
+  };
+
+  emitLocal();
+  const onChanged = () => emitLocal();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
+  }
+
+  let unsubLive: Unsubscribe | null = null;
+  const cleanId = actor.kind === 'student' ? String(actor.nationalId || '').trim() : '';
+  if (!isClientOffline() && auth.currentUser && cleanId) {
+    unsubLive = onSnapshot(
+      query(
+        collection(db, 'private_inquiries'),
+        where('studentNationalId', '==', cleanId),
+        limit(100)
+      ),
+      (snap) => {
+        if (disposed) return;
+        if (snap.metadata.fromCache && snap.empty) return;
+        const remote: PrivateInquiryThread[] = [];
+        snap.forEach((d) => {
+          remote.push(normalizeThread(d.id, d.data() as Record<string, unknown>));
+        });
+        const merged = mergeThreads(loadOfflinePrivateInquiries(), remote);
+        saveOfflinePrivateInquiries(merged);
+        onThreads(filterInquiryInboxForActor(actor, merged));
+      },
+      () => {
+        // fallback cleanly to cached + sync_meta updates
+      }
+    );
+  }
+
+  return () => {
+    disposed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
+    }
+    unsubLive?.();
+  };
+}
+
+export function subscribeToInquiryMessages(
+  inquiryId: string,
+  onMessages: (messages: PrivateInquiryMessage[]) => void
+): Unsubscribe {
+  let disposed = false;
+  const emitLocal = () => {
+    onMessages(loadOfflinePrivateInquiryMessages(inquiryId));
+  };
+
+  emitLocal();
+  const onChanged = () => emitLocal();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
+  }
+
+  let unsubLive: Unsubscribe | null = null;
+  if (!isClientOffline() && auth.currentUser && inquiryId) {
+    unsubLive = onSnapshot(
+      query(
+        collection(db, 'private_inquiry_messages'),
+        where('inquiryId', '==', inquiryId),
+        limit(200)
+      ),
+      (snap) => {
+        if (disposed) return;
+        if (snap.metadata.fromCache && snap.empty) return;
+        const remote: PrivateInquiryMessage[] = [];
+        snap.forEach((d) => {
+          remote.push(normalizeMessage(d.id, d.data() as Record<string, unknown>));
+        });
+        const merged = mergeMessages(loadOfflinePrivateInquiryMessages(inquiryId), remote);
+        saveOfflinePrivateInquiryMessages(inquiryId, merged);
+        onMessages(merged);
+      },
+      () => {
+        // non-blocking fallback
+      }
+    );
+  }
+
+  return () => {
+    disposed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
+    }
+    unsubLive?.();
+  };
+}
+
 export async function fetchPrivateInquiryThread(
   inquiryId: string,
   actorOrMarkRead?: InquiryActor | boolean,
@@ -541,8 +649,8 @@ export async function createPrivateInquiry(params: {
         recipientRole: 'admin',
         targetKeys: ['admin'],
         category: 'inquiry_new',
-        title: `استفسار جديد من ${actor.fullName}`,
-        body: `${check.cleanTitle}${className ? ` (${className}${sectionName ? ` - ${sectionName}` : ''})` : ''}`,
+        title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+        body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
         isRead: false,
         navigationTarget: 'inquiries',
         navigationMeta: { inquiryId },
@@ -554,8 +662,8 @@ export async function createPrivateInquiry(params: {
         recipientRole: 'teacher',
         targetKeys: [`teacher:${matchedTeacher.teacherUsername}`],
         category: 'inquiry_new',
-        title: `استفسار جديد من ${actor.fullName}`,
-        body: `${check.cleanTitle} — ${matchedTeacher.subjectName}`,
+        title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+        body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
         isRead: false,
         navigationTarget: 'inquiries',
         navigationMeta: { inquiryId },
@@ -669,11 +777,8 @@ export async function createStaffPrivateInquiryToStudent(params: {
       recipientRole: 'student',
       targetKeys: [`student:${cleanNationalId}`],
       category: 'inquiry_reply',
-      title:
-        recipientType === 'teacher'
-          ? `رسالة خاصة من أ. ${actor.fullName}: ${check.cleanTitle}`
-          : `رسالة خاصة من إدارة المدرسة: ${check.cleanTitle}`,
-      body: preview,
+      title: getGenericNotificationTitle({ category: 'inquiry_reply', navigationTarget: 'inquiries' }),
+      body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
       isRead: false,
       navigationTarget: 'inquiries',
       navigationMeta: { inquiryId },
@@ -788,8 +893,8 @@ export async function sendPrivateInquiryMessage(
         recipientRole: 'student',
         targetKeys: [`student:${existingThread.studentNationalId}`],
         category: 'inquiry_reply',
-        title: `رد جديد على استفسارك: ${existingThread.title}`,
-        body: preview,
+        title: getGenericNotificationTitle({ category: 'inquiry_reply', navigationTarget: 'inquiries' }),
+        body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
         isRead: false,
         navigationTarget: 'inquiries',
         navigationMeta: { inquiryId },
@@ -802,8 +907,8 @@ export async function sendPrivateInquiryMessage(
           recipientRole: 'admin',
           targetKeys: ['admin'],
           category: 'inquiry_new',
-          title: `رسالة جديدة من ${actor.fullName}`,
-          body: `${existingThread.title}: ${preview}`,
+          title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+          body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
           isRead: false,
           navigationTarget: 'inquiries',
           navigationMeta: { inquiryId },
@@ -815,8 +920,8 @@ export async function sendPrivateInquiryMessage(
           recipientRole: 'teacher',
           targetKeys: [`teacher:${existingThread.teacherUsername}`],
           category: 'inquiry_new',
-          title: `رسالة جديدة من ${actor.fullName}`,
-          body: `${existingThread.title}: ${preview}`,
+          title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+          body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
           isRead: false,
           navigationTarget: 'inquiries',
           navigationMeta: { inquiryId },

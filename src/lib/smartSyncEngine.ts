@@ -260,28 +260,46 @@ export function filterAnnouncementsForRoleScope(
 
   if (scope.role === 'guest') {
     return items.filter((a) => {
-      if (a.status !== 'published') return false;
+      if ((a.status || 'published') !== 'published') return false;
       const keys = Array.isArray(a.audienceTargetKeys) && a.audienceTargetKeys.length > 0
         ? a.audienceTargetKeys
         : ['all'];
-      return a.audienceMode === 'all' || keys.includes('all');
+      return !a.audienceMode || a.audienceMode === 'all' || keys.includes('all');
     });
   }
 
   // Student or Parent scoped to single student
+  const studentClassId =
+    scope.student?.classId !== null && scope.student?.classId !== undefined
+      ? Number(scope.student.classId)
+      : null;
+  const studentSectionId =
+    scope.student?.sectionId !== null && scope.student?.sectionId !== undefined
+      ? Number(scope.student.sectionId)
+      : null;
   const allowedKeys = new Set(
     buildAnnouncementScopeTargetKeys({
       studentNationalId: scope.student?.inquiryCode,
-      classId: scope.student?.classId,
-      sectionId: scope.student?.sectionId,
+      classId: studentClassId,
+      sectionId: studentSectionId,
     })
   );
 
   return items.filter((a) => {
-    if (a.status !== 'published') return false;
+    if ((a.status || 'published') !== 'published') return false;
     if (!a.audienceMode || a.audienceMode === 'all') return true;
     const keys = Array.isArray(a.audienceTargetKeys) ? a.audienceTargetKeys : [];
-    return keys.some((k) => allowedKeys.has(k));
+    const targets = Array.isArray(a.audienceTargets) ? a.audienceTargets : [];
+    if (targets.length === 0 && keys.length === 0) return true;
+    if (keys.some((k) => allowedKeys.has(k))) return true;
+    if (studentClassId !== null && Number.isFinite(studentClassId)) {
+      return targets.some((t) => {
+        if (Number(t.classId) !== studentClassId) return false;
+        if (t.sectionId === null || t.sectionId === undefined) return true;
+        return studentSectionId !== null && Number(t.sectionId) === studentSectionId;
+      });
+    }
+    return false;
   });
 }
 

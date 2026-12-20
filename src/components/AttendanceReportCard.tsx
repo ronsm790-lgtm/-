@@ -33,25 +33,12 @@ export function StudentAttendanceSheet({
 }) {
   const { config, summary, student } = report;
   const lessonNumbers = Array.from({ length: config.lessonsPerDay }, (_, i) => i + 1);
-  const durationLabel = formatAbsenceDurationArabic(
-    summary.effectiveAbsentDays,
-    summary.remainingAbsentLessons
-  );
-
-  const warningBadgeClass =
-    summary.warningLevel === 'warning3'
-      ? 'bg-red-100 border-red-800 text-red-950'
-      : summary.warningLevel === 'warning2'
-        ? 'bg-orange-50 border-orange-600 text-orange-950'
-        : summary.warningLevel === 'warning1'
-          ? 'bg-amber-50 border-amber-600 text-amber-950'
-          : 'bg-emerald-50 border-emerald-600 text-emerald-950';
 
   return (
     <article
       ref={sheetRef}
       dir="rtl"
-      className="print-sheet a4-sheet mx-auto bg-white text-black border-2 border-black shadow-lg px-5 py-4 sm:px-7 sm:py-5 print:shadow-none flex flex-col justify-between space-y-3"
+      className="print-a4-root print-sheet a4-sheet mx-auto bg-white text-black border-2 border-black shadow-lg px-5 py-4 sm:px-7 sm:py-5 print:shadow-none flex flex-col justify-between space-y-3"
     >
       <div className="space-y-3">
         <OfficialSheetHeader
@@ -62,25 +49,25 @@ export function StudentAttendanceSheet({
           schoolName={report.schoolName}
           emblemUrl={report.emblemUrl}
           metaItems={[
-            <span key="year" className="font-semibold text-black">
+            <span key="year" className="print-text-sm font-semibold text-black">
               العام الدراسي:{' '}
-              <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+              <span dir="ltr" className="print-number-sm font-bold tabular-nums whitespace-nowrap">
                 {report.academicYear}
               </span>
             </span>,
-            <span key="doc" className="font-semibold text-black">
+            <span key="doc" className="print-text-sm font-semibold text-black">
               الوثيقة: <span className="font-bold">بيان الغيابات والإنذارات</span>
             </span>,
-            <span key="rule" className="font-semibold text-black">
-              النظام: <span className="font-bold tabular-nums">{config.lessonsPerDay}</span> دروس
-              يومياً (كل <span className="font-bold tabular-nums">{config.absentLessonsToFullDay}</span>{' '}
+            <span key="rule" className="print-text-sm font-semibold text-black">
+              النظام: <span className="print-number-sm font-bold tabular-nums">{config.lessonsPerDay}</span> دروس
+              يومياً (كل <span className="print-number-sm font-bold tabular-nums">{config.absentLessonsToFullDay}</span>{' '}
               = يوم)
             </span>,
           ]}
         />
 
         <div className="bg-[#F3F4F6] border border-black py-1.5 px-3 text-center">
-          <h2 className="font-display text-sm sm:text-base font-extrabold text-black m-0">
+          <h2 className="print-heading font-display text-sm sm:text-base font-extrabold text-black m-0">
             سجل الدوام والغيابات التفصيلي للطالب
           </h2>
         </div>
@@ -89,95 +76,72 @@ export function StudentAttendanceSheet({
         <table className="w-full table-fixed border-collapse text-center text-xs">
           <tbody>
             <tr className="bg-white">
-              <td className="border border-black px-2 py-1.5 font-bold w-[44%]">
-                اسم الطالب: <span className="font-extrabold">{student.fullName}</span>
+              <td className="print-text-sm border border-black px-2 py-1.5 font-bold w-[44%]">
+                اسم الطالب: <span className="print-text font-extrabold">{student.fullName}</span>
               </td>
-              <td className="border border-black px-2 py-1.5 font-bold w-[28%]">
+              <td className="print-text-sm border border-black px-2 py-1.5 font-bold w-[28%]">
                 الصف والشعبة:{' '}
-                <span className="font-extrabold">
+                <span className="print-text font-extrabold">
                   {student.className} ({student.sectionName})
                 </span>
               </td>
-              <td className="border border-black px-2 py-1.5 font-bold w-[28%]">
+              <td className="print-text-sm border border-black px-2 py-1.5 font-bold w-[28%]">
                 رقم الهوية الوطنية:{' '}
-                <span className="font-mono font-extrabold tabular-nums">{student.inquiryCode}</span>
+                <span className="print-number-sm font-mono font-extrabold tabular-nums">{student.inquiryCode}</span>
               </td>
             </tr>
           </tbody>
         </table>
 
-        {/* Summary Metrics Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-center">
-          <div className="border-2 border-black bg-[#F9FAFB] p-2">
-            <p className="text-[10.5px] font-bold text-neutral-700 m-0">إجمالي الغياب المحتسب</p>
-            <p className="font-display text-xs sm:text-sm font-extrabold text-black mt-1 mb-0 tabular-nums">
-              {durationLabel}
-            </p>
+        {/* Summary Metrics Bar (Compact Single-Line) */}
+        <div className="grid grid-cols-4 gap-1.5 text-center">
+          <div className="border-2 border-black bg-[#F9FAFB] px-1.5 py-1.5 flex items-center justify-center gap-1 whitespace-nowrap">
+            <span className="print-text-sm text-[11px] font-bold text-neutral-800">الغياب المحتسب:</span>
+            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-none">
+              {summary.effectiveAbsentDays} يوم
+              {summary.remainingAbsentLessons > 0 ? ` (${summary.remainingAbsentLessons}د)` : ''}
+            </span>
           </div>
-          <div className="border border-black bg-[#F9FAFB] p-2">
-            <p className="text-[10.5px] font-bold text-neutral-700 m-0">أيام الغياب الكاملة</p>
-            <p className="font-display text-xs sm:text-sm font-extrabold text-black mt-1 mb-0 tabular-nums">
+          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex items-center justify-center gap-1 whitespace-nowrap">
+            <span className="print-text-sm text-[11px] font-bold text-neutral-800">أيام الغياب الكاملة:</span>
+            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-none">
               {summary.fullAbsentDays} يوم
-            </p>
+            </span>
           </div>
-          <div className="border border-black bg-[#F9FAFB] p-2">
-            <p className="text-[10.5px] font-bold text-neutral-700 m-0">
-              دروس الغياب (دون يوم كامل)
-            </p>
-            <p className="font-display text-xs sm:text-sm font-extrabold text-black mt-1 mb-0 tabular-nums">
+          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex items-center justify-center gap-1 whitespace-nowrap">
+            <span className="print-text-sm text-[11px] font-bold text-neutral-800">دروس الغياب:</span>
+            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-none">
               {summary.partialAbsentLessonsTotal} درس
-            </p>
+            </span>
           </div>
-          <div className="border border-black bg-[#F9FAFB] p-2">
-            <p className="text-[10.5px] font-bold text-neutral-700 m-0">
-              الإجازات (لا تُحسب غياباً)
-            </p>
-            <p className="font-display text-xs sm:text-sm font-extrabold text-sky-900 mt-1 mb-0 tabular-nums">
+          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex items-center justify-center gap-1 whitespace-nowrap">
+            <span className="print-text-sm text-[11px] font-bold text-neutral-800">الإجازات:</span>
+            <span className="print-number font-display text-[13px] font-extrabold text-sky-900 tabular-nums leading-none">
               {summary.leaveDaysCount} يوم
               {summary.totalLeaveLessons > 0 ? ` (${summary.totalLeaveLessons}د)` : ''}
-            </p>
+            </span>
           </div>
-          <div className={`border-2 p-2 col-span-2 sm:col-span-1 ${warningBadgeClass}`}>
-            <p className="text-[10.5px] font-bold m-0">موقف الإنذارات</p>
-            <p className="font-display text-xs sm:text-sm font-extrabold mt-1 mb-0">
-              {summary.warningLabel}
-            </p>
-          </div>
-        </div>
-
-        <div className="border border-black bg-[#F9FAFB] px-3 py-1.5 text-[11px] text-center leading-relaxed">
-          <span className="font-bold">ضابط الاحتساب المعتمد:</span> تُحتسب كل{' '}
-          <span className="font-extrabold tabular-nums">{config.absentLessonsToFullDay}</span> دروس
-          غياب (دون غياب يوم كامل) يوماً غياباً كاملاً وتُجمع مع أيام الغياب الكاملة، ويصدر الإنذار
-          الأولي عند بلوغ{' '}
-          <span className="font-extrabold tabular-nums">{config.warning1Days}</span> أيام، والإنذار
-          الثاني عند{' '}
-          <span className="font-extrabold tabular-nums">{config.warning2Days}</span> أيام، والإنذار
-          الثالث النهائي عند{' '}
-          <span className="font-extrabold tabular-nums">{config.warning3Days}</span> يوماً. تُسجل
-          الإجازات للتوثيق فقط ولا تدخل ضمن حساب الغياب أو الإنذارات، وجميع الدروس والأيام غير
-          المثبتة أدناه تُعد حضوراً كاملاً تلقائياً.
         </div>
 
         {summary.hasDirectRecord && (
           <div className="border border-black bg-white p-2.5 text-center space-y-1">
-            <p className="text-[11px] font-extrabold text-black m-0">
+            <p className="print-text-sm text-[11px] font-extrabold text-black m-0">
               رصيد الغياب المرفوع إجمالياً (مباشر دون تقسيم يومي):
             </p>
-            <p className="text-xs font-bold text-neutral-800 m-0 tabular-nums">
+            <p className="print-text-sm text-xs font-bold text-neutral-800 m-0 tabular-nums">
               أيام الغياب الكاملة:{' '}
-              <span className="text-[#B91C1C] font-extrabold">
+              <span className="print-number-sm text-[#B91C1C] font-extrabold">
                 {summary.directFullAbsentDays} يوم
               </span>{' '}
               · دروس الغياب (دون يوم كامل):{' '}
-              <span className="text-[#B91C1C] font-extrabold">
+              <span className="print-number-sm text-[#B91C1C] font-extrabold">
                 {summary.directAbsentLessons} درس
               </span>
               {summary.directLeaveDays > 0 && (
                 <>
                   {' '}
                   · الإجازات (لا تُحسب):{' '}
-                  <span className="text-sky-900 font-extrabold">
+                  <span className="print-number-sm text-sky-900 font-extrabold">
                     {summary.directLeaveDays} يوم
                   </span>
                 </>
@@ -191,10 +155,10 @@ export function StudentAttendanceSheet({
         {summary.days.length === 0 && !summary.hasDirectRecord ? (
           <div className="border border-black bg-emerald-50/50 py-8 px-4 text-center space-y-1.5">
             <CheckCircle2 className="w-8 h-8 text-emerald-700 mx-auto" />
-            <p className="font-display text-sm font-extrabold text-black m-0">
+            <p className="print-text font-display text-sm font-extrabold text-black m-0">
               الطالب ملتزم بالدوام الكامل — لا توجد غيابات أو إجازات مسجلة
             </p>
-            <p className="text-xs text-neutral-700 m-0">
+            <p className="print-text-sm text-xs text-neutral-700 m-0">
               جميع أيام الدوام الدراسي مسجلة كحضور منتظم تلقائياً.
             </p>
           </div>
@@ -202,27 +166,27 @@ export function StudentAttendanceSheet({
           <table className="w-full table-fixed border-collapse text-center text-[11px] leading-snug">
             <thead>
               <tr className="bg-[#E5E7EB] text-black">
-                <th className="border border-black text-center align-middle font-bold w-[24px] py-1.5 px-1">
+                <th className="print-text-sm border border-black text-center align-middle font-bold w-[4%] py-1.5 px-0.5">
                   ت
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[68px] py-1.5 px-1">
+                <th className="print-text-sm border border-black text-center align-middle font-bold w-[10%] py-1.5 px-1">
                   اليوم
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[82px] py-1.5 px-1">
+                <th className="print-text-sm border border-black text-center align-middle font-bold w-[12.5%] py-1.5 px-1">
                   التاريخ
                 </th>
                 {lessonNumbers.map((lNum) => (
                   <th
                     key={lNum}
-                    className="border border-black text-center align-middle font-bold w-[30px] py-1.5 px-0.5"
+                    className="print-number-sm border border-black text-center align-middle font-extrabold text-xs py-1.5 px-0.5"
                   >
                     د{lNum}
                   </th>
                 ))}
-                <th className="border border-black text-center align-middle font-bold w-[96px] py-1.5 px-1">
+                <th className="print-text-sm border border-black text-center align-middle font-bold w-[14%] py-1.5 px-1">
                   الاحتساب
                 </th>
-                <th className="border border-black text-center align-middle font-bold py-1.5 px-1.5">
+                <th className="print-text-sm border border-black text-center align-middle font-bold w-[16%] py-1.5 px-1">
                   السبب والملاحظة
                 </th>
               </tr>
@@ -240,13 +204,13 @@ export function StudentAttendanceSheet({
                     key={day.date}
                     className={idx % 2 === 0 ? 'bg-white' : 'bg-[#F9FAFB]'}
                   >
-                    <td className="border border-black text-center align-middle tabular-nums font-semibold py-1.5 px-1">
+                    <td className="print-number-sm border border-black text-center align-middle tabular-nums font-semibold py-1.5 px-0.5">
                       {idx + 1}
                     </td>
-                    <td className="border border-black text-center align-middle font-bold py-1.5 px-1">
+                    <td className="print-text-sm border border-black text-center align-middle font-bold py-1.5 px-1">
                       {day.dayName}
                     </td>
-                    <td className="border border-black text-center align-middle font-mono tabular-nums font-semibold py-1.5 px-1">
+                    <td className="print-number-sm border border-black text-center align-middle font-mono tabular-nums font-semibold py-1.5 px-0.5">
                       {day.date}
                     </td>
                     {day.lessons.map((l) => (
@@ -262,19 +226,21 @@ export function StudentAttendanceSheet({
                         className="border border-black text-center align-middle py-1 px-0.5 font-extrabold"
                       >
                         {l.status === 'absent' ? (
-                          <span className="inline-block px-1 py-0.5 rounded bg-red-100 text-[#B91C1C]">
+                          <span className="print-text inline-flex items-center justify-center w-8 h-7 rounded bg-red-100 text-[#B91C1C] text-[15px] font-black leading-none">
                             غ
                           </span>
                         ) : l.status === 'leave' ? (
-                          <span className="inline-block px-1 py-0.5 rounded bg-sky-100 text-sky-900">
+                          <span className="print-text inline-flex items-center justify-center w-8 h-7 rounded bg-sky-100 text-sky-900 text-[15px] font-black leading-none">
                             ج
                           </span>
                         ) : (
-                          <span className="text-neutral-500 font-normal">ح</span>
+                          <span className="print-text inline-flex items-center justify-center w-8 h-7 text-neutral-500 text-[14px] font-bold leading-none">
+                            ح
+                          </span>
                         )}
                       </td>
                     ))}
-                    <td className="border border-black text-center align-middle font-bold py-1.5 px-1">
+                    <td className="print-text-xs border border-black text-center align-middle font-bold py-1.5 px-1">
                       <span
                         className={
                           day.countedAsFullDay || day.partialAbsentLessons > 0
@@ -285,7 +251,7 @@ export function StudentAttendanceSheet({
                         {impactLabel}
                       </span>
                     </td>
-                    <td className="border border-black text-center align-middle py-1.5 px-1.5 break-words">
+                    <td className="print-text-xs border border-black text-center align-middle py-1.5 px-1 text-[10.5px] break-words">
                       {detailReason || '—'}
                     </td>
                   </tr>
@@ -295,7 +261,7 @@ export function StudentAttendanceSheet({
           </table>
         ) : null}
 
-        <div className="flex flex-wrap items-center justify-center gap-4 text-[10.5px] font-bold text-neutral-700 pt-1">
+        <div className="print-text-sm flex flex-wrap items-center justify-center gap-4 text-[10.5px] font-bold text-neutral-700 pt-1">
           <span>
             <span className="inline-block px-1.5 py-0.5 rounded bg-red-100 text-[#B91C1C] ml-1">
               غ
@@ -316,9 +282,9 @@ export function StudentAttendanceSheet({
       </div>
 
       <footer className="pt-2 border-t border-black flex items-end justify-between gap-4">
-        <div className="text-[10.5px] text-neutral-700 leading-relaxed max-w-[58%]">
-          <p className="font-bold text-black m-0">{report.schoolName}</p>
-          <p className="m-0">{report.footerText}</p>
+        <div className="print-footer text-[10.5px] text-neutral-700 leading-relaxed max-w-[58%]">
+          <p className="font-bold text-black m-0 print-footer">{report.schoolName}</p>
+          <p className="m-0 print-footer">{report.footerText}</p>
         </div>
         <PrincipalSignature compact />
       </footer>
@@ -474,6 +440,42 @@ export function AttendanceReportCard({
         </div>
       )}
 
+      {/* Warning Status & Approved Rule (Outside A4 Print Sheet) */}
+      <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-3">
+        <div
+          className={`lg:col-span-4 rounded-xl border-2 px-4 py-3 flex items-center justify-between gap-3 ${
+            report.summary.warningLevel === 'warning3'
+              ? 'bg-red-50 border-red-700 text-red-950'
+              : report.summary.warningLevel === 'warning2'
+                ? 'bg-orange-50 border-orange-600 text-orange-950'
+                : report.summary.warningLevel === 'warning1'
+                  ? 'bg-amber-50 border-amber-600 text-amber-950'
+                  : 'bg-emerald-50 border-emerald-600 text-emerald-950'
+          }`}
+        >
+          <span className="text-xs sm:text-sm font-bold">موقف الإنذارات</span>
+          <span className="font-display text-sm sm:text-base font-extrabold">
+            {report.summary.warningLabel}
+          </span>
+        </div>
+
+        <div className="lg:col-span-8 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs sm:text-[13px] text-slate-800 leading-relaxed flex items-center">
+          <p className="m-0">
+            <span className="font-extrabold text-[#0B1F3A]">ضابط الاحتساب المعتمد:</span>{' '}
+            تُحتسب كل{' '}
+            <span className="font-extrabold tabular-nums">
+              {report.config.absentLessonsToFullDay}
+            </span>{' '}
+            دروس غياب (دون غياب يوم كامل) يوماً غياباً كاملاً، ويصدر{' '}
+            <span className="font-extrabold">الإنذار الأول عند 7 أيام</span>،{' '}
+            <span className="font-extrabold">الإنذار الثاني عند 14 يوماً</span>،{' '}
+            <span className="font-extrabold">الإنذار النهائي عند 21 يوماً</span>. تُسجل
+            الإجازات للتوثيق فقط ولا تدخل ضمن حساب الغياب أو الإنذارات، وجميع الدروس والأيام غير
+            المثبتة تُعد حضوراً كاملاً تلقائياً.
+          </p>
+        </div>
+      </div>
+
       <div className="print-sheet-wrapper pb-2">
         <ResponsiveSheetFrame>
           <StudentAttendanceSheet
@@ -516,7 +518,7 @@ export function AttendanceRosterSheet({
     <div
       ref={sheetRef}
       dir="rtl"
-      className={`group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-3 py-3 print:px-[3mm] print:py-[2.5mm] flex flex-col justify-between shadow-md ${
+      className={`print-a4-root print-dense-sheet group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-3 py-3 print:px-[3mm] print:py-[2.5mm] flex flex-col justify-between shadow-md ${
         pageIdx < totalPages - 1 ? 'print-page-break print:break-after-page' : ''
       }`}
     >
@@ -529,25 +531,25 @@ export function AttendanceRosterSheet({
           schoolName={schoolMeta.schoolName}
           emblemUrl={schoolMeta.emblemUrl}
           metaItems={[
-            <span key="y" className="font-semibold text-black">
+            <span key="y" className="print-dense-text font-semibold text-black">
               العام الدراسي:{' '}
-              <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+              <span dir="ltr" className="print-dense-number-sm font-bold tabular-nums whitespace-nowrap">
                 {schoolMeta.academicYear}
               </span>
             </span>,
-            <span key="s" className="font-semibold text-black">
+            <span key="s" className="print-dense-text font-semibold text-black">
               النطاق: <span className="font-bold">{scopeLabel}</span>
             </span>,
-            <span key="r" className="font-semibold text-black">
-              الضابط: كل <span className="font-bold tabular-nums">{config.absentLessonsToFullDay}</span>{' '}
-              دروس = يوم (أول {config.warning1Days} / ثانٍ {config.warning2Days} / ثالث نهائي{' '}
-              {config.warning3Days})
+            <span key="r" className="print-dense-text font-semibold text-black">
+              الضابط: كل <span className="print-dense-number-sm font-bold tabular-nums">{config.absentLessonsToFullDay}</span>{' '}
+              دروس = يوم (أول <span className="print-dense-number-sm">{config.warning1Days}</span> / ثانٍ <span className="print-dense-number-sm">{config.warning2Days}</span> / ثالث نهائي{' '}
+              <span className="print-dense-number-sm">{config.warning3Days}</span>)
             </span>,
           ]}
         />
 
         <div className="text-center py-0.5 bg-[#F3F4F6] border border-black">
-          <h2 className="font-display text-[11px] font-extrabold text-black text-center m-0">
+          <h2 className="print-dense-heading font-display text-[11px] font-extrabold text-black text-center m-0">
             قائمة خلاصة الغيابات والإنذارات — {scopeLabel}
             {totalPages > 1 ? ` (صفحة ${pageIdx + 1} من ${totalPages})` : ''}
           </h2>
@@ -557,34 +559,34 @@ export function AttendanceRosterSheet({
           <table className="w-full table-fixed border-collapse text-center text-[7.8px] leading-[1.2]">
             <thead>
               <tr className="bg-[#E5E7EB] text-black">
-                <th className="border border-black text-center align-middle font-bold w-[20px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[20px] py-1 px-0.5">
                   ت
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[120px] py-1 px-1">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[120px] py-1 px-1">
                   اسم الطالب
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[60px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[60px] py-1 px-0.5">
                   رقم الهوية
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[70px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[70px] py-1 px-0.5">
                   الصف والشعبة
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[38px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[38px] py-1 px-0.5">
                   أيام كاملة
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[46px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[46px] py-1 px-0.5">
                   دروس دون يوم
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[72px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[72px] py-1 px-0.5">
                   الغياب المحتسب
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[52px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[52px] py-1 px-0.5">
                   الإجازات
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[78px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[78px] py-1 px-0.5">
                   حالة الإنذار
                 </th>
-                <th className="border border-black text-center align-middle font-bold w-[42px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[42px] py-1 px-0.5">
                   حالة النشر
                 </th>
               </tr>
@@ -610,37 +612,37 @@ export function AttendanceRosterSheet({
                         : '—';
                 return (
                   <tr key={sum.studentId} className={idx % 2 === 0 ? 'bg-white' : 'bg-[#F9FAFB]'}>
-                    <td className="border border-black text-center align-middle tabular-nums font-semibold py-0.5 px-0.5">
+                    <td className="print-dense-number-sm border border-black text-center align-middle tabular-nums font-semibold py-0.5 px-0.5">
                       {slot}
                     </td>
-                    <td className="border border-black text-center align-middle font-bold py-0.5 px-1 truncate">
+                    <td className="print-dense-text-xs border border-black text-center align-middle font-bold py-0.5 px-1 truncate">
                       {sum.fullName}
                     </td>
-                    <td className="border border-black text-center align-middle font-mono tabular-nums py-0.5 px-0.5">
+                    <td className="print-dense-number-sm border border-black text-center align-middle font-mono tabular-nums py-0.5 px-0.5">
                       {sum.inquiryCode}
                     </td>
-                    <td className="border border-black text-center align-middle py-0.5 px-0.5 truncate">
+                    <td className="print-dense-text-xs border border-black text-center align-middle py-0.5 px-0.5 truncate">
                       {sum.className} ({sum.sectionName})
                     </td>
-                    <td className="border border-black text-center align-middle font-bold tabular-nums py-0.5 px-0.5">
+                    <td className="print-dense-number-sm border border-black text-center align-middle font-bold tabular-nums py-0.5 px-0.5">
                       {sum.fullAbsentDays}
                     </td>
-                    <td className="border border-black text-center align-middle font-bold tabular-nums py-0.5 px-0.5">
+                    <td className="print-dense-number-sm border border-black text-center align-middle font-bold tabular-nums py-0.5 px-0.5">
                       {sum.partialAbsentLessonsTotal}
                     </td>
-                    <td className="border border-black text-center align-middle font-extrabold tabular-nums py-0.5 px-0.5">
+                    <td className="print-dense-number-sm border border-black text-center align-middle font-extrabold tabular-nums py-0.5 px-0.5">
                       {formatAbsenceDurationArabic(
                         sum.effectiveAbsentDays,
                         sum.remainingAbsentLessons
                       )}
                     </td>
-                    <td className="border border-black text-center align-middle tabular-nums text-sky-900 py-0.5 px-0.5">
+                    <td className="print-dense-number-sm border border-black text-center align-middle tabular-nums text-sky-900 py-0.5 px-0.5">
                       {sum.leaveDaysCount}ي{sum.totalLeaveLessons > 0 ? ` / ${sum.totalLeaveLessons}د` : ''}
                     </td>
-                    <td className={`border border-black text-center align-middle py-0.5 px-0.5 ${warnClass}`}>
+                    <td className={`print-dense-text-xs border border-black text-center align-middle py-0.5 px-0.5 ${warnClass}`}>
                       {sum.warningLabel}
                     </td>
-                    <td className="border border-black text-center align-middle font-semibold py-0.5 px-0.5">
+                    <td className="print-dense-text-xs border border-black text-center align-middle font-semibold py-0.5 px-0.5">
                       {pubLabel}
                     </td>
                   </tr>

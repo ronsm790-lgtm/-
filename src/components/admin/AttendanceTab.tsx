@@ -170,16 +170,16 @@ export function AttendanceTab({
     academicYearId: selectedYearId ?? 1,
     lessonsPerDay: selectedYear?.attendanceLessonsPerDay ?? 6,
     absentLessonsToFullDay: selectedYear?.attendanceLessonsToDay ?? 4,
-    warning1Days: selectedYear?.attendanceWarning1Days ?? 5,
-    warning2Days: selectedYear?.attendanceWarning2Days ?? 10,
-    warning3Days: selectedYear?.attendanceWarning3Days ?? 15,
+    warning1Days: 7,
+    warning2Days: 14,
+    warning3Days: 21,
   });
   const [cfgForm, setCfgForm] = useState({
     lessonsPerDay: String(selectedYear?.attendanceLessonsPerDay ?? 6),
     absentLessonsToFullDay: String(selectedYear?.attendanceLessonsToDay ?? 4),
-    warning1Days: String(selectedYear?.attendanceWarning1Days ?? 5),
-    warning2Days: String(selectedYear?.attendanceWarning2Days ?? 10),
-    warning3Days: String(selectedYear?.attendanceWarning3Days ?? 15),
+    warning1Days: '7',
+    warning2Days: '14',
+    warning3Days: '21',
   });
   const [savingConfig, setSavingConfig] = useState(false);
 
@@ -251,9 +251,9 @@ export function AttendanceTab({
       setCfgForm({
         lessonsPerDay: String(data.config.lessonsPerDay),
         absentLessonsToFullDay: String(data.config.absentLessonsToFullDay),
-        warning1Days: String(data.config.warning1Days),
-        warning2Days: String(data.config.warning2Days),
-        warning3Days: String(data.config.warning3Days ?? 15),
+        warning1Days: '7',
+        warning2Days: '14',
+        warning3Days: '21',
       });
     } catch {
       // handled cleanly

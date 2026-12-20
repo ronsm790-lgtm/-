@@ -10,6 +10,9 @@ import {
   evaluateIraqiExemptions,
   evaluateIraqiGrade6Qualification,
   isSubjectExcludedForClass,
+  isTeacherAllowedExamName,
+  isTeacherAuthorizedForScope,
+  parseRequestedRosterExamIds,
   sortStudentsAlphabetically,
 } from './gradeRules.ts';
 import {
@@ -27,6 +30,7 @@ import {
   loadSchoolSettings,
   loadSchoolStructure,
   resolveYearFromStructure,
+  type StoredAdminRecord,
 } from './firestoreStore.ts';
 import type { AcademicYear, SchoolSettings, Student } from '../types/school.ts';
 
@@ -99,7 +103,8 @@ export async function exportFullSchoolSnapshotObject(): Promise<Record<string, u
 
 export async function generateDownloadBlobFromFirestore(
   rawUrl: string,
-  fallbackFilename: string
+  fallbackFilename: string,
+  admin?: StoredAdminRecord
 ): Promise<{ blob: Blob; filename: string; contentType: string }> {
   const parsed = new URL(rawUrl, window.location.origin);
   const path = parsed.pathname;
@@ -299,25 +304,46 @@ export async function generateDownloadBlobFromFirestore(
 
   // 5) Group Results XLSX
   if (path === '/api/admin/group-results/xlsx') {
+    const isTeacher = admin?.role === 'teacher';
     const classId = Number(qs.get('classId'));
     const rawSec = qs.get('sectionId') || 'all';
     const sectionId = rawSec === 'all' ? null : Number(rawSec);
     const rawSub = qs.get('subjectId') || 'all';
     const subjectId = rawSub === 'all' ? null : Number(rawSub);
-    const examId = Number(qs.get('examId'));
     const onlyPublished = qs.get('onlyPublished') === 'true';
 
-    const exam = structure.exams.find((e) => e.academicYearId === yearId && e.id === examId) || null;
+    const yearExams = structure.exams.filter((e) => e.academicYearId === yearId);
+    const selectedExams = parseRequestedRosterExamIds(qs.get('examId'), qs.get('examIds'), yearExams);
     const schoolClass = structure.classes.find((c) => c.id === classId) || null;
     const yearSections = structure.sections.filter((s) => s.academicYearId === yearId);
-    const section = sectionId ? yearSections.find((s) => s.id === sectionId) || null : null;
+    const section = sectionId ? yearSections.find((s) => s.id === sectionId && s.classId === classId) || null : null;
+
+    if (isTeacher) {
+      if (subjectId === null) {
+        throw new Error('لا يُسمح للمدرس بتصدير كل المواد؛ يرجى اختيار مادة مسندة إليك فقط.');
+      }
+      const assignments = admin?.assignments ?? [];
+      const authorizedForSection =
+        section !== null
+          ? isTeacherAuthorizedForScope(assignments, classId, section.id, subjectId)
+          : assignments.some((a) => a.classId === classId && a.subjectId === subjectId);
+      if (!authorizedForSection) {
+        throw new Error('غير مصرح لك بتصدير درجات هذه المادة أو الشعبة.');
+      }
+      if (yearExams.some((e) => isTeacherAllowedExamName(e.name))) {
+        const disallowedExam = selectedExams.find((e) => !isTeacherAllowedExamName(e.name));
+        if (disallowedExam) {
+          throw new Error(`غير مصرح للمدرس بتصدير نتائج (${disallowedExam.name}).`);
+        }
+      }
+    }
 
     const grades = await listYearGradesFromFirestore(yearId, stuByCode);
     const roster =
-      exam && schoolClass
+      selectedExams.length > 0 && schoolClass
         ? buildGroupExamRoster({
             settings: { ...settings, academicYear: yearObj.name } as SchoolSettings,
-            exam,
+            exams: selectedExams,
             schoolClass,
             section,
             students: yearStudents,
@@ -325,6 +351,8 @@ export async function generateDownloadBlobFromFirestore(
             grades,
             onlyPublished,
             subjectId,
+            teacherAssignments: admin?.assignments,
+            restrictToTeacher: isTeacher,
           })
         : null;
 
@@ -334,25 +362,21 @@ export async function generateDownloadBlobFromFirestore(
 
     const header = [
       'ت',
-      'رقم الهوية الوطنية',
       'اسم الطالب',
-      'الصف',
-      'الشعبة',
+      ...(roster.includeAllSections ? ['الشعبة'] : []),
       ...roster.subjects.map((s) => s.name),
     ];
     const aoa = [
       header,
       ...roster.rows.map((r) => [
         r.sequence,
-        r.inquiryCode,
         r.fullName,
-        r.className,
-        r.sectionName,
+        ...(roster.includeAllSections ? [r.sectionName] : []),
         ...roster.subjects.map((s) => r.scoresBySubject[s.id]?.score ?? ''),
       ]),
     ];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    setRtlSheet(ws, [6, 18, 28, 18, 10, ...roster.subjects.map(() => 14)]);
+    setRtlSheet(ws, [6, 26, ...(roster.includeAllSections ? [10] : []), ...roster.subjects.map(() => 12)]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'النتائج_الجماعية');
     return {

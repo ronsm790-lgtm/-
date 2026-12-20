@@ -13,14 +13,42 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  const notificationTitle = payload.notification?.title || payload.data?.title || 'إعدادية المنتظر';
+  const data = payload.data || {};
+  const category = String(data.category || '');
+  const target = String(data.navigationTarget || '');
+  let notificationTitle = 'لديك إشعار جديد';
+  if (category === 'announcement' || target === 'home') {
+    notificationTitle = 'تم نشر إعلان أو تبليغ جديد';
+  } else if (
+    category === 'grade' ||
+    category === 'grade_published' ||
+    category === 'grade_saved' ||
+    target === 'grades'
+  ) {
+    notificationTitle = 'تم نشر درجتك';
+  } else if (
+    category === 'objection' ||
+    category === 'objection_published' ||
+    category === 'objection_resolved'
+  ) {
+    notificationTitle = 'تم تحديث نتيجة الاعتراض';
+  } else if (category === 'schedule_published' || category === 'schedule_updated' || target === 'schedules') {
+    notificationTitle = 'تم تحديث الجدول الدراسي';
+  } else if (category === 'exam_postponed' || category === 'exam_cancelled') {
+    notificationTitle = 'تم تحديث جدول الامتحانات';
+  } else if (category === 'attendance' || target === 'attendance') {
+    notificationTitle = 'تم تحديث سجل الغيابات';
+  } else if (category === 'inquiry_reply' || category === 'inquiry_new' || target === 'inquiries') {
+    notificationTitle = 'لديك رسالة أو رد جديد';
+  }
+
   const notificationOptions = {
-    body: payload.notification?.body || payload.data?.body || 'لديك إشعار جديد من المدرسة',
+    body: 'افتح البوابة المدرسية للاطلاع على التفاصيل.',
     icon: '/favicon.ico',
     badge: '/favicon.ico',
     dir: 'rtl',
     lang: 'ar',
-    data: payload.data || {}
+    data
   };
 
   self.registration.showNotification(notificationTitle, notificationOptions);

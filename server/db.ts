@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword } from './auth.ts';
 import crypto from 'node:crypto';
+import { deriveDynamicAcademicYearLabel } from '../src/lib/academicYearRules.ts';
 import type {
   AcademicYear,
   AdminNote,
@@ -672,7 +673,7 @@ function initializeSchema(db: Database.Database): void {
     const yearSetting = db.prepare("SELECT value FROM settings WHERE key = 'academicYear'").get() as
       | { value?: string }
       | undefined;
-    const defaultYearName = (yearSetting?.value || '2025 - 2026').trim();
+    const defaultYearName = (yearSetting?.value || deriveDynamicAcademicYearLabel()).trim();
     db.prepare(`
       INSERT INTO academic_years (id, name, is_current, is_active, grade6_max_fail_subjects, grade6_decision_bonus)
       VALUES (1, ?, 1, 1, 3, 10)
@@ -1332,7 +1333,7 @@ function seedInitialData(db: Database.Database): void {
       republicHeader: 'جمهورية العراق',
       ministryHeader: 'وزارة التربية',
       directorate: 'المديرية العامة لتربية واسط',
-      academicYear: '2025 - 2026',
+      academicYear: deriveDynamicAcademicYearLabel(),
       contactInfo: 'محافظة واسط — جمهورية العراق · البريد الرسمي لإدارة الامتحانات',
       footerText: 'هذا الكشف صادر إلكترونياً عن اللجنة الامتحانية وإدارة إعدادية المنتظر للبنين، ولا يعتد بالنسخ المعدلة يدوياً.',
       printNote: 'معتمد للطباعة الرسمية على ورق A4',
@@ -1886,12 +1887,21 @@ export function getSettings(db: Database.Database = getDb()): SchoolSettings {
   const rows = db.prepare('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>;
   const map: Record<string, string> = {};
   for (const r of rows) map[r.key] = r.value;
+  let activeYearName = '';
+  try {
+    const curYear = db
+      .prepare('SELECT name FROM academic_years WHERE is_active = 1 ORDER BY is_current DESC, id ASC LIMIT 1')
+      .get() as { name?: string } | undefined;
+    activeYearName = (curYear?.name || '').trim();
+  } catch {
+    activeYearName = '';
+  }
   return {
     schoolName: map.schoolName || 'إعدادية المنتظر للبنين',
     republicHeader: map.republicHeader || 'جمهورية العراق',
     ministryHeader: map.ministryHeader || 'وزارة التربية',
     directorate: map.directorate || 'المديرية العامة للتربية',
-    academicYear: map.academicYear || '2025 - 2026',
+    academicYear: activeYearName || map.academicYear || deriveDynamicAcademicYearLabel(),
     contactInfo: map.contactInfo || '',
     footerText: map.footerText || '',
     printNote: map.printNote || '',
@@ -2378,7 +2388,7 @@ export function getCurrentAcademicYear(): AcademicYear {
   if (!row) {
     return {
       id: 1,
-      name: '2025 - 2026',
+      name: deriveDynamicAcademicYearLabel(),
       isCurrent: true,
       isActive: true,
       grade6MaxFailSubjects: 3,
@@ -2388,9 +2398,9 @@ export function getCurrentAcademicYear(): AcademicYear {
       exemptionIndividualMin: 90,
       attendanceLessonsPerDay: 6,
       attendanceLessonsToDay: 4,
-      attendanceWarning1Days: 5,
-      attendanceWarning2Days: 10,
-      attendanceWarning3Days: 15,
+      attendanceWarning1Days: 7,
+      attendanceWarning2Days: 14,
+      attendanceWarning3Days: 21,
       createdAt: new Date().toISOString(),
     };
   }

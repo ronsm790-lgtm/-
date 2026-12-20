@@ -22,6 +22,10 @@ import {
   validateApprovedStudentCandidate,
 } from './pwaAuthRules.ts';
 import {
+  resolveDefaultAcademicYear,
+  resolveEffectiveSelectedYearId,
+} from './academicYearRules.ts';
+import {
   bumpSyncMetaSection,
   bumpSyncMetaSections,
 } from './syncMetaService.ts';
@@ -138,9 +142,13 @@ export function normalizeFirestoreStudent(
 
 /**
  * Fetches an admin-approved student by national ID (رقم الهوية الوطنية) directly from Cloud Firestore.
- * Rejects skeleton/incomplete records and never falls back to name-based lookups or record creation.
+ * When `preferredYearId` is supplied, prioritizes that year's record (or requires it when `strictYear` is true).
  */
-export async function getStudentFromFirestore(nationalId: string): Promise<Student | null> {
+export async function getStudentFromFirestore(
+  nationalId: string,
+  preferredYearId?: number | null,
+  strictYear = false
+): Promise<Student | null> {
   const cleanCode = normalizeNationalIdInput(nationalId);
   if (!cleanCode) return null;
 
@@ -171,6 +179,10 @@ export async function getStudentFromFirestore(nationalId: string): Promise<Stude
     byInquirySnap?.forEach((d) => collect(d.id, d.data()));
     byNationalSnap?.forEach((d) => collect(d.id, d.data()));
 
+    if (preferredYearId) {
+      const exact = pickBestApprovedStudentRecord(candidates, preferredYearId);
+      if (exact || strictYear) return exact;
+    }
     return pickBestApprovedStudentRecord(candidates);
   } catch (error) {
     if (isPermissionDeniedError(error)) {
@@ -347,7 +359,8 @@ export async function listStudentsFromFirestore(): Promise<Student[]> {
  * Fetches all grades for a specific student by national ID from Cloud Firestore
  */
 export async function fetchGradesForStudentFromFirestore(
-  nationalId: string
+  nationalId: string,
+  yearId?: number | null
 ): Promise<FirestoreGradeDoc[]> {
   const code = normalizeNationalIdInput(nationalId);
   if (!code) return [];
@@ -360,10 +373,12 @@ export async function fetchGradesForStudentFromFirestore(
 
     snap.forEach((d) => {
       const data = d.data() as FirestoreGradeDoc;
+      const docYearId = Number(data.academicYearId) || 1;
+      if (yearId && docYearId !== yearId) return;
       results.push({
         ...data,
         inquiryCode: String(data.inquiryCode || code),
-        academicYearId: Number(data.academicYearId) || 1,
+        academicYearId: docYearId,
         subjectId: Number(data.subjectId),
         examId: Number(data.examId),
         score: data.score !== null && data.score !== undefined ? Number(data.score) : null,
@@ -447,7 +462,10 @@ export async function saveGradesToFirestore(
 /**
  * Fetches attendance summary directly from Cloud Firestore for a student
  */
-export async function fetchAttendanceForStudentFromFirestore(nationalId: string): Promise<{
+export async function fetchAttendanceForStudentFromFirestore(
+  nationalId: string,
+  yearId?: number | null
+): Promise<{
   direct?: FirestoreAttendanceDirectDoc | null;
   dailyLessons?: FirestoreAttendanceLessonDoc[];
 }> {
@@ -455,18 +473,24 @@ export async function fetchAttendanceForStudentFromFirestore(nationalId: string)
   if (!code) return { direct: null, dailyLessons: [] };
 
   try {
-    const directDocRef = doc(db, 'attendance_direct', code);
+    const directDocId = yearId && yearId > 1 ? `y${yearId}_${code}` : code;
+    const directDocRef = doc(db, 'attendance_direct', directDocId);
     const directSnap = await resilientGetDoc(directDocRef);
-    const direct = directSnap?.exists()
+    let direct = directSnap?.exists()
       ? (directSnap.data() as FirestoreAttendanceDirectDoc)
       : null;
+    if (direct && yearId && Number(direct.academicYearId || 1) !== yearId) {
+      direct = null;
+    }
 
     const qDaily = query(collection(db, 'attendance'), where('inquiryCode', '==', code));
     const dailySnap = await resilientGetDocs(qDaily);
     const dailyLessons: FirestoreAttendanceLessonDoc[] = [];
 
     dailySnap?.forEach((d) => {
-      dailyLessons.push(d.data() as FirestoreAttendanceLessonDoc);
+      const item = d.data() as FirestoreAttendanceLessonDoc;
+      if (yearId && Number(item.academicYearId || 1) !== yearId) return;
+      dailyLessons.push(item);
     });
 
     return { direct, dailyLessons };
@@ -606,15 +630,21 @@ export async function fetchPublicBootstrapFromFirestore(yearId?: number | null):
         if (Array.isArray(parsed.exams)) {
           exams = parsed.exams
             .filter((e) => e && e.name && (e.is_active ?? e.isActive ?? 1) !== 0)
-            .map((e) => ({
-              id: Number(e.id || 1),
-              academicYearId: Number(e.academic_year_id || e.academicYearId || 1),
-              name: String(e.name),
-              displayOrder: Number(e.display_order || e.displayOrder || 1),
-              isActive: true,
-              academicYear: String(e.academic_year || e.academicYear || settingsData?.academicYear || '2026 - 2027'),
-              createdAt: String(e.created_at || e.createdAt || ''),
-            }));
+            .map((e) => {
+              const eYearId = Number(e.academic_year_id || e.academicYearId || 1);
+              const yrMatch = academicYears.find((y) => y.id === eYearId);
+              return {
+                id: Number(e.id || 1),
+                academicYearId: eYearId,
+                name: String(e.name),
+                displayOrder: Number(e.display_order || e.displayOrder || 1),
+                isActive: true,
+                academicYear: String(
+                  e.academic_year || e.academicYear || yrMatch?.name || settingsData?.academicYear || ''
+                ),
+                createdAt: String(e.created_at || e.createdAt || ''),
+              };
+            });
         }
       } catch {
         // ignore parse warning
@@ -622,10 +652,11 @@ export async function fetchPublicBootstrapFromFirestore(yearId?: number | null):
     }
   }
 
+  const effectiveSelectedId = resolveEffectiveSelectedYearId(academicYears, yearId);
   const selectedYear =
-    (yearId ? academicYears.find((y) => y.id === yearId) : undefined) ||
-    academicYears.find((y) => y.isCurrent) ||
-    academicYears[0];
+    (effectiveSelectedId ? academicYears.find((y) => y.id === effectiveSelectedId) : undefined) ??
+    resolveDefaultAcademicYear(academicYears) ??
+    undefined;
 
   if (selectedYear) {
     exams = exams.filter((e) => !e.academicYearId || e.academicYearId === selectedYear.id);
@@ -669,8 +700,12 @@ export async function fetchPublicBootstrapFromFirestore(yearId?: number | null):
     });
   }
 
+  const syncedSettings = selectedYear
+    ? { ...(settingsData ?? {}), academicYear: selectedYear.name }
+    : settingsData;
+
   return {
-    settings: settingsData,
+    settings: syncedSettings,
     academicYears,
     selectedYear,
     exams,

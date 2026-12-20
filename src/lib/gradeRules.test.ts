@@ -15,6 +15,8 @@ import {
   isTeacherAuthorizedForScope,
   parseExemptionDecisionText,
   parseMinisterialDecisionText,
+  parseRequestedRosterExamIds,
+  resolveGroupRosterAccessForAdmin,
   resolveStatusOnGradeEdit,
   roundIraqiHalfUp,
   sortStudentsAlphabetically,
@@ -433,6 +435,67 @@ test('buildGroupExamRoster builds manager roster sorted by section/name and filt
   assert.equal(singleSubjectRoster.subjectLabel, 'اللغة العربية');
   assert.equal(singleSubjectRoster.subjects.length, 1);
   assert.equal(singleSubjectRoster.subjects[0].id, 2);
+
+  const exam2: Exam = { id: 2, academicYearId: 1, name: 'الشهر الثاني (الفصل الأول)', displayOrder: 2, isActive: true, academicYear: '2025 - 2026', createdAt: '' };
+  const multiExamGrades: GradeRecord[] = [
+    ...grades,
+    { id: 3, studentId: 1, subjectId: 2, examId: 2, score: 92, status: 'published', notes: '', updatedBy: 'admin', updatedAt: '', publishedAt: '' },
+    { id: 4, studentId: 2, subjectId: 2, examId: 2, score: 81, status: 'draft', notes: '', updatedBy: 'admin', updatedAt: '', publishedAt: null },
+  ];
+  const parsedExams = parseRequestedRosterExamIds('1', '2,1', [exam1, exam2]);
+  assert.deepEqual(parsedExams.map((e) => e.id), [1, 2]);
+
+  const multiExamRoster = buildGroupExamRoster({
+    settings: baseSettings,
+    exams: parsedExams,
+    schoolClass: cls,
+    section: secA,
+    students: [{ ...sampleStudent, sectionName: 'أ' }, st2],
+    subjects,
+    grades: multiExamGrades,
+    onlyPublished: false,
+    subjectId: 2,
+  });
+  assert.equal(multiExamRoster.rosterMode, 'subject_multi_exams');
+  assert.equal(multiExamRoster.subjectLabel, 'اللغة العربية');
+  assert.deepEqual(multiExamRoster.subjects.map((c) => c.name), ['الشهر الأول (الفصل الأول)', 'الشهر الثاني (الفصل الأول)']);
+  assert.equal(multiExamRoster.rows[0].scoresBySubject[1]?.score, 75);
+  assert.equal(multiExamRoster.rows[0].scoresBySubject[2]?.score, 81);
+  assert.equal(multiExamRoster.rows[1].scoresBySubject[1]?.score, 88);
+  assert.equal(multiExamRoster.rows[1].scoresBySubject[2]?.score, 92);
+
+  // Teacher restriction: blocks unassigned subject and all-subjects mode
+  const teacherBlockedAll = buildGroupExamRoster({
+    settings: baseSettings,
+    exam: exam1,
+    schoolClass: cls,
+    section: secA,
+    students: [{ ...sampleStudent, sectionName: 'أ' }, st2],
+    subjects,
+    grades,
+    onlyPublished: false,
+    subjectId: null,
+    teacherAssignments: [{ id: 1, classId: 1, sectionId: 1, subjectId: 2 }],
+    restrictToTeacher: true,
+  });
+  assert.equal(teacherBlockedAll.subjects.length, 0);
+
+  const teacherScope = resolveGroupRosterAccessForAdmin({
+    role: 'teacher',
+    assignments: [{ id: 1, classId: 1, sectionId: 1, subjectId: 2 }],
+    classes: [cls, { id: 2, name: 'الرابع العلمي', displayOrder: 2, isMinisterial: false, createdAt: '' }],
+    sections: [secA, { id: 2, academicYearId: 1, classId: 1, name: 'ب', isActive: true, createdAt: '' }],
+    subjects,
+    exams: [exam1, exam2, { id: 5, academicYearId: 1, name: 'نصف السنة', displayOrder: 5, isActive: true, academicYear: '2025 - 2026', createdAt: '' }],
+    selectedClassId: 1,
+    selectedSubjectId: 1,
+  });
+  assert.equal(teacherScope.canSelectAllSubjects, false);
+  assert.equal(teacherScope.canViewIndividualCards, false);
+  assert.deepEqual(teacherScope.allowedClasses.map((c) => c.id), [1]);
+  assert.deepEqual(teacherScope.allowedSubjects.map((s) => s.id), [2]);
+  assert.deepEqual(teacherScope.allowedSections.map((s) => s.id), [1]);
+  assert.equal(teacherScope.allowedExams.some((e) => e.name === 'نصف السنة'), false);
 });
 
 test('parseSpreadsheetBuffer preserves Arabic UTF-8 CSV headers and names with or without BOM', () => {
@@ -1166,6 +1229,58 @@ test('buildComputedSingleExamReportCard with allowEmptyCard preserves all class 
   assert.equal(partialSingle.summary?.subjectCount, 1);
   assert.equal(partialSingle.summary?.average, 88);
 });
+
+test('Grade 6 ministerial card with allowEmptyCard preserves all ministerial subjects including empty ones and excludes Computer', () => {
+  const g6Subjects: Subject[] = [
+    { id: 101, academicYearId: 1, name: 'التربية الإسلامية', maxScore: 100, displayOrder: 1, classId: 3, sectionId: null, isActive: true },
+    { id: 102, academicYearId: 1, name: 'اللغة العربية', maxScore: 100, displayOrder: 2, classId: 3, sectionId: null, isActive: true },
+    { id: 103, academicYearId: 1, name: 'الفيزياء', maxScore: 100, displayOrder: 3, classId: 3, sectionId: null, isActive: true },
+    { id: 104, academicYearId: 1, name: 'الحاسوب', maxScore: 100, displayOrder: 4, classId: 3, sectionId: null, isActive: true },
+    { id: 105, academicYearId: 1, name: 'التربية الفنية', maxScore: 100, displayOrder: 5, classId: null, sectionId: null, isActive: true },
+  ];
+  const g6Student: Student = {
+    ...sampleStudent,
+    classId: 3,
+    className: 'السادس العلمي',
+  };
+
+  const singleEmpty = buildComputedSingleExamReportCard({
+    student: g6Student,
+    className: 'السادس العلمي',
+    sectionName: 'أ',
+    targetExam: exam1,
+    allExams,
+    subjects: g6Subjects,
+    allGrades: [],
+    settings: baseSettings,
+    allowEmptyCard: true,
+    isMinisterial: true,
+  });
+  assert.ok(singleEmpty);
+  assert.deepEqual(
+    singleEmpty.rows.map((r) => r.subjectName),
+    ['التربية الإسلامية', 'اللغة العربية', 'الفيزياء', 'التربية الفنية']
+  );
+
+  const allEmpty = buildAllPublishedReportCard({
+    student: g6Student,
+    className: 'السادس العلمي',
+    sectionName: 'أ',
+    exams: allExams,
+    subjects: g6Subjects,
+    grades: [],
+    settings: baseSettings,
+    isMinisterial: true,
+    allowEmptyCard: true,
+  });
+  assert.ok(allEmpty);
+  assert.deepEqual(
+    allEmpty.iraqiRows.map((r) => r.subjectName),
+    ['التربية الإسلامية', 'اللغة العربية', 'الفيزياء', 'التربية الفنية']
+  );
+  assert.equal(allEmpty.iraqiRows.every((r) => r.sem1Month1 === null), true);
+});
+
 
 
 

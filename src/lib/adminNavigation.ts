@@ -10,6 +10,7 @@ export type MainAdminSectionKey =
 
 export type AdministrationSubSectionKey =
   | 'general_settings'
+  | 'print_settings'
   | 'school_structure'
   | 'teachers_staff'
   | 'admins_permissions'
@@ -90,6 +91,7 @@ export const MAIN_SECTION_META: Record<MainAdminSectionKey, MainSectionMeta> = {
 
 export const ADMINISTRATION_SUBSECTIONS_ORDER: AdministrationSubSectionKey[] = [
   'general_settings',
+  'print_settings',
   'school_structure',
   'teachers_staff',
   'admins_permissions',
@@ -106,6 +108,12 @@ export const ADMINISTRATION_SUBSECTION_META: Record<
     label: 'الإعدادات العامة',
     shortLabel: 'الإعدادات العامة',
     description: 'هوية المدرسة، الشعار، النسخ الاحتياطي، وحساب الدخول',
+  },
+  print_settings: {
+    id: 'print_settings',
+    label: 'إعدادات الطباعة والخطوط',
+    shortLabel: 'إعدادات الطباعة',
+    description: 'التحكم الموحد بنوع الخط وأحجام النصوص والأرقام لجميع أوراق A4',
   },
   school_structure: {
     id: 'school_structure',
@@ -166,6 +174,8 @@ export function canAccessAdminSubsection(
     case 'general_settings':
       // Always accessible for own password/avatar; school-wide edits inside check manageSettings
       return true;
+    case 'print_settings':
+      return hasPerm(admin, 'manageSettings');
     case 'school_structure':
       return hasPerm(admin, 'manageStructure');
     case 'teachers_staff':
@@ -316,6 +326,9 @@ export function resolveAdminNavigationTarget(
     case 'settings':
     case 'administration:general_settings':
       return trySection({ section: 'administration', adminSub: 'general_settings' });
+    case 'print_settings':
+    case 'administration:print_settings':
+      return trySection({ section: 'administration', adminSub: 'print_settings' });
     case 'structure':
     case 'structure:structure':
     case 'administration:school_structure':
@@ -367,7 +380,7 @@ export function resolveAdminNavigationTarget(
     case 'grades:group_results':
       return trySection({
         section: 'grades',
-        gradesSub: admin.role === 'teacher' ? 'grades' : 'group_results',
+        gradesSub: 'group_results',
       });
     case 'exam_seating':
     case 'schedules:seating':

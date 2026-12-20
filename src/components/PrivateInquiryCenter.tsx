@@ -28,6 +28,8 @@ import {
   fetchPrivateInquiries,
   fetchPrivateInquiryThread,
   sendPrivateInquiryMessage,
+  subscribeToInquiryMessages,
+  subscribeToStudentInquiries,
   updatePrivateInquiryStatus,
   uploadInquiryAttachment,
 } from '../lib/inquiriesService.ts';
@@ -78,6 +80,7 @@ interface PrivateInquiryCenterProps {
   subjects?: Subject[];
   weeklySchedules?: WeeklyScheduleEntry[];
   onOpenCountChanged?: (count: number) => void;
+  readOnly?: boolean;
 }
 
 export function PrivateInquiryCenter({
@@ -96,6 +99,7 @@ export function PrivateInquiryCenter({
   subjects: subjectsProp,
   weeklySchedules: weeklySchedulesProp,
   onOpenCountChanged,
+  readOnly = false,
 }: PrivateInquiryCenterProps) {
   const isStudent = viewerRole === 'student';
   const isTeacher = viewerRole === 'teacher';
@@ -215,6 +219,15 @@ export function PrivateInquiryCenter({
 
   useEffect(() => {
     void loadList();
+    let unsubLive: (() => void) | null = null;
+    if (isStudent) {
+      unsubLive = subscribeToStudentInquiries(actor, (list) => {
+        setInquiries(list);
+        setLoading(false);
+        const unreadCount = list.filter((i) => i.unreadByStudent || i.unreadForStudent).length;
+        onOpenCountChanged?.(unreadCount);
+      });
+    }
     const timer = window.setInterval(() => {
       void loadList();
     }, 5000);
@@ -223,10 +236,11 @@ export function PrivateInquiryCenter({
     };
     window.addEventListener('almuntadhar_private_inquiries_changed', onLocalChange);
     return () => {
+      unsubLive?.();
       window.clearInterval(timer);
       window.removeEventListener('almuntadhar_private_inquiries_changed', onLocalChange);
     };
-  }, [loadList]);
+  }, [actor, isStudent, loadList, onOpenCountChanged]);
 
   useEffect(() => {
     if (!isStudent) return;
@@ -264,6 +278,14 @@ export function PrivateInquiryCenter({
       .finally(() => {
         setLoadingThread(false);
       });
+    const unsubMsgs = subscribeToInquiryMessages(selectedInquiryId, (msgs) => {
+      if (msgs.length > 0) {
+        setThreadMessages(msgs);
+      }
+    });
+    return () => {
+      unsubMsgs();
+    };
   }, [actor, loadList, selectedInquiryId]);
 
   useEffect(() => {
@@ -592,7 +614,7 @@ export function PrivateInquiryCenter({
             <RefreshCw className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">تحديث</span>
           </button>
-          {isStudent ? (
+          {!readOnly && (isStudent ? (
             <button
               type="button"
               onClick={() => setShowNewModal(true)}
@@ -617,7 +639,7 @@ export function PrivateInquiryCenter({
               <Plus className="w-4 h-4" />
               <span>رسالة خاصة لطالب</span>
             </button>
-          )}
+          ))}
         </div>
       </div>
 
@@ -766,7 +788,7 @@ export function PrivateInquiryCenter({
                 </div>
 
                 {/* Staff Status Selector */}
-                {!isStudent && activeThread && (
+                {!isStudent && !readOnly && activeThread && (
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold text-slate-600">تغيير الحالة:</span>
                     <select
@@ -860,61 +882,67 @@ export function PrivateInquiryCenter({
               </div>
 
               {/* Composer */}
-              <form
-                onSubmit={handleSendReply}
-                className="p-3 border-t border-slate-200 bg-white flex flex-col gap-2 shrink-0"
-              >
-                {replyAttachment && (
-                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100 rounded-lg text-xs">
-                    <span className="truncate font-bold text-slate-700">مرفق: {replyAttachment.fileName}</span>
+              {readOnly ? (
+                <div className="p-3 border-t border-slate-200 bg-amber-50 text-amber-900 text-xs font-bold text-center shrink-0">
+                  هذا العام الدراسي مؤرشف (للعرض فقط) — لا يمكن إرسال ردود أو رسائل جديدة.
+                </div>
+              ) : (
+                <form
+                  onSubmit={handleSendReply}
+                  className="p-3 border-t border-slate-200 bg-white flex flex-col gap-2 shrink-0"
+                >
+                  {replyAttachment && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100 rounded-lg text-xs">
+                      <span className="truncate font-bold text-slate-700">مرفق: {replyAttachment.fileName}</span>
+                      <button
+                        type="button"
+                        onClick={() => setReplyAttachment(null)}
+                        className="text-slate-400 hover:text-rose-600 font-bold"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
+
+                  {replyError && <p className="text-xs text-rose-600 font-bold px-1">{replyError}</p>}
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="file"
+                      ref={replyFileInputRef}
+                      onChange={(e) => void handleFileUpload(e, true)}
+                      accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt"
+                      className="hidden"
+                    />
                     <button
                       type="button"
-                      onClick={() => setReplyAttachment(null)}
-                      className="text-slate-400 hover:text-rose-600 font-bold"
+                      onClick={() => replyFileInputRef.current?.click()}
+                      disabled={replyUploading}
+                      title="إرفاق صورة أو مستند"
+                      className="min-h-[40px] px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
                     >
-                      ✕
+                      <Paperclip className="w-4 h-4" />
+                    </button>
+
+                    <input
+                      type="text"
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      placeholder="اكتب ردك هنا..."
+                      className="flex-1 min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-2 focus:outline-[#1E4E8C]/20 bg-white"
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={submittingReply || (!replyText.trim() && !replyAttachment)}
+                      className="min-h-[40px] px-4 py-2 bg-[#0B1F3A] hover:bg-[#152e52] disabled:opacity-50 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors shrink-0"
+                    >
+                      <span>إرسال</span>
+                      <Send className="w-4 h-4 text-[#C59B27]" />
                     </button>
                   </div>
-                )}
-
-                {replyError && <p className="text-xs text-rose-600 font-bold px-1">{replyError}</p>}
-
-                <div className="flex items-center gap-2">
-                  <input
-                    type="file"
-                    ref={replyFileInputRef}
-                    onChange={(e) => void handleFileUpload(e, true)}
-                    accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt"
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => replyFileInputRef.current?.click()}
-                    disabled={replyUploading}
-                    title="إرفاق صورة أو مستند"
-                    className="min-h-[40px] px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
-                  >
-                    <Paperclip className="w-4 h-4" />
-                  </button>
-
-                  <input
-                    type="text"
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    placeholder="اكتب ردك هنا..."
-                    className="flex-1 min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-2 focus:outline-[#1E4E8C]/20 bg-white"
-                  />
-
-                  <button
-                    type="submit"
-                    disabled={submittingReply || (!replyText.trim() && !replyAttachment)}
-                    className="min-h-[40px] px-4 py-2 bg-[#0B1F3A] hover:bg-[#152e52] disabled:opacity-50 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors shrink-0"
-                  >
-                    <span>إرسال</span>
-                    <Send className="w-4 h-4 text-[#C59B27]" />
-                  </button>
-                </div>
-              </form>
+                </form>
+              )}
             </div>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400 space-y-2">

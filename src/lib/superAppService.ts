@@ -21,6 +21,12 @@ import {
   uploadVerificationImage,
 } from './firebase.ts';
 import { getStudentFromFirestore } from './firestoreService.ts';
+import { loadSchoolStructure } from './firestoreStore.ts';
+import { resolveDefaultAcademicYear } from './academicYearRules.ts';
+import {
+  GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+  getGenericNotificationTitle,
+} from './notificationRules.ts';
 import { emitAppNotification } from './notificationsService.ts';
 import {
   getLocalKvSync,
@@ -393,8 +399,10 @@ export async function authenticateOrVerifyStudentGoogle(params: {
   }
 
   // Strictly look up ONLY admin-approved student records in `students` collection.
-  // Never treat orphaned `users/student_*` docs as proof of enrollment and never auto-create records.
-  const student = await getStudentFromFirestore(cleanId);
+  // Prioritize the admin-designated current academic year when student exists across multiple years.
+  const structure = await loadSchoolStructure().catch(() => null);
+  const currentYearId = resolveDefaultAcademicYear(structure?.years)?.id ?? null;
+  const student = await getStudentFromFirestore(cleanId, currentYearId);
   if (
     !student ||
     isPlaceholderStudentName(student.fullName) ||
@@ -587,8 +595,8 @@ export async function submitAccountChangeRequest(params: {
     try {
       await emitAppNotification({
         category: 'account_request',
-        title: `طلب تغيير حساب الطالب: ${payload.studentName}`,
-        body: `طلب ربط حساب Google جديد (${payload.newGoogleEmail}) مع صور البطاقة الوطنية والصورة الشخصية للمراجعة.`,
+        title: getGenericNotificationTitle({ category: 'account_request', navigationTarget: 'account_requests' }),
+        body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
         recipientKey: 'admin',
         recipientRole: 'admin',
         targetKeys: ['admin'],
@@ -941,9 +949,9 @@ export async function submitSupportInquiry(params: {
   }
 
   await emitAppNotification({
-    category: 'announcement',
-    title: `استفسار جديد من ${String(entry.senderName || 'مستخدم')}`,
-    body: String(entry.question || ''),
+    category: 'inquiry_new',
+    title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+    body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
     recipientKey: 'admin',
     recipientRole: 'admin',
     targetKeys: ['admin'],
@@ -1003,8 +1011,8 @@ export async function replyToSupportInquiry(params: {
   if (params.inquiry.senderNationalId) {
     await emitAppNotification({
       category: 'inquiry_reply',
-      title: 'رد إدارة المدرسة على استفسارك',
-      body: replyText,
+      title: getGenericNotificationTitle({ category: 'inquiry_reply', navigationTarget: 'inquiries' }),
+      body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
       recipientKey: params.inquiry.senderNationalId,
       recipientRole: 'student',
       targetKeys: [`student:${params.inquiry.senderNationalId}`],

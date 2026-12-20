@@ -1263,6 +1263,68 @@ service cloud.firestore {
       allow delete: if isValidId(assignmentId) && isAdmin();
     }
 
+    function isValidPrintSettingsPayload(s) {
+      return s is map &&
+        s.keys().hasAll([
+          'fontPresetId', 'customFontName', 'customFontUrl', 'customFontFormat',
+          'headingSizePx', 'textSizePx', 'numberSizePx', 'footerSizePx',
+          'overallScale', 'numberFontMode'
+        ]) &&
+        s.fontPresetId in [
+          'cairo', 'tajawal', 'ibm_plex_sans_arabic', 'noto_naskh_arabic', 'amiri',
+          'traditional_arabic', 'simplified_arabic', 'arial', 'times_new_roman', 'custom'
+        ] &&
+        s.customFontName is string && s.customFontName.size() <= 80 &&
+        s.customFontUrl is string && s.customFontUrl.size() <= 900000 &&
+        s.customFontFormat in ['woff2', 'ttf', 'otf'] &&
+        s.headingSizePx is number && s.headingSizePx >= 12 && s.headingSizePx <= 28 &&
+        s.textSizePx is number && s.textSizePx >= 9 && s.textSizePx <= 20 &&
+        s.numberSizePx is number && s.numberSizePx >= 10 && s.numberSizePx <= 26 &&
+        s.footerSizePx is number && s.footerSizePx >= 8 && s.footerSizePx <= 16 &&
+        s.overallScale is number && s.overallScale >= 0.85 && s.overallScale <= 1.2 &&
+        s.numberFontMode in ['inherit_print', 'tabular_sans', 'mono_tabular'];
+    }
+
+    function isValidPrintSettingsDoc(data) {
+      return data.keys().hasAll([
+          'id', 'scopeMode', 'enabled', 'settings', 'updatedByUsername', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'scopeMode', 'academicYearId', 'enabled', 'settings',
+          'updatedByUsername', 'updatedByName', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.scopeMode in ['global', 'per_year'] &&
+        (!('academicYearId' in data) || data.academicYearId == null || data.academicYearId is number) &&
+        data.enabled is bool &&
+        isValidPrintSettingsPayload(data.settings) &&
+        data.updatedByUsername is string && data.updatedByUsername.size() >= 1 && data.updatedByUsername.size() <= 80 &&
+        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 160)) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isPrintSettingsManager(actorUsername) {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        actorUsername is string &&
+        actorUsername.size() >= 1 &&
+        exists(/databases/$(database)/documents/users/$(('staff_' + actorUsername))) &&
+        get(/databases/$(database)/documents/users/$(('staff_' + actorUsername))).data.linkedGoogleUid == request.auth.uid &&
+        get(/databases/$(database)/documents/users/$(('staff_' + actorUsername))).data.isActive == true &&
+        get(/databases/$(database)/documents/users/$(('staff_' + actorUsername))).data.role in ['admin', 'assistant']
+      );
+    }
+
+    // Unified A4 Print Typography & Font Isolation Settings (publicly readable, strictly management-editable)
+    match /print_settings/{scopeId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(scopeId) &&
+        isValidPrintSettingsDoc(incoming()) &&
+        incoming().id == scopeId &&
+        isPrintSettingsManager(incoming().updatedByUsername);
+      allow delete: if isValidId(scopeId) && isAdmin();
+    }
+
     match /school_state/{docId} {
       allow get, list: if true;
       allow create, update: if true;

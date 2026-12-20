@@ -181,6 +181,33 @@ test('PDF generators output genuine %PDF- vector documents with Arabic fonts and
   assert.ok(rosterDocx.includes(Buffer.from('word/document.xml')));
   assert.ok(!rosterDocx.includes(Buffer.from('w:orient="landscape"')), 'Group roster DOCX must be Portrait, not Landscape');
 
+  const multiExamRoster: GroupExamRoster = {
+    ...roster,
+    rosterMode: 'subject_multi_exams',
+    examIds: [1, 2],
+    examName: '2 امتحانات',
+    examLabel: 'الشهر الأول، الشهر الثاني',
+    subjectId: 1,
+    subjectLabel: 'التربية الإسلامية',
+    subjects: [
+      { id: 1, name: 'الشهر الأول', maxScore: 100 },
+      { id: 2, name: 'الشهر الثاني', maxScore: 100 },
+    ],
+    rows: rosterRows.map((row) => ({
+      ...row,
+      scoresBySubject: {
+        1: { score: 88, status: 'published', notes: '' },
+        2: { score: 94, status: 'published', notes: '' },
+      },
+    })),
+  };
+  const multiExamPdf = await generateGroupRosterPdf(multiExamRoster);
+  assert.equal(multiExamPdf.subarray(0, 5).toString('utf8'), '%PDF-');
+  assert.equal(countPdfPages(multiExamPdf), 1);
+  const multiExamDocx = await generateGroupRosterDocx(multiExamRoster);
+  assert.equal(multiExamDocx[0], 0x50);
+  assert.equal(multiExamDocx[1], 0x4b);
+
   const qrUrl = await QRCode.toDataURL(JSON.stringify({ v: 1, sId: 1, code: '2026101', yId: 1 }), { width: 220 });
   const twentyCards = Array.from({ length: 20 }, (_, i) => ({
     studentId: i + 1,

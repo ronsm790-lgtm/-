@@ -25,6 +25,62 @@ export const APP_NOTIFICATION_CATEGORY_LABELS: Record<string, string> = {
   exam_cancelled: 'إلغاء امتحان',
 };
 
+export const GENERIC_NOTIFICATION_PLACEHOLDER_BODY =
+  'افتح الإشعار للانتقال إلى القسم المختص.';
+
+export const GENERIC_PUSH_PLACEHOLDER_BODY =
+  'افتح البوابة المدرسية للاطلاع على التفاصيل.';
+
+export function getGenericNotificationTitle(
+  notif: Pick<AppNotification, 'category' | 'navigationTarget'>
+): string {
+  switch (notif.category) {
+    case 'announcement':
+      return 'تم نشر إعلان أو تبليغ جديد';
+    case 'grade':
+    case 'grade_published':
+    case 'grade_saved':
+      return 'تم نشر درجتك';
+    case 'objection':
+    case 'objection_published':
+    case 'objection_resolved':
+      return 'تم تحديث نتيجة الاعتراض';
+    case 'schedule_published':
+    case 'schedule_updated':
+      return 'تم تحديث الجدول الدراسي';
+    case 'exam_postponed':
+    case 'exam_cancelled':
+      return 'تم تحديث جدول الامتحانات';
+    case 'attendance':
+      return 'تم تحديث سجل الغيابات';
+    case 'inquiry_reply':
+      return 'لديك رسالة أو رد جديد';
+    case 'inquiry_new':
+    case 'support':
+      return 'لديك استفسار أو رسالة جديدة';
+    case 'account_request':
+      return 'تحديث بخصوص ربط الحساب';
+    default: {
+      if (notif.navigationTarget === 'grades' || notif.navigationTarget === 'objections') {
+        return 'تم نشر درجتك';
+      }
+      if (notif.navigationTarget === 'schedules') {
+        return 'تم تحديث الجدول الدراسي';
+      }
+      if (notif.navigationTarget === 'attendance') {
+        return 'تم تحديث سجل الغيابات';
+      }
+      if (notif.navigationTarget === 'inquiries' || notif.navigationTarget === 'support') {
+        return 'لديك رسالة أو رد جديد';
+      }
+      if (notif.navigationTarget === 'home') {
+        return 'تم نشر إعلان أو تبليغ جديد';
+      }
+      return 'لديك إشعار جديد';
+    }
+  }
+}
+
 export function countUnreadNotifications(
   notifications: Array<{ isRead?: boolean }>
 ): number {
@@ -120,16 +176,13 @@ export function buildGradeNotificationDraft(params: {
     return null;
   }
 
-  const scoreText =
-    params.score !== null && params.score !== undefined ? `الدرجة المسجلة: ${params.score}` : 'تم اعتماد النتيجة';
-
   return {
     recipientKey: cleanId,
     recipientRole: 'student',
     targetKeys: [`student:${cleanId}`],
     category: 'grade_published',
-    title: `نشر نتيجة ${params.subjectName} — ${params.examName}`,
-    body: `تم نشر نتيجتك في مادة ${params.subjectName} (${params.examName}). ${scoreText}.`,
+    title: getGenericNotificationTitle({ category: 'grade_published', navigationTarget: 'grades' }),
+    body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
     isRead: false,
     navigationTarget: 'grades',
     navigationMeta: {
@@ -159,18 +212,13 @@ export function buildObjectionNotificationDraft(params: {
     return null;
   }
 
-  const outcomeText =
-    params.status === 'mismatching'
-      ? `تمت مراجعة الدفتر وتعديل الدرجة إلى (${params.correctedScore ?? 'محدّثة'}).`
-      : 'تمت المطابقة والتدقيق وتأكدت صحة الدرجة المرصودة.';
-
   return {
     recipientKey: cleanId,
     recipientRole: 'student',
     targetKeys: [`student:${cleanId}`],
     category: 'objection_published',
-    title: `نتيجة الاعتراض — ${params.subjectName} (${params.examName})`,
-    body: `${outcomeText}${params.adminNote ? ` ملاحظة اللجنة: ${params.adminNote}` : ''}`,
+    title: getGenericNotificationTitle({ category: 'objection_published', navigationTarget: 'grades' }),
+    body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
     isRead: false,
     navigationTarget: 'grades',
     navigationMeta: {
@@ -192,14 +240,15 @@ export function buildBroadcastNotificationDraft(params: {
 }): Omit<AppNotification, 'id' | 'createdAt'> {
   const cleanTargets = params.targetKeys.length > 0 ? params.targetKeys : ['all'];
   const primaryRecipientKey = cleanTargets.includes('all') ? 'all' : cleanTargets[0];
+  const category = params.category === 'exam' ? 'schedule_published' : 'announcement';
 
   return {
     recipientKey: primaryRecipientKey,
     recipientRole: 'student',
     targetKeys: cleanTargets,
-    category: params.category === 'exam' ? 'schedule_published' : 'announcement',
-    title: params.title.trim(),
-    body: `${params.body.trim()}${params.audienceSummary ? ` (${params.audienceSummary})` : ''}`,
+    category,
+    title: getGenericNotificationTitle({ category, navigationTarget: 'home' }),
+    body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
     isRead: false,
     navigationTarget: 'home',
     createdBy: params.actorName || 'إدارة المدرسة',
@@ -232,6 +281,7 @@ export function buildScheduleNotificationDraft(params: {
         : params.action === 'published'
           ? 'schedule_published'
           : 'schedule_updated';
+  const genericTitle = getGenericNotificationTitle({ category, navigationTarget: 'schedules' });
 
   if (params.recipientRole === 'teacher' && params.teacherUsername) {
     return {
@@ -239,8 +289,8 @@ export function buildScheduleNotificationDraft(params: {
       recipientRole: 'teacher',
       targetKeys: [`teacher:${params.teacherUsername}`],
       category,
-      title: params.title,
-      body: params.changeSummary,
+      title: genericTitle,
+      body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
       isRead: false,
       navigationTarget: 'schedules',
       navigationMeta: {
@@ -257,8 +307,8 @@ export function buildScheduleNotificationDraft(params: {
     recipientRole: 'student',
     targetKeys: [scopeKey],
     category,
-    title: params.title,
-    body: params.changeSummary,
+    title: genericTitle,
+    body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
     isRead: false,
     navigationTarget: 'schedules',
     navigationMeta: {

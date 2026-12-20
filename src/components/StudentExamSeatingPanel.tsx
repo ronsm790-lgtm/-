@@ -182,7 +182,7 @@ export function StudentExamSeatingPanel({
           <div
             ref={slipRef}
             dir="rtl"
-            className="print-sheet a4-sheet mx-auto border-2 border-[#0B1F3A] p-3 print:p-2 shadow-md bg-white text-black flex flex-col"
+            className="print-a4-root print-dense-sheet print-sheet a4-sheet mx-auto border-2 border-[#0B1F3A] p-3 print:p-2 shadow-md bg-white text-black flex flex-col"
           >
             <div className="border border-[#0B1F3A] p-2.5 print:p-1.5 flex-1 flex flex-col justify-between gap-2">
               <div className="space-y-2.5">
@@ -194,15 +194,15 @@ export function StudentExamSeatingPanel({
                   schoolName={settings.schoolName}
                   emblemUrl={settings.emblemUrl}
                   metaItems={[
-                    <span key="doc" className="font-extrabold text-[#0B1F3A]">
+                    <span key="doc" className="print-dense-text font-extrabold text-[#0B1F3A]">
                       خريطة ومكان الجلوس الامتحاني
                     </span>,
-                    <span key="exam" className="font-bold text-black">
+                    <span key="exam" className="print-dense-text font-bold text-black">
                       {examLabel}
                     </span>,
-                    <span key="year" className="font-semibold text-black">
+                    <span key="year" className="print-dense-text font-semibold text-black">
                       العام الدراسي:{' '}
-                      <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
+                      <span dir="ltr" className="print-dense-number-sm font-bold tabular-nums whitespace-nowrap">
                         {settings.academicYear}
                       </span>
                     </span>,
@@ -212,22 +212,22 @@ export function StudentExamSeatingPanel({
                 <table className="w-full border-collapse text-xs text-center">
                   <tbody>
                     <tr className="bg-slate-100">
-                      <th className="p-1.5 border border-black font-extrabold w-1/4">الاسم الكامل</th>
-                      <td className="p-1.5 border border-black font-extrabold text-sm w-1/4">
+                      <th className="print-text-sm p-1.5 border border-black font-extrabold w-1/4">الاسم الكامل</th>
+                      <td className="print-text p-1.5 border border-black font-extrabold text-sm w-1/4">
                         {assignment.studentFullName}
                       </td>
-                      <th className="p-1.5 border border-black font-extrabold w-1/4">الرقم الامتحاني</th>
-                      <td className="p-1.5 border border-black font-mono text-base font-extrabold tabular-nums w-1/4">
+                      <th className="print-text-sm p-1.5 border border-black font-extrabold w-1/4">الرقم الامتحاني</th>
+                      <td className="print-number p-1.5 border border-black font-mono text-base font-extrabold tabular-nums w-1/4">
                         {assignment.examSeatNumber || '—'}
                       </td>
                     </tr>
                     <tr>
-                      <th className="p-1.5 border border-black font-bold">الصف والشعبة</th>
-                      <td className="p-1.5 border border-black font-bold">
+                      <th className="print-text-sm p-1.5 border border-black font-bold">الصف والشعبة</th>
+                      <td className="print-text-sm p-1.5 border border-black font-bold">
                         {assignment.className} — شعبة {assignment.sectionName}
                       </td>
-                      <th className="p-1.5 border border-black font-bold">القاعة / القطاع / السرة</th>
-                      <td className="p-1.5 border border-black font-bold">
+                      <th className="print-text-sm p-1.5 border border-black font-bold">القاعة / القطاع / السرة</th>
+                      <td className="print-text-sm p-1.5 border border-black font-bold">
                         {assignment.hallName} — {assignment.sectorName} — {assignment.columnName}
                       </td>
                     </tr>
@@ -251,10 +251,10 @@ export function StudentExamSeatingPanel({
               </div>
 
               <div className="pt-1.5 border-t border-[#0B1F3A] flex items-end justify-between gap-4">
-                <div className="space-y-0.5 text-[10px] text-neutral-700 font-semibold">
-                  <p>{settings.footerText}</p>
-                  <p className="tabular-nums">
-                    تاريخ الإصدار: {new Date().toLocaleDateString('ar-IQ')}
+                <div className="print-dense-footer space-y-0.5 text-[10px] text-neutral-700 font-semibold">
+                  <p className="print-dense-footer">{settings.footerText}</p>
+                  <p className="print-dense-footer tabular-nums">
+                    تاريخ الإصدار: <span className="print-dense-number-sm">{new Date().toLocaleDateString('ar-IQ')}</span>
                   </p>
                 </div>
                 <PrincipalSignature density="roster" />

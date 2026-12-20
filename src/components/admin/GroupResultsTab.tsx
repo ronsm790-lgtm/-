@@ -22,8 +22,9 @@ import {
   exportElementsAsPngFiles,
   printElementsAsImages,
 } from '../../lib/exportImage.ts';
-import { isSubjectExcludedForClass } from '../../lib/gradeRules.ts';
+import { resolveGroupRosterAccessForAdmin } from '../../lib/gradeRules.ts';
 import type {
+  AdminUser,
   AllPublishedReportCard,
   Exam,
   GroupExamRoster,
@@ -42,6 +43,7 @@ import { ActionMenu } from '../ui/ActionMenu.tsx';
 import { ResponsiveSheetFrame } from '../ui/ResponsiveSheetFrame.tsx';
 
 interface GroupResultsTabProps {
+  currentAdmin: AdminUser;
   selectedYearId?: number | null;
   classes: SchoolClass[];
   sections: Section[];
@@ -51,14 +53,24 @@ interface GroupResultsTabProps {
 
 const ROSTER_PAGE_SIZE = 50;
 
-export function GroupResultsTab({ selectedYearId, classes, sections, subjects, exams }: GroupResultsTabProps) {
+export function GroupResultsTab({
+  currentAdmin,
+  selectedYearId,
+  classes,
+  sections,
+  subjects,
+  exams,
+}: GroupResultsTabProps) {
   const [tabMode, setTabMode] = useState<'roster' | 'individual'>('roster');
 
   // Shared / Roster mode state (NO "جميع الشعب" option in roster section selector)
   const [examId, setExamId] = useState<string>(exams[0] ? String(exams[0].id) : '');
+  const [selectedExamIds, setSelectedExamIds] = useState<number[]>(exams[0] ? [exams[0].id] : []);
   const [classId, setClassId] = useState<string>(classes[0] ? String(classes[0].id) : '');
   const [sectionId, setSectionId] = useState<string>('');
-  const [subjectId, setSubjectId] = useState<string>('all');
+  const [subjectId, setSubjectId] = useState<string>(
+    currentAdmin.role === 'teacher' ? '' : 'all'
+  );
   const [onlyPublished, setOnlyPublished] = useState<boolean>(false);
 
   const [roster, setRoster] = useState<GroupExamRoster | null>(null);
@@ -82,19 +94,55 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
 
   const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
 
-  useEffect(() => {
-    if (!examId && exams[0]) setExamId(String(exams[0].id));
-  }, [exams, examId]);
-
-  useEffect(() => {
-    if (!classId && classes[0]) setClassId(String(classes[0].id));
-    if (!indClassId && classes[0]) setIndClassId(String(classes[0].id));
-  }, [classes, classId, indClassId]);
-
-  const classSections = useMemo(
-    () => sections.filter((s) => s.classId === Number(classId)),
-    [sections, classId]
+  const rosterAccess = useMemo(
+    () =>
+      resolveGroupRosterAccessForAdmin({
+        role: currentAdmin.role,
+        assignments: currentAdmin.assignments,
+        classes,
+        sections,
+        subjects,
+        exams,
+        selectedClassId: classId ? Number(classId) : null,
+        selectedSubjectId: subjectId !== 'all' && subjectId ? Number(subjectId) : null,
+      }),
+    [currentAdmin.role, currentAdmin.assignments, classes, sections, subjects, exams, classId, subjectId]
   );
+
+  const isTeacher = rosterAccess.isTeacher;
+  const availableClasses = rosterAccess.allowedClasses;
+  const classSections = rosterAccess.allowedSections;
+  const classSubjects = rosterAccess.allowedSubjects;
+  const availableExams = rosterAccess.allowedExams;
+  const canSelectAllSubjects = rosterAccess.canSelectAllSubjects;
+  const canViewIndividualCards = rosterAccess.canViewIndividualCards;
+
+  useEffect(() => {
+    if (!canViewIndividualCards && tabMode !== 'roster') {
+      setTabMode('roster');
+    }
+  }, [canViewIndividualCards, tabMode]);
+
+  useEffect(() => {
+    const allowedExamIds = new Set(availableExams.map((e) => e.id));
+    if (availableExams.length > 0 && (!examId || !allowedExamIds.has(Number(examId)))) {
+      setExamId(String(availableExams[0].id));
+    }
+    setSelectedExamIds((prev) => {
+      const kept = prev.filter((id) => allowedExamIds.has(id));
+      if (kept.length > 0) return kept;
+      return availableExams[0] ? [availableExams[0].id] : [];
+    });
+  }, [availableExams, examId]);
+
+  useEffect(() => {
+    if (rosterAccess.effectiveClassId && String(rosterAccess.effectiveClassId) !== classId) {
+      setClassId(String(rosterAccess.effectiveClassId));
+    } else if (!rosterAccess.effectiveClassId && classId !== '') {
+      setClassId('');
+    }
+    if (!indClassId && classes[0]) setIndClassId(String(classes[0].id));
+  }, [rosterAccess.effectiveClassId, classes, classId, indClassId]);
 
   // Always pick a concrete section in roster mode (no 'all' option)
   const effectiveSectionId = useMemo(() => {
@@ -103,36 +151,52 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
   }, [classSections, sectionId]);
 
   useEffect(() => {
-    if (effectiveSectionId && effectiveSectionId !== sectionId) {
+    if (effectiveSectionId !== sectionId) {
       setSectionId(effectiveSectionId);
     }
   }, [effectiveSectionId, sectionId]);
 
-  const selectedRosterClass = useMemo(
-    () => classes.find((c) => String(c.id) === classId) ?? null,
-    [classes, classId]
-  );
-
-  const classSubjects = useMemo(
-    () =>
-      subjects.filter(
-        (sub) =>
-          sub.isActive &&
-          (sub.classId === null || sub.classId === Number(classId)) &&
-          !isSubjectExcludedForClass(
-            sub.name,
-            selectedRosterClass?.name,
-            selectedRosterClass?.isMinisterial
-          )
-      ),
-    [subjects, classId, selectedRosterClass]
-  );
-
   useEffect(() => {
-    if (subjectId !== 'all' && !classSubjects.some((s) => String(s.id) === subjectId)) {
+    if (!canSelectAllSubjects) {
+      const nextSub = rosterAccess.effectiveSubjectId ? String(rosterAccess.effectiveSubjectId) : '';
+      if (subjectId === 'all' || (nextSub && subjectId !== nextSub && !classSubjects.some((s) => String(s.id) === subjectId))) {
+        setSubjectId(nextSub);
+      } else if (!nextSub && subjectId !== '') {
+        setSubjectId('');
+      }
+    } else if (subjectId !== 'all' && !classSubjects.some((s) => String(s.id) === subjectId)) {
       setSubjectId('all');
     }
-  }, [classSubjects, subjectId]);
+  }, [canSelectAllSubjects, rosterAccess.effectiveSubjectId, classSubjects, subjectId]);
+
+  const isSingleSubjectMode = subjectId !== 'all' && Boolean(subjectId);
+
+  const activeExamIds = useMemo(() => {
+    if (isSingleSubjectMode) {
+      const validSet = new Set(availableExams.map((e) => e.id));
+      const filtered = selectedExamIds.filter((id) => validSet.has(id));
+      if (filtered.length > 0) return filtered;
+      return availableExams[0] ? [availableExams[0].id] : [];
+    }
+    const singleNum = Number(examId);
+    if (Number.isInteger(singleNum) && singleNum > 0) return [singleNum];
+    return availableExams[0] ? [availableExams[0].id] : [];
+  }, [isSingleSubjectMode, selectedExamIds, availableExams, examId]);
+
+  const toggleExamInMultiSelect = (id: number) => {
+    setSelectedExamIds((prev) => {
+      if (prev.includes(id)) {
+        if (prev.length <= 1) return prev; // Keep at least 1 exam selected
+        return prev.filter((item) => item !== id);
+      }
+      return [...prev, id];
+    });
+  };
+
+  const selectAllAvailableExams = () => {
+    if (availableExams.length === 0) return;
+    setSelectedExamIds(availableExams.map((e) => e.id));
+  };
 
   const indClassSections = useMemo(
     () => sections.filter((s) => s.classId === Number(indClassId)),
@@ -140,19 +204,30 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
   );
 
   const queryString = useMemo(() => {
+    const primaryExamId = activeExamIds[0] ? String(activeExamIds[0]) : '';
     const params = new URLSearchParams({
-      examId,
+      examId: primaryExamId,
+      examIds: activeExamIds.join(','),
       classId,
       sectionId: effectiveSectionId,
-      subjectId: subjectId || 'all',
+      subjectId: subjectId || (canSelectAllSubjects ? 'all' : ''),
       onlyPublished: onlyPublished ? 'true' : 'false',
       ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
     });
     return params.toString();
-  }, [examId, classId, effectiveSectionId, subjectId, onlyPublished, selectedYearId]);
+  }, [activeExamIds, classId, effectiveSectionId, subjectId, canSelectAllSubjects, onlyPublished, selectedYearId]);
+
+  const hasValidRosterScope =
+    activeExamIds.length > 0 &&
+    Boolean(classId) &&
+    Boolean(effectiveSectionId) &&
+    (canSelectAllSubjects || (Boolean(subjectId) && subjectId !== 'all'));
 
   const loadRoster = async () => {
-    if (!examId || !classId || !effectiveSectionId) return;
+    if (!hasValidRosterScope) {
+      setRoster(null);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -172,7 +247,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
     if (tabMode === 'roster') {
       loadRoster();
     }
-  }, [queryString, tabMode]);
+  }, [queryString, tabMode, hasValidRosterScope]);
 
   const rosterPages = useMemo(() => {
     if (!roster) return [];
@@ -455,40 +530,42 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
     <div className="space-y-5">
       <style media="print">{printPageCss}</style>
 
-      {/* Top Mode Switcher */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setTabMode('roster')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold rounded-md cursor-pointer transition-colors ${
-              tabMode === 'roster'
-                ? 'bg-[#0B1F3A] text-white shadow-xs'
-                : 'text-slate-600 hover:text-[#0B1F3A]'
-            }`}
-          >
-            <Users className="w-4 h-4 text-[#C59B27]" />
-            <span>القائمة الجماعية (50 طالب/صفحة)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTabMode('individual')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold rounded-md cursor-pointer transition-colors ${
-              tabMode === 'individual'
-                ? 'bg-[#0B1F3A] text-white shadow-xs'
-                : 'text-slate-600 hover:text-[#0B1F3A]'
-            }`}
-          >
-            <Layers className="w-4 h-4 text-[#C59B27]" />
-            <span>بطاقات الطلبة الفردية (صفحة لكل طالب)</span>
-          </button>
+      {/* Top Mode Switcher (Managers & Supervisors only) */}
+      {canViewIndividualCards && (
+        <div className="no-print bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setTabMode('roster')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold rounded-md cursor-pointer transition-colors ${
+                tabMode === 'roster'
+                  ? 'bg-[#0B1F3A] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-[#0B1F3A]'
+              }`}
+            >
+              <Users className="w-4 h-4 text-[#C59B27]" />
+              <span>القائمة الجماعية (50 طالب/صفحة)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTabMode('individual')}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold rounded-md cursor-pointer transition-colors ${
+                tabMode === 'individual'
+                  ? 'bg-[#0B1F3A] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-[#0B1F3A]'
+              }`}
+            >
+              <Layers className="w-4 h-4 text-[#C59B27]" />
+              <span>بطاقات الطلبة الفردية (صفحة لكل طالب)</span>
+            </button>
+          </div>
+          <span className="text-xs text-slate-500">
+            {tabMode === 'roster'
+              ? 'كشف جماعي منسق لشعبة محددة بسعة 50 اسم في كل ورقة A4'
+              : 'طباعة وتصدير بطاقات الدرجات الفردية لجميع الطلبة دفعة واحدة (صفحة مستقلة لكل طالب)'}
+          </span>
         </div>
-        <span className="text-xs text-slate-500">
-          {tabMode === 'roster'
-            ? 'كشف جماعي منسق لشعبة محددة بسعة 50 اسم في كل ورقة A4'
-            : 'طباعة وتصدير بطاقات الدرجات الفردية لجميع الطلبة دفعة واحدة (صفحة مستقلة لكل طالب)'}
-        </span>
-      </div>
+      )}
 
       {/* ===================================================================== */}
       {/* MODE A: GROUP ROSTER (50 STUDENTS / PAGE)                             */}
@@ -501,137 +578,207 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                 <SectionIconBadge icon={TableProperties} tone="blue" />
                 <div>
                   <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                    إنشاء وتصدير قوائم النتائج الجماعية (خاص بالإدارة)
+                    {isTeacher
+                      ? 'طباعة قوائم النتائج لموادك المسندة'
+                      : 'إنشاء وتصدير قوائم النتائج الجماعية'}
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    كشف رسمي مرتب للشعبة المختارة يحمل حتى 50 طالباً في الورقة الواحدة مع إمكانية اختيار مادة محددة أو كل المواد.
+                    {isTeacher
+                      ? 'كشف رسمي مرتب للشعبة والمادة المسندة إليك بسعة 50 طالباً في الورقة مع إمكانية تحديد امتحان واحد أو أكثر.'
+                      : 'كشف رسمي مرتب للشعبة المختارة يحمل حتى 50 طالباً في الورقة الواحدة مع إمكانية اختيار مادة محددة (لامتحان أو عدة امتحانات) أو كل المواد.'}
                   </p>
                 </div>
               </div>
               <span
                 className={`px-2.5 py-1 rounded border text-xs font-bold ${(() => {
-                  const t = getClassColorTheme(classes.find((c) => String(c.id) === classId)?.name || '');
+                  const t = getClassColorTheme(
+                    availableClasses.find((c) => String(c.id) === classId)?.name || ''
+                  );
                   return `${t.badgeBg} ${t.badgeText} ${t.badgeBorder}`;
                 })()}`}
               >
-                {classes.find((c) => String(c.id) === classId)?.name || 'الصف'}
+                {availableClasses.find((c) => String(c.id) === classId)?.name || 'الصف'}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div>
-                <label htmlFor="grp-exam" className="block text-xs font-bold text-slate-600 mb-1">
-                  الامتحان
-                </label>
-                <div className="relative">
-                  <select
-                    id="grp-exam"
-                    value={examId}
-                    onChange={(e) => setExamId(e.target.value)}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
-                  >
-                    {exams.map((ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
-                </div>
+            {isTeacher && availableClasses.length === 0 ? (
+              <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+                لا توجد مواد أو شعب مسندة إلى حسابك في هذا العام الدراسي حتى الآن. يرجى مراجعة إدارة المدرسة لتحديد الإسنادات.
               </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div>
+                    <label htmlFor="grp-class" className="block text-xs font-bold text-slate-600 mb-1">
+                      الصف الدراسي
+                    </label>
+                    <div className="relative">
+                      <select
+                        id="grp-class"
+                        value={classId}
+                        onChange={(e) => {
+                          setClassId(e.target.value);
+                          setSectionId('');
+                        }}
+                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                      >
+                        {availableClasses.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+                  </div>
 
-              <div>
-                <label htmlFor="grp-class" className="block text-xs font-bold text-slate-600 mb-1">
-                  الصف الدراسي
-                </label>
-                <div className="relative">
-                  <select
-                    id="grp-class"
-                    value={classId}
-                    onChange={(e) => {
-                      setClassId(e.target.value);
-                      setSectionId('');
-                    }}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
-                  >
-                    {classes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
-                </div>
-              </div>
+                  <div>
+                    <label htmlFor="grp-subject" className="block text-xs font-bold text-slate-600 mb-1">
+                      المادة الدراسية
+                    </label>
+                    <div className="relative">
+                      <select
+                        id="grp-subject"
+                        value={subjectId}
+                        onChange={(e) => setSubjectId(e.target.value)}
+                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                      >
+                        {canSelectAllSubjects && <option value="all">كل المواد</option>}
+                        {classSubjects.map((sub) => (
+                          <option key={sub.id} value={sub.id}>
+                            {sub.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+                  </div>
 
-              <div>
-                <label htmlFor="grp-section" className="block text-xs font-bold text-slate-600 mb-1">
-                  الشعبة
-                </label>
-                <div className="relative">
-                  <select
-                    id="grp-section"
-                    value={effectiveSectionId}
-                    onChange={(e) => setSectionId(e.target.value)}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
-                  >
-                    {classSections.map((sec) => (
-                      <option key={sec.id} value={sec.id}>
-                        شعبة {sec.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
-                </div>
-              </div>
+                  <div>
+                    <label htmlFor="grp-section" className="block text-xs font-bold text-slate-600 mb-1">
+                      الشعبة
+                    </label>
+                    <div className="relative">
+                      <select
+                        id="grp-section"
+                        value={effectiveSectionId}
+                        onChange={(e) => setSectionId(e.target.value)}
+                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                      >
+                        {classSections.map((sec) => (
+                          <option key={sec.id} value={sec.id}>
+                            شعبة {sec.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+                  </div>
 
-              <div>
-                <label htmlFor="grp-subject" className="block text-xs font-bold text-slate-600 mb-1">
-                  المادة الدراسية
-                </label>
-                <div className="relative">
-                  <select
-                    id="grp-subject"
-                    value={subjectId}
-                    onChange={(e) => setSubjectId(e.target.value)}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
-                  >
-                    <option value="all">كل المواد</option>
-                    {classSubjects.map((sub) => (
-                      <option key={sub.id} value={sub.id}>
-                        {sub.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <div>
+                    <label htmlFor="grp-scope" className="block text-xs font-bold text-slate-600 mb-1">
+                      نطاق الدرجات
+                    </label>
+                    <div className="relative">
+                      <select
+                        id="grp-scope"
+                        value={onlyPublished ? 'published' : 'all'}
+                        onChange={(e) => setOnlyPublished(e.target.value === 'published')}
+                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                      >
+                        <option value="all">جميع الدرجات المرصودة</option>
+                        <option value="published">الدرجات المنشورة فقط</option>
+                      </select>
+                      <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+                  </div>
                 </div>
-              </div>
 
-              <div>
-                <label htmlFor="grp-scope" className="block text-xs font-bold text-slate-600 mb-1">
-                  نطاق الدرجات
-                </label>
-                <div className="relative">
-                  <select
-                    id="grp-scope"
-                    value={onlyPublished ? 'published' : 'all'}
-                    onChange={(e) => setOnlyPublished(e.target.value === 'published')}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
-                  >
-                    <option value="all">جميع الدرجات المرصودة</option>
-                    <option value="published">الدرجات المنشورة فقط</option>
-                  </select>
-                  <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
-                </div>
-              </div>
-            </div>
+                {/* Exam Selector: single select when "all subjects", multi-select checkboxes when concrete subject is picked */}
+                {!isSingleSubjectMode ? (
+                  <div className="max-w-sm">
+                    <label htmlFor="grp-exam" className="block text-xs font-bold text-slate-600 mb-1">
+                      الامتحان
+                    </label>
+                    <div className="relative">
+                      <select
+                        id="grp-exam"
+                        value={examId}
+                        onChange={(e) => {
+                          setExamId(e.target.value);
+                          const n = Number(e.target.value);
+                          if (Number.isInteger(n) && n > 0) setSelectedExamIds([n]);
+                        }}
+                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                      >
+                        {availableExams.map((ex) => (
+                          <option key={ex.id} value={ex.id}>
+                            {ex.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#0B1F3A]">
+                        تحديد الامتحانات لهذه المادة (يمكن اختيار امتحان واحد أو أكثر معاً):
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={selectAllAvailableExams}
+                          className="px-2.5 py-1 text-xs font-bold rounded-md bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          تحديد الكل ({availableExams.length})
+                        </button>
+                        {availableExams[0] && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedExamIds([availableExams[0].id])}
+                            className="px-2.5 py-1 text-xs font-bold rounded-md bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            امتحان واحد فقط
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {availableExams.map((ex) => {
+                        const checked = activeExamIds.includes(ex.id);
+                        return (
+                          <label
+                            key={ex.id}
+                            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer select-none transition-colors ${
+                              checked
+                                ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                                : 'bg-white text-slate-700 border-slate-300 hover:border-[#0B1F3A]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleExamInMultiSelect(ex.id)}
+                              className="accent-[#C59B27] w-3.5 h-3.5 cursor-pointer"
+                            />
+                            <span>{ex.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
               <div className="text-xs text-slate-600 tabular-nums">
                 {roster ? (
                   <>
                     الطلبة المسجلون: <strong className="text-[#0B1F3A]">{roster.rows.length}</strong> · السعة الجاهزة:{' '}
-                    <strong className="text-[#0B1F3A]">{rosterPages.length * ROSTER_PAGE_SIZE}</strong> خانة (50 صف/صفحة A4 عمودي) · المواد:{' '}
+                    <strong className="text-[#0B1F3A]">{rosterPages.length * ROSTER_PAGE_SIZE}</strong> خانة (50 صف/صفحة A4 عمودي) · الأعمدة:{' '}
                     <strong className="text-[#0B1F3A]">{roster.subjects.length}</strong>
                   </>
                 ) : (
@@ -693,7 +840,13 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                 />
 
                 <ActionMenu
-                  label={downloading === 'print' ? 'جاري تجهيز الطباعة...' : 'أوامر الطباعة والبطاقات'}
+                  label={
+                    downloading === 'print'
+                      ? 'جاري تجهيز الطباعة...'
+                      : canViewIndividualCards
+                        ? 'أوامر الطباعة والبطاقات'
+                        : 'أوامر الطباعة'
+                  }
                   icon={Printer}
                   variant="navy"
                   disabled={downloading !== null}
@@ -707,14 +860,18 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                       tone: 'primary',
                       onClick: () => void handlePrintRosterAsImages(),
                     },
-                    {
-                      id: 'roster-bulk-cards',
-                      label: 'طباعة بطاقات الطلاب جماعياً',
-                      description: 'الانتقال لبطاقات الطلبة الفردية (صفحة لكل طالب)',
-                      icon: Layers,
-                      tone: 'amber',
-                      onClick: handleOpenBulkCardsFromRoster,
-                    },
+                    ...(canViewIndividualCards
+                      ? [
+                          {
+                            id: 'roster-bulk-cards',
+                            label: 'طباعة بطاقات الطلاب جماعياً',
+                            description: 'الانتقال لبطاقات الطلبة الفردية (صفحة لكل طالب)',
+                            icon: Layers,
+                            tone: 'amber' as const,
+                            onClick: handleOpenBulkCardsFromRoster,
+                          },
+                        ]
+                      : []),
                     {
                       id: 'roster-refresh',
                       label: 'تحديث بيانات القائمة',
@@ -745,12 +902,22 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
           ) : (
             <div className="print-sheet-wrapper pb-2 space-y-6 print:space-y-0">
               {rosterPages.map((pageRows, pageIdx) => {
+                const colCount = roster.subjects.length;
                 const nameColClass =
-                  roster.subjects.length >= 9
-                    ? 'w-[126px]'
-                    : roster.subjects.length >= 5
-                      ? 'w-[160px]'
-                      : 'w-[225px]';
+                  colCount >= 9
+                    ? 'w-[114px]'
+                    : colCount >= 5
+                      ? 'w-[138px]'
+                      : 'w-[162px]';
+                const scoreColClass =
+                  colCount === 1
+                    ? 'w-[76px]'
+                    : colCount <= 4
+                      ? 'w-[64px]'
+                      : colCount <= 8
+                        ? 'w-[50px]'
+                        : 'w-[44px]';
+                const examTitle = roster.examLabel || roster.examName;
                 return (
                   <ResponsiveSheetFrame key={pageIdx}>
                     <div
@@ -758,150 +925,138 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
                         pageRefs.current[pageIdx] = el;
                       }}
                       dir="rtl"
-                      className={`group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-2.5 py-2.5 print:px-[2.5mm] print:py-[2mm] flex flex-col justify-between shadow-md ${
+                      className={`print-a4-root print-dense-sheet group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-2.5 py-2 print:px-[2.5mm] print:py-[2mm] flex flex-col justify-between shadow-md ${
                         pageIdx < rosterPages.length - 1 ? 'print-page-break print:break-after-page' : ''
                       }`}
                     >
-                    <div className="w-full space-y-1 print:space-y-0.5">
-                      <OfficialSheetHeader
-                        density="roster"
-                        republicHeader={roster.republicHeader}
-                        ministryHeader={roster.ministryHeader}
-                        directorate={roster.directorate}
-                        schoolName={roster.schoolName}
-                        emblemUrl={roster.emblemUrl}
-                        metaItems={[
-                          <span key="year" className="font-semibold text-black">
-                            العام الدراسي:{' '}
-                            <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
-                              {roster.academicYear}
-                            </span>
-                          </span>,
-                          <span key="exam" className="font-semibold text-black">
-                            الامتحان: <span className="font-bold">{roster.examName}</span>
-                          </span>,
-                          <span key="cls" className="font-semibold text-black">
-                            الصف:{' '}
-                            <span className="font-bold">
-                              {roster.className} ({roster.sectionLabel})
-                            </span>
-                          </span>,
-                          <span key="sub" className="font-semibold text-black">
-                            المادة: <span className="font-bold">{roster.subjectLabel}</span>
-                          </span>,
-                        ]}
-                      />
+                      <div className="w-full space-y-1 print:space-y-0.5">
+                        <OfficialSheetHeader
+                          density="roster"
+                          republicHeader={roster.republicHeader}
+                          ministryHeader={roster.ministryHeader}
+                          directorate={roster.directorate}
+                          schoolName={roster.schoolName}
+                          emblemUrl={roster.emblemUrl}
+                          metaItems={[
+                            <span key="year" className="print-dense-text font-semibold text-black">
+                              العام الدراسي:{' '}
+                              <span dir="ltr" className="print-dense-number-sm font-bold tabular-nums whitespace-nowrap">
+                                {roster.academicYear}
+                              </span>
+                            </span>,
+                            <span key="exam" className="print-dense-text font-semibold text-black">
+                              الامتحان: <span className="font-bold">{examTitle}</span>
+                            </span>,
+                            <span key="cls" className="print-dense-text font-semibold text-black">
+                              الصف:{' '}
+                              <span className="font-bold">
+                                {roster.className} ({roster.sectionLabel})
+                              </span>
+                            </span>,
+                            <span key="sub" className="print-dense-text font-semibold text-black">
+                              المادة: <span className="font-bold">{roster.subjectLabel}</span>
+                            </span>,
+                          ]}
+                        />
 
-                      <div className="text-center py-0.5 bg-[#F3F4F6] border border-black">
-                        <h2 className="font-display text-[11px] print:text-[10px] font-extrabold text-black text-center m-0 leading-snug">
-                          قائمة نتائج الطلبة الجماعية — {roster.examName} — {roster.className} (
-                          {roster.sectionLabel}) — {roster.subjectLabel}
-                          {rosterPages.length > 1
-                            ? ` (صفحة ${pageIdx + 1} من ${rosterPages.length})`
-                            : ''}
-                        </h2>
-                      </div>
+                        <div className="text-center py-0.5 bg-[#F3F4F6] border border-black">
+                          <h2 className="print-dense-heading font-display text-[11px] print:text-[10px] font-extrabold text-black text-center m-0 leading-snug">
+                            قائمة نتائج الطلبة الجماعية — {examTitle} — {roster.className} (
+                            {roster.sectionLabel}) — {roster.subjectLabel}
+                            {rosterPages.length > 1
+                              ? ` (صفحة ${pageIdx + 1} من ${rosterPages.length})`
+                              : ''}
+                          </h2>
+                        </div>
 
-                      <div className="w-full">
-                        <table
-                          className={`w-full table-fixed border-collapse text-center leading-[1.15] print:leading-[1.08] ${
-                            roster.subjects.length >= 8
-                              ? 'text-[9px] print:text-[8.5px]'
-                              : 'text-[10px] print:text-[9.5px]'
-                          }`}
-                        >
-                          <thead>
-                            <tr className="bg-[#E5E7EB] text-black">
-                              <th className="border border-black text-center align-middle font-bold w-[24px] px-0.5 py-0.5 print:py-0">
-                                ت
-                              </th>
-                              <th className={`border border-black text-center align-middle font-bold ${nameColClass} px-1 py-0.5 print:py-0`}>
-                                اسم الطالب
-                              </th>
-                              <th className="border border-black text-center align-middle font-bold w-[70px] px-0.5 py-0.5 print:py-0">
-                                رقم الهوية
-                              </th>
-                              {roster.subjects.map((sub) => (
-                                <th
-                                  key={sub.id}
-                                  className="border border-black text-center align-middle font-bold px-0.5 py-0.5 print:py-0 print:px-[1px] break-words"
-                                >
-                                  {sub.name}
+                        <div className="w-full flex justify-center">
+                          <table
+                            className={`w-auto max-w-full mx-auto table-fixed border-collapse text-center leading-[1.15] print:leading-[1.1] ${
+                              colCount >= 8
+                                ? 'text-[9px] print:text-[8.5px]'
+                                : 'text-[10px] print:text-[9.5px]'
+                            }`}
+                          >
+                            <thead>
+                              <tr className="bg-[#E5E7EB] text-black">
+                                <th className="print-dense-text border border-black text-center align-middle font-bold w-[24px] px-0.5 py-1.5 print:py-1">
+                                  ت
                                 </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {pageRows.map((row, idx) => {
-                              const slotNumber = pageIdx * ROSTER_PAGE_SIZE + idx + 1;
-                              const rowBg = idx % 2 === 0 ? 'bg-white' : 'bg-[#F9FAFB]';
+                                <th className={`print-dense-text border border-black text-center align-middle font-bold ${nameColClass} px-1 py-1.5 print:py-1`}>
+                                  اسم الطالب
+                                </th>
+                                {roster.subjects.map((sub) => (
+                                  <th
+                                    key={sub.id}
+                                    className={`print-dense-text border border-black text-center align-middle font-bold ${scoreColClass} px-0.5 py-1.5 print:py-1 print:px-[1px] break-words`}
+                                  >
+                                    {sub.name}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {pageRows.map((row, idx) => {
+                                const slotNumber = pageIdx * ROSTER_PAGE_SIZE + idx + 1;
+                                const rowBg = idx % 2 === 0 ? 'bg-white' : 'bg-[#F9FAFB]';
 
-                              if (!row) {
+                                if (!row) {
+                                  return (
+                                    <tr key={`empty-${slotNumber}`} className={`${rowBg} h-[17.5px] print:h-[17px]`}>
+                                      <td className="print-dense-number-sm border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
+                                        {slotNumber}
+                                      </td>
+                                      <td className="border border-black text-center align-middle px-1 py-0">&nbsp;</td>
+                                      {roster.subjects.map((sub) => (
+                                        <td
+                                          key={sub.id}
+                                          className="border border-black text-center align-middle px-0.5 py-0"
+                                        >
+                                          &nbsp;
+                                        </td>
+                                      ))}
+                                    </tr>
+                                  );
+                                }
+
                                 return (
-                                  <tr key={`empty-${slotNumber}`} className={`${rowBg} h-[15px] print:h-[13.6px]`}>
-                                    <td className="border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
+                                  <tr key={row.studentId} className={`${rowBg} h-[17.5px] print:h-[17px]`}>
+                                    <td className="print-dense-number-sm border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
                                       {slotNumber}
                                     </td>
-                                    <td className="border border-black text-center align-middle px-1 py-0">&nbsp;</td>
-                                    <td className="border border-black text-center align-middle px-0.5 py-0">&nbsp;</td>
-                                    {roster.subjects.map((sub) => (
-                                      <td
-                                        key={sub.id}
-                                        className="border border-black text-center align-middle px-0.5 py-0"
-                                      >
-                                        &nbsp;
-                                      </td>
-                                    ))}
+                                    <td className="print-dense-text border border-black text-center align-middle font-bold text-black px-1 py-0 truncate">
+                                      {row.fullName}
+                                    </td>
+                                    {roster.subjects.map((sub) => {
+                                      const cell = row.scoresBySubject[sub.id];
+                                      const score = cell?.score ?? null;
+                                      return (
+                                        <td
+                                          key={sub.id}
+                                          className="border border-black text-center align-middle tabular-nums px-0.5 py-0"
+                                        >
+                                          {score === null ? (
+                                            <span className="text-neutral-400 font-normal">&nbsp;</span>
+                                          ) : (
+                                            <span
+                                              className={`print-dense-number ${
+                                                score < 50
+                                                  ? 'font-extrabold text-[#DC2626]'
+                                                  : 'font-extrabold text-black'
+                                              }`}
+                                            >
+                                              {score}
+                                            </span>
+                                          )}
+                                        </td>
+                                      );
+                                    })}
                                   </tr>
                                 );
-                              }
-
-                              return (
-                                <tr key={row.studentId} className={`${rowBg} h-[15px] print:h-[13.6px]`}>
-                                  <td className="border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
-                                    {slotNumber}
-                                  </td>
-                                  <td className="border border-black text-center align-middle font-bold text-black px-1.5 py-0 truncate">
-                                    {row.fullName}
-                                  </td>
-                                  <td className="border border-black text-center align-middle font-mono font-semibold tabular-nums px-1 py-0">
-                                    {row.inquiryCode}
-                                  </td>
-                                  {roster.subjects.map((sub) => {
-                                    const cell = row.scoresBySubject[sub.id];
-                                    const score = cell?.score ?? null;
-                                    const scoreSize =
-                                      roster.subjects.length >= 8
-                                        ? 'text-[10.5px] print:text-[9.5px]'
-                                        : 'text-[11.5px] print:text-[10.5px]';
-                                    return (
-                                      <td
-                                        key={sub.id}
-                                        className="border border-black text-center align-middle tabular-nums px-0.5 py-0"
-                                      >
-                                        {score === null ? (
-                                          <span className="text-neutral-400 font-normal">&nbsp;</span>
-                                        ) : (
-                                          <span
-                                            className={`${scoreSize} ${
-                                              score < 50
-                                                ? 'font-extrabold text-[#DC2626]'
-                                                : 'font-extrabold text-black'
-                                            }`}
-                                          >
-                                            {score}
-                                          </span>
-                                        )}
-                                      </td>
-                                    );
-                                  })}
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
 
                       <footer className="pt-0.5 text-center">
@@ -919,7 +1074,7 @@ export function GroupResultsTab({ selectedYearId, classes, sections, subjects, e
       {/* ===================================================================== */}
       {/* MODE B: BULK INDIVIDUAL STUDENT CARDS (1 PAGE PER STUDENT)            */}
       {/* ===================================================================== */}
-      {tabMode === 'individual' && (
+      {tabMode === 'individual' && canViewIndividualCards && (
         <>
           <div className="no-print bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
             <div className="border-b border-slate-100 pb-3 flex items-center gap-3">

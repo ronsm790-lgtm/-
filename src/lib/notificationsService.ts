@@ -1,6 +1,9 @@
 import {
   collection,
   doc,
+  limit,
+  onSnapshot,
+  orderBy,
   query,
   setDoc,
   updateDoc,
@@ -34,6 +37,9 @@ import {
   buildBroadcastNotificationDraft,
   buildGradeNotificationDraft,
   buildObjectionNotificationDraft,
+  GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+  GENERIC_PUSH_PLACEHOLDER_BODY,
+  getGenericNotificationTitle,
 } from './notificationRules.ts';
 import type {
   AppNotification,
@@ -80,8 +86,9 @@ function markBrowserNotificationShown(id: string): boolean {
 
 export async function showLocalBrowserNotificationIfGranted(params: {
   id?: string;
-  title: string;
-  body: string;
+  title?: string;
+  body?: string;
+  category?: string;
   navigationTarget?: AppNotificationNavigationTarget | string;
 }): Promise<void> {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
@@ -89,8 +96,13 @@ export async function showLocalBrowserNotificationIfGranted(params: {
   const tag = String(params.id || `ntf_${Date.now()}`);
   if (!markBrowserNotificationShown(tag)) return;
 
+  const safeTitle = getGenericNotificationTitle({
+    category: (params.category || 'announcement') as AppNotification['category'],
+    navigationTarget: (params.navigationTarget || 'home') as AppNotificationNavigationTarget,
+  });
+
   const options: NotificationOptions = {
-    body: params.body || 'لديك تحديث جديد في النظام.',
+    body: GENERIC_PUSH_PLACEHOLDER_BODY,
     icon: '/icon-192.png',
     badge: '/favicon.png',
     dir: 'rtl',
@@ -109,11 +121,11 @@ export async function showLocalBrowserNotificationIfGranted(params: {
         (await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js').catch(() => undefined)) ||
         (await navigator.serviceWorker.getRegistration('/sw.js').catch(() => undefined));
       if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(params.title || 'إشعار جديد', options);
+        await reg.showNotification(safeTitle, options);
         return;
       }
     }
-    new Notification(params.title || 'إشعار جديد', options);
+    new Notification(safeTitle, options);
   } catch {
     // non-blocking notification fallback
   }
@@ -222,8 +234,7 @@ export function subscribeToNotifications(params: {
         if (matchesNotificationForViewer(item, params)) {
           void showLocalBrowserNotificationIfGranted({
             id: item.id,
-            title: item.title,
-            body: item.body,
+            category: item.category,
             navigationTarget: item.navigationTarget,
           });
         }
@@ -293,6 +304,30 @@ export function subscribeToNotifications(params: {
     }
   };
 
+  let unsubLive: Unsubscribe | null = null;
+  if (!isClientOffline() && auth.currentUser) {
+    unsubLive = onSnapshot(
+      query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(200)),
+      (snap) => {
+        if (disposed) return;
+        if (snap.metadata.fromCache && snap.empty) return;
+        const incoming: AppNotification[] = [];
+        snap.forEach((d) => {
+          const item = { id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) };
+          if (matchesNotificationForViewer(item, params)) {
+            incoming.push(item);
+          }
+        });
+        if (incoming.length > 0) {
+          upsertLocalNotifications(incoming);
+        }
+      },
+      () => {
+        // fallback cleanly to sync_meta delta sync
+      }
+    );
+  }
+
   void runDeltaSync();
   const unsubMeta = subscribeToSyncMeta(() => {
     void runDeltaSync();
@@ -304,6 +339,7 @@ export function subscribeToNotifications(params: {
       window.removeEventListener(LOCAL_NOTIFS_EVENT, onLocalEvent);
       window.removeEventListener(WS_NOTIFS_EVENT, onWsNotifications as EventListener);
     }
+    unsubLive?.();
     unsubMeta();
   };
 }
@@ -657,20 +693,19 @@ export function setupForegroundPushListener(params: {
       const messaging = messagingMod.getMessaging(app);
       unsubOnMessage = messagingMod.onMessage(messaging, (payload) => {
         const data = (payload.data || {}) as Record<string, string>;
-        const notif = payload.notification || {};
-        const title = String(notif.title || data.title || 'إشعار جديد');
-        const body = String(notif.body || data.body || '');
+        const category = (data.category || 'announcement') as AppNotification['category'];
         const notificationId = String(data.notificationId || data.tag || `fcm_${Date.now()}`);
         const navigationTarget = (data.navigationTarget || 'home') as AppNotificationNavigationTarget;
+        const genericTitle = getGenericNotificationTitle({ category, navigationTarget });
 
         upsertLocalNotifications([
           {
             id: notificationId,
             recipientKey: params.recipientKey,
             recipientRole: params.role,
-            category: 'announcement',
-            title,
-            body,
+            category,
+            title: genericTitle,
+            body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
             isRead: false,
             navigationTarget,
             createdBy: 'النظام المدرسي',
@@ -680,12 +715,15 @@ export function setupForegroundPushListener(params: {
 
         void showLocalBrowserNotificationIfGranted({
           id: notificationId,
-          title,
-          body,
+          category,
           navigationTarget,
         });
 
-        params.onIncoming?.({ title, body, navigationTarget });
+        params.onIncoming?.({
+          title: genericTitle,
+          body: GENERIC_PUSH_PLACEHOLDER_BODY,
+          navigationTarget,
+        });
       });
     } catch {
       // ignore if FCM messaging unsupported
