@@ -2231,11 +2231,15 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     assertPerm(admin, 'manageStudents');
     const targetId = Number(studentIdMatch[1]);
     const reqYearId = Number(qs.get('yearId') || body?.yearId || 0) || null;
+    const hintCode = String(qs.get('inquiryCode') || body?.inquiryCode || '').trim();
     const structure = await loadSchoolStructure();
-    const existing = await findStudentByInquiryCodeOrId(targetId, reqYearId, structure);
+    let existing = await findStudentByInquiryCodeOrId(targetId, reqYearId, structure);
+    if (!existing && hintCode) {
+      existing = await findStudentByInquiryCodeOrId(hintCode, reqYearId, structure);
+    }
     if (!existing) throw new ApiError('الطالب غير موجود.', 404);
 
-    await deleteStudentCascadeFromFirestore(existing.inquiryCode, existing.academicYearId);
+    await deleteStudentCascadeFromFirestore(existing.inquiryCode, existing.academicYearId, existing.id);
     await appendAuditLogToFirestore({
       actorUsername: admin.username,
       action: 'student_deleted',

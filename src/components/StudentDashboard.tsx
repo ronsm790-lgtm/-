@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   Archive,
   Armchair,
+  ArrowRight,
   BookOpen,
   CalendarRange,
   CalendarX2,
@@ -95,7 +96,7 @@ import {
   resolveBackgroundStyle,
 } from '../lib/appearancePreferences.ts';
 
-type StudentTabKey = 'home' | 'inquiries' | 'schedules' | 'grades' | 'attendance' | 'profile';
+type StudentTabKey = 'home' | 'schedules' | 'grades' | 'attendance' | 'profile';
 
 interface StudentDashboardProps {
   session: StudentPersistentSession;
@@ -127,6 +128,7 @@ export function StudentDashboard({
     prefs.themeMode
   );
   const [activeTab, setActiveTab] = useState<StudentTabKey>('home');
+  const [homeSubTab, setHomeSubTab] = useState<'feed' | 'communication'>('feed');
   const [gradesSubTab, setGradesSubTab] = useState<'official' | 'daily_evaluation'>('official');
   const [schedulesSubTab, setSchedulesSubTab] = useState<'weekly' | 'exams' | 'seating'>('weekly');
   const [publishedSeatingBanner, setPublishedSeatingBanner] = useState<{
@@ -234,9 +236,12 @@ export function StudentDashboard({
       if (gradesSubTab !== 'official') {
         setGradesSubTab('official');
       }
+      if (homeSubTab !== 'feed') {
+        setHomeSubTab('feed');
+      }
       setShowObjectionForm(false);
     }
-  }, [yearPermissions.isArchived, yearPermissions.allowedStudentTabs, activeTab, gradesSubTab]);
+  }, [yearPermissions.isArchived, yearPermissions.allowedStudentTabs, activeTab, gradesSubTab, homeSubTab]);
 
   useEffect(() => {
     const unsubSeating = subscribeToStudentPublishedSeating({
@@ -378,14 +383,19 @@ export function StudentDashboard({
           }
           return;
         }
-        if (
+        if (navigationTarget === 'inquiries' || navigationTarget === 'support') {
+          setActiveTab('home');
+          setHomeSubTab('communication');
+        } else if (
           navigationTarget === 'grades' ||
           navigationTarget === 'schedules' ||
           navigationTarget === 'attendance' ||
-          navigationTarget === 'inquiries' ||
           navigationTarget === 'home'
         ) {
           setActiveTab(navigationTarget);
+          if (navigationTarget === 'home') {
+            setHomeSubTab('feed');
+          }
         }
       },
     });
@@ -874,7 +884,6 @@ export function StudentDashboard({
 
   const allNavTabs: Array<{ key: StudentTabKey; label: string; icon: typeof BookOpen }> = [
     { key: 'home', label: 'الرئيسية', icon: Home },
-    { key: 'inquiries', label: 'الاستفسارات', icon: MessageSquare },
     { key: 'attendance', label: 'الغيابات', icon: CalendarX2 },
     { key: 'grades', label: 'الدرجات', icon: BookOpen },
     { key: 'schedules', label: 'الجداول', icon: CalendarRange },
@@ -1232,31 +1241,52 @@ export function StudentDashboard({
           </div>
         )}
 
-        {/* TAB 3: HOME FEED (الصفحة الرئيسية — التبليغات والمنشورات فقط) */}
+        {/* TAB 3: HOME FEED & COMMUNICATION SUB-TAB (الصفحة الرئيسية + التواصل) */}
         {activeTab === 'home' && !yearPermissions.isArchived && (
-          <div className="space-y-6">
-            <HomeFeedSection
-              actor={studentHomeActor}
-              settings={settings}
-              weeklySchedules={weeklySchedules}
-              initialAnnouncements={announcements}
-            />
-          </div>
-        )}
-
-        {/* TAB 3A: STANDALONE PRIVATE INQUIRIES (الاستفسارات) */}
-        {activeTab === 'inquiries' && !yearPermissions.isArchived && (
-          <PrivateInquiryCenter
-            viewerRole="student"
-            viewerName={effectiveSession.fullName}
-            viewerNationalId={effectiveSession.nationalId}
-            viewerClassId={effectiveSession.classId}
-            viewerClassName={effectiveSession.className}
-            viewerSectionId={effectiveSession.sectionId}
-            viewerSectionName={effectiveSession.sectionName}
-            settings={settings}
-            onOpenCountChanged={setUnreadInquiriesCount}
-          />
+          homeSubTab === 'communication' ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2.5 shadow-2xs">
+                <button
+                  type="button"
+                  data-testid="home-communication-back"
+                  onClick={() => setHomeSubTab('feed')}
+                  className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-[#0B1F3A] hover:text-white text-[#0B1F3A] dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                  <span>العودة إلى الرئيسية</span>
+                </button>
+                <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                  <MessageSquare className="w-4 h-4 text-[#1E4E8C] dark:text-[#C59B27]" />
+                  <span>التواصل والاستفسارات</span>
+                </div>
+              </div>
+              <PrivateInquiryCenter
+                viewerRole="student"
+                viewerName={effectiveSession.fullName}
+                viewerNationalId={effectiveSession.nationalId}
+                viewerClassId={effectiveSession.classId}
+                viewerClassName={effectiveSession.className}
+                viewerSectionId={effectiveSession.sectionId}
+                viewerSectionName={effectiveSession.sectionName}
+                settings={settings}
+                onOpenCountChanged={setUnreadInquiriesCount}
+              />
+            </div>
+          ) : (
+            <div className="space-y-6">
+              <HomeFeedSection
+                actor={studentHomeActor}
+                settings={settings}
+                weeklySchedules={weeklySchedules}
+                initialAnnouncements={announcements}
+                communicationTab={{
+                  label: 'التواصل',
+                  badgeCount: unreadInquiriesCount,
+                  onOpen: () => setHomeSubTab('communication'),
+                }}
+              />
+            </div>
+          )
         )}
 
         {/* TAB 3B: STUDENT FULL SCHEDULES & EXAMS */}
@@ -1398,9 +1428,11 @@ export function StudentDashboard({
           } else if (dest.tab === 'attendance') {
             setActiveTab('attendance');
           } else if (dest.tab === 'inquiries') {
-            setActiveTab('inquiries');
+            setActiveTab('home');
+            setHomeSubTab('communication');
           } else {
             setActiveTab('home');
+            setHomeSubTab('feed');
           }
         }}
       />
@@ -1412,23 +1444,24 @@ export function StudentDashboard({
       >
         <div
           className={`max-w-2xl mx-auto px-1.5 py-1.5 grid ${
-            navTabs.length === 2 ? 'grid-cols-2' : 'grid-cols-6'
+            navTabs.length === 2 ? 'grid-cols-2' : navTabs.length === 5 ? 'grid-cols-5' : 'grid-cols-6'
           } gap-1`}
         >
           {navTabs.map((t) => {
             const Icon = t.icon;
             const isActive = activeTab === t.key;
             const badgeCount =
-              t.key === 'home'
-                ? unreadNotificationsCount
-                : t.key === 'inquiries'
-                  ? unreadInquiriesCount
-                  : 0;
+              t.key === 'home' ? unreadNotificationsCount + unreadInquiriesCount : 0;
             return (
               <button
                 key={t.key}
                 type="button"
-                onClick={() => setActiveTab(t.key)}
+                onClick={() => {
+                  setActiveTab(t.key);
+                  if (t.key === 'home') {
+                    setHomeSubTab('feed');
+                  }
+                }}
                 className={`relative min-w-0 flex flex-col items-center justify-center min-h-[50px] py-1 px-0.5 rounded-xl transition-colors cursor-pointer ${
                   isActive
                     ? 'bg-[#0B1F3A]/6 dark:bg-white/8 text-[#0B1F3A] dark:text-white'

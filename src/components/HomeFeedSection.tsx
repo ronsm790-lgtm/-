@@ -9,6 +9,7 @@ import {
   Film,
   Image as ImageIcon,
   Layers,
+  MessageSquare,
   Mic,
   Paperclip,
   Plus,
@@ -84,6 +85,12 @@ export type HomeFeedActor =
       sectionName: string;
     };
 
+export interface HomeCommunicationTabConfig {
+  label?: string;
+  badgeCount?: number;
+  onOpen: () => void;
+}
+
 interface HomeFeedSectionProps {
   actor: HomeFeedActor;
   settings: SchoolSettings;
@@ -92,6 +99,7 @@ interface HomeFeedSectionProps {
   weeklySchedules?: WeeklyScheduleEntry[];
   initialAnnouncements?: Announcement[];
   readOnly?: boolean;
+  communicationTab?: HomeCommunicationTabConfig;
 }
 
 function formatArabicDateTime(isoOrDate: string): string {
@@ -116,6 +124,7 @@ export function HomeFeedSection({
   weeklySchedules = [],
   initialAnnouncements = [],
   readOnly = false,
+  communicationTab,
 }: HomeFeedSectionProps) {
   const canPublish = !readOnly && (actor.kind === 'management' || actor.kind === 'teacher');
   const cacheScopeKey =
@@ -540,12 +549,28 @@ export function HomeFeedSection({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
+            {communicationTab && (
+              <button
+                type="button"
+                data-testid="home-communication-tab"
+                onClick={communicationTab.onOpen}
+                className="group min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 hover:border-[#0B1F3A] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+              >
+                <MessageSquare className="w-4 h-4 text-[#1E4E8C] group-hover:text-[#C59B27] transition-colors shrink-0" />
+                <span>{communicationTab.label || 'التواصل'}</span>
+                {Boolean(communicationTab.badgeCount && communicationTab.badgeCount > 0) && (
+                  <span className="min-w-[18px] h-[18px] px-1.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                    {communicationTab.badgeCount}
+                  </span>
+                )}
+              </button>
+            )}
             {canPublish && (
               <button
                 type="button"
                 onClick={() => setComposerOpen((v) => !v)}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
                 {composerOpen ? (
                   <>

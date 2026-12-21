@@ -25,16 +25,16 @@ const fullPerms: AdminPermissions = {
   manageSchedules: true,
 };
 
-test('owner sees the 6 main sections starting with home and inquiries plus 7 administration subsections', () => {
+test('owner sees the 5 main sections starting with home plus 7 administration subsections', () => {
   const owner = { role: 'owner' as const, permissions: fullPerms };
   const main = getVisibleMainSections(owner);
   assert.deepEqual(
     main.map((s) => s.id),
     MAIN_SECTIONS_ORDER
   );
-  assert.equal(main.length, 6);
+  assert.equal(main.length, 5);
   assert.equal(main[0].id, 'home');
-  assert.equal(main[1].id, 'inquiries');
+  assert.equal(main[1].id, 'attendance');
 
   const subs = getVisibleAdminSubsections(owner);
   assert.deepEqual(
@@ -46,7 +46,7 @@ test('owner sees the 6 main sections starting with home and inquiries plus 7 adm
   assert.equal(getDefaultAdminSubsection(owner), 'general_settings');
 });
 
-test('attendance and inquiries remain independent while legacy communication/schedule targets resolve properly', () => {
+test('attendance remains independent while inquiry and communication/schedule targets resolve properly', () => {
   const owner = { role: 'owner' as const, permissions: fullPerms };
 
   assert.deepEqual(resolveAdminNavigationTarget('home', owner), {
@@ -59,10 +59,12 @@ test('attendance and inquiries remain independent while legacy communication/sch
     section: 'home',
   });
   assert.deepEqual(resolveAdminNavigationTarget('inquiries', owner), {
-    section: 'inquiries',
+    section: 'home',
+    homeSub: 'communication',
   });
   assert.deepEqual(resolveAdminNavigationTarget('support', owner), {
-    section: 'inquiries',
+    section: 'home',
+    homeSub: 'communication',
   });
   assert.deepEqual(resolveAdminNavigationTarget('attendance', owner), {
     section: 'attendance',
@@ -102,7 +104,6 @@ test('supervisor RBAC permissions control access to main sections and administra
   };
 
   assert.equal(canAccessMainSection(limitedSupervisor, 'home'), true);
-  assert.equal(canAccessMainSection(limitedSupervisor, 'inquiries'), true);
   assert.equal(canAccessMainSection(limitedSupervisor, 'students'), false);
   assert.equal(canAccessMainSection(limitedSupervisor, 'attendance'), false);
   assert.equal(canAccessMainSection(limitedSupervisor, 'grades'), true);
@@ -125,7 +126,7 @@ test('supervisor RBAC permissions control access to main sections and administra
   });
 });
 
-test('teacher role sees home, inquiries, grades, administration and is restricted from students and staff management', () => {
+test('teacher role sees home, grades, administration and is restricted from students and staff management', () => {
   const teacher = {
     role: 'teacher' as const,
     permissions: {
@@ -142,7 +143,7 @@ test('teacher role sees home, inquiries, grades, administration and is restricte
   };
 
   const mainIds = getVisibleMainSections(teacher).map((s) => s.id);
-  assert.deepEqual(mainIds, ['home', 'inquiries', 'grades', 'administration']);
+  assert.deepEqual(mainIds, ['home', 'grades', 'administration']);
 
   const subIds = getVisibleAdminSubsections(teacher).map((s) => s.id);
   assert.deepEqual(subIds, ['general_settings', 'weekly_schedules', 'exam_schedules']);

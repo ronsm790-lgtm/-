@@ -71,6 +71,7 @@ interface StudentsTabProps {
   initialSubTab?: 'list' | 'voice' | 'requests';
   pendingAccountRequestsCount?: number;
   onPendingAccountRequestsChange?: (count: number) => void;
+  onStudentDeleted?: (student: Student) => void;
   onChanged: () => void;
 }
 
@@ -85,6 +86,7 @@ export function StudentsTab({
   initialSubTab = 'list',
   pendingAccountRequestsCount = 0,
   onPendingAccountRequestsChange,
+  onStudentDeleted,
   onChanged,
 }: StudentsTabProps) {
   const { pushUndo } = useUndo();
@@ -93,6 +95,9 @@ export function StudentsTab({
   const [portalAccountsMap, setPortalAccountsMap] = useState<Record<string, PortalUserDoc>>({});
   const [googleFilter, setGoogleFilter] = useState<'all' | 'linked' | 'unlinked'>('all');
   const [confirmUnlinkCode, setConfirmUnlinkCode] = useState<string | null>(null);
+  const [confirmDeleteStudent, setConfirmDeleteStudent] = useState<Student | null>(null);
+  const [deletingStudentId, setDeletingStudentId] = useState<number | null>(null);
+  const [optimisticallyDeletedIds, setOptimisticallyDeletedIds] = useState<Set<number>>(() => new Set());
 
   const [query, setQuery] = useState('');
   const [filterClassId, setFilterClassId] = useState<string>('');
@@ -177,9 +182,31 @@ export function StudentsTab({
     [sections, importDefaultClassId]
   );
 
+  useEffect(() => {
+    setOptimisticallyDeletedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const liveIds = new Set(students.map((st) => st.id));
+      let changed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (liveIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [students]);
+
+  const visibleStudents = useMemo(() => {
+    if (optimisticallyDeletedIds.size === 0) return students;
+    return students.filter((st) => !optimisticallyDeletedIds.has(st.id));
+  }, [students, optimisticallyDeletedIds]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const matched = students.filter((st) => {
+    const matched = visibleStudents.filter((st) => {
       if (filterClassId && st.classId !== Number(filterClassId)) return false;
       if (filterSectionId && st.sectionId !== Number(filterSectionId)) return false;
       if (googleFilter !== 'all') {
@@ -198,7 +225,7 @@ export function StudentsTab({
       return true;
     });
     return sortStudentsAlphabetically(matched);
-  }, [students, query, filterClassId, filterSectionId, googleFilter, portalAccountsMap]);
+  }, [visibleStudents, query, filterClassId, filterSectionId, googleFilter, portalAccountsMap]);
 
   const handleUnlinkStudentGoogle = async (st: Student) => {
     setError(null);
@@ -385,26 +412,57 @@ export function StudentsTab({
     }
   };
 
-  const handleDelete = async (st: Student) => {
+  const openDeleteConfirm = (st: Student) => {
+    setError(null);
+    setConfirmDeleteStudent(st);
+  };
+
+  const handleConfirmDelete = async () => {
+    const st = confirmDeleteStudent;
+    if (!st || deletingStudentId !== null) return;
     setError(null);
     setNotice(null);
+    setDeletingStudentId(st.id);
     try {
       const targetYearId = st.academicYearId ?? selectedYearId;
-      const yearQs = targetYearId ? `?yearId=${targetYearId}` : '';
+      const params = new URLSearchParams();
+      if (targetYearId) params.set('yearId', String(targetYearId));
+      if (st.inquiryCode) params.set('inquiryCode', st.inquiryCode);
+      const qs = params.toString() ? `?${params.toString()}` : '';
       const res = await saveWithOfflineFallback(
-        `/api/admin/students/${st.id}${yearQs}`,
+        `/api/admin/students/${st.id}${qs}`,
         'DELETE',
-        { yearId: targetYearId ?? undefined },
+        { yearId: targetYearId ?? undefined, inquiryCode: st.inquiryCode },
         `حذف سجل الطالب (${st.fullName})`
       );
       if (res.queued) {
+        setConfirmDeleteStudent(null);
         setNotice(`تم جدولة حذف الطالب (${st.fullName}) للمزامنة التلقائية فور عودة الإنترنت.`);
         return;
       }
-      setNotice(`تم حذف سجل الطالب (${st.fullName}) نهائياً من قاعدة البيانات السحابية.`);
+      setOptimisticallyDeletedIds((prev) => {
+        const next = new Set(prev);
+        next.add(st.id);
+        return next;
+      });
+      if (editing?.id === st.id) {
+        setEditing(null);
+        setCreating(false);
+      }
+      if (academicStudent?.id === st.id) {
+        setAcademicStudent(null);
+        setPreviewReport(null);
+        setPreviewAllReport(null);
+      }
+      setConfirmDeleteStudent(null);
+      onStudentDeleted?.(st);
+      setNotice(`تم حذف الطالب (${st.fullName}) من قاعدة البيانات Firestore وتحديث السجل بنجاح.`);
       onChanged();
     } catch (err: any) {
-      setError(err?.message || 'تعذر حذف الطالب.');
+      setConfirmDeleteStudent(null);
+      setError(err?.message || `تعذر حذف الطالب (${st.fullName}) من قاعدة البيانات.`);
+    } finally {
+      setDeletingStudentId(null);
     }
   };
 
@@ -636,7 +694,7 @@ export function StudentsTab({
           }`}
         >
           <UsersRound className={`w-4 h-4 shrink-0 ${studentsSubTab === 'list' ? 'text-[#C59B27]' : 'text-[#1E4E8C] dark:text-slate-400'}`} />
-          <span>سجل الطلبة ({students.length})</span>
+          <span>سجل الطلبة ({visibleStudents.length})</span>
         </button>
         <button
           type="button"
@@ -1290,14 +1348,26 @@ export function StudentsTab({
                           <Eye className="w-3.5 h-3.5" />
                         </button>
                         {canManage && (
-                          <button
-                            type="button"
-                            onClick={() => openEdit(st)}
-                            title="تعديل"
-                            className="p-1.5 rounded bg-white border border-slate-200 text-[#0B1F3A] cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEdit(st)}
+                              title="تعديل"
+                              aria-label={`تعديل ${st.fullName}`}
+                              className="p-1.5 rounded bg-white border border-slate-200 text-[#0B1F3A] cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openDeleteConfirm(st)}
+                              title="حذف الطالب"
+                              aria-label={`حذف الطالب ${st.fullName}`}
+                              className="p-1.5 rounded bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -1417,12 +1487,14 @@ export function StudentsTab({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleDelete(st)}
-                                  title={`حذف ${st.fullName}`}
-                                  aria-label={`حذف ${st.fullName}`}
-                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                                  data-testid={`delete-student-btn-${st.id}`}
+                                  onClick={() => openDeleteConfirm(st)}
+                                  title={`حذف الطالب ${st.fullName}`}
+                                  aria-label={`حذف الطالب ${st.fullName}`}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md cursor-pointer transition-colors"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>حذف الطالب</span>
                                 </button>
                               </>
                             )}
@@ -1478,6 +1550,16 @@ export function StudentsTab({
                   })),
                 ]}
               />
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => openDeleteConfirm(academicStudent)}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>حذف الطالب</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1544,6 +1626,80 @@ export function StudentsTab({
         selectedYearId={selectedYearId}
         filterEntityType="student"
       />
+
+      {confirmDeleteStudent && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-student-confirm-title"
+          data-testid="delete-student-confirm-modal"
+          dir="rtl"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900/60 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4
+                  id="delete-student-confirm-title"
+                  className="font-display text-sm sm:text-base font-extrabold text-rose-950 dark:text-rose-100"
+                >
+                  تأكيد حذف الطالب نهائياً
+                </h4>
+                <p className="text-xs text-rose-700 dark:text-rose-300 mt-0.5">
+                  سيتم حذف سجل الطالب ودرجاته وغياباته من قاعدة البيانات Firestore فوراً.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs sm:text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400 font-semibold">اسم الطالب:</span>
+                  <span className="font-extrabold text-[#0B1F3A] dark:text-white text-left">
+                    {confirmDeleteStudent.fullName}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400 font-semibold">الصف والشعبة:</span>
+                  <span className="font-bold text-[#1E4E8C] dark:text-blue-300 text-left">
+                    {confirmDeleteStudent.className || '—'} — شعبة {confirmDeleteStudent.sectionName || '—'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400 font-semibold">رقم الهوية الوطنية:</span>
+                  <span className="font-mono font-bold text-slate-700 dark:text-slate-200 tabular-nums" dir="ltr">
+                    {confirmDeleteStudent.inquiryCode}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={deletingStudentId !== null}
+                  onClick={() => setConfirmDeleteStudent(null)}
+                  className="min-h-[44px] px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer disabled:opacity-60"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-delete-student-btn"
+                  disabled={deletingStudentId !== null}
+                  onClick={() => void handleConfirmDelete()}
+                  className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-sm cursor-pointer disabled:opacity-60"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>{deletingStudentId !== null ? 'جاري حذف الطالب...' : 'تأكيد حذف الطالب'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

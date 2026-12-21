@@ -2607,6 +2607,52 @@ export function validateExemptionImportRows(
   };
 }
 
+export interface GroupRosterColumnWidths {
+  seqColClass: string;
+  nameColClass: string;
+  scoreColClass: string;
+  tableSizeClass: string;
+}
+
+/**
+ * Computes flexible, full-width (`w-full table-fixed`) column widths for A4
+ * portrait Group Results rosters so the table expands cleanly across the inner
+ * frame width alongside the sheet header regardless of column count.
+ */
+export function resolveGroupRosterColumnWidths(colCount: number): GroupRosterColumnWidths {
+  const safeCount = Math.max(1, Math.floor(colCount));
+  const seqColClass = safeCount >= 8 ? 'w-[28px]' : 'w-[34px]';
+  const nameColClass =
+    safeCount <= 1
+      ? 'w-[54%]'
+      : safeCount === 2
+        ? 'w-[44%]'
+        : safeCount <= 4
+          ? 'w-[34%]'
+          : safeCount <= 8
+            ? 'w-[24%]'
+            : 'w-[19%]';
+  const scoreColClass =
+    safeCount >= 9
+      ? 'px-0.5 print:px-[1px]'
+      : safeCount >= 5
+        ? 'px-1 print:px-[2px]'
+        : 'px-2 print:px-1.5';
+  const tableSizeClass =
+    safeCount >= 8
+      ? 'text-[9px] print:text-[8.5px]'
+      : safeCount >= 5
+        ? 'text-[10px] print:text-[9.5px]'
+        : 'text-[11px] print:text-[10px]';
+
+  return {
+    seqColClass,
+    nameColClass,
+    scoreColClass,
+    tableSizeClass,
+  };
+}
+
 
 
 

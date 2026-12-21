@@ -8,7 +8,6 @@ import type {
 export type AcademicYearRole = AdminRole | 'student' | 'public';
 export type StudentPortalTabKey =
   | 'home'
-  | 'inquiries'
   | 'attendance'
   | 'grades'
   | 'schedules'
@@ -16,7 +15,6 @@ export type StudentPortalTabKey =
 
 export const ALL_STUDENT_TABS: readonly StudentPortalTabKey[] = [
   'home',
-  'inquiries',
   'attendance',
   'grades',
   'schedules',

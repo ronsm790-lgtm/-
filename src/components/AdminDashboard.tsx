@@ -25,6 +25,7 @@ import {
   WifiOff,
   Activity,
   Printer,
+  ArrowRight,
 } from "lucide-react";
 import {
   ADMINISTRATION_SUBSECTION_META,
@@ -123,7 +124,6 @@ export interface AdminDashboardProps {
 
 var MAIN_SECTION_ICONS = {
 	home: House,
-	inquiries: MessageSquare,
 	attendance: CalendarX2,
 	grades: GraduationCap,
 	students: Users,
@@ -147,6 +147,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	const visibleMainSections = (0, useMemo)(() => getVisibleMainSections(admin), [admin]);
 	const visibleAdminSubsections = (0, useMemo)(() => getVisibleAdminSubsections(admin), [admin]);
 	const [activeSection, setActiveSection] = (0, useState)(() => getDefaultMainSection(admin));
+	const [homeSubTab, setHomeSubTab] = (0, useState)("feed");
 	const [adminSubTab, setAdminSubTab] = (0, useState)(() => getDefaultAdminSubsection(admin));
 	const [showOverviewSummary, setShowOverviewSummary] = (0, useState)(false);
 	const [staffAvatarUrl, setStaffAvatarUrl] = (0, useState)(admin.avatarUrl ?? null);
@@ -659,12 +660,16 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	const selectMainSection = (0, useCallback)((section) => {
 		if (!canAccessMainSection(admin, section)) return;
 		setActiveSection(section);
+		if (section === "home") setHomeSubTab("feed");
 		if (section === "administration") setShowOverviewSummary(false);
 	}, [admin]);
 	const navigateWithTarget = (0, useCallback)((target) => {
 		const resolved = resolveAdminNavigationTarget(target, admin);
 		if (!resolved) return;
 		setActiveSection(resolved.section);
+		if (resolved.section === "home") {
+			setHomeSubTab(resolved.homeSub ?? "feed");
+		}
 		if (resolved.section === "administration") {
 			if (resolved.adminSub) setAdminSubTab(resolved.adminSub);
 			setShowOverviewSummary(Boolean(resolved.showOverviewSummary));
@@ -692,12 +697,14 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		isTeacher,
 		navigateWithTarget
 	]);
-	const sectionBadges = (0, useMemo)(() => ({
-		home: unreadNotificationsCount > 0 ? unreadNotificationsCount : void 0,
-		inquiries: openInquiriesCount > 0 ? openInquiriesCount : void 0,
-		students: pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0,
-		grades: pendingObjectionsCount > 0 ? pendingObjectionsCount : void 0
-	}), [
+	const sectionBadges = (0, useMemo)(() => {
+		const homeTotal = unreadNotificationsCount + openInquiriesCount;
+		return {
+			home: homeTotal > 0 ? homeTotal : void 0,
+			students: pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0,
+			grades: pendingObjectionsCount > 0 ? pendingObjectionsCount : void 0
+		};
+	}, [
 		openInquiriesCount,
 		pendingAccountRequestsCount,
 		pendingObjectionsCount,
@@ -722,8 +729,10 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	const roleLabel = isOwner ? "المدير" : isTeacher ? "الأستاذ (مدرس مادة)" : "معاون المدير (صلاحيات مخصصة)";
 	const activeSectionMeta = MAIN_SECTION_META[activeSection];
 	const activeSubLabel = (0, useMemo)(() => {
-		if (activeSection === "home") return isTeacher ? "نشر ومتابعة التبليغات ضمن صفوفي" : "المنشورات والتبليغات الموجهة";
-		if (activeSection === "inquiries") return isTeacher ? "رسائل واستفسارات طلبتي" : "رسائل واستفسارات الطلبة للإدارة";
+		if (activeSection === "home") {
+			if (homeSubTab === "communication") return isTeacher ? "التواصل والاستفسارات مع طلبتي" : "التواصل واستفسارات الطلبة";
+			return isTeacher ? "نشر ومتابعة التبليغات ضمن صفوفي" : "المنشورات والتبليغات الموجهة";
+		}
 		if (activeSection === "administration") {
 			if (showOverviewSummary) return "ملخص النظام وسجل العمليات";
 			return ADMINISTRATION_SUBSECTION_META[adminSubTab]?.label ?? "";
@@ -746,6 +755,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		activeSection,
 		adminSubTab,
 		gradesSubTab,
+		homeSubTab,
 		isTeacher,
 		showOverviewSummary,
 		studentsSubTab
@@ -1194,6 +1204,13 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								initialSubTab: studentsSubTab,
 								pendingAccountRequestsCount,
 								onPendingAccountRequestsChange: setPendingAccountRequestsCount,
+								onStudentDeleted: (deletedStudent) => {
+									setStudents((prev) => prev.filter((s) => s.id !== deletedStudent.id));
+									setStats((prev) => prev ? {
+										...prev,
+										totalStudents: Math.max(0, prev.totalStudents - 1)
+									} : prev);
+								},
 								onChanged: handleDataChanged
 							}),
 							activeSection === "grades" && canAccessMainSection(admin, "grades") && /* @__PURE__ */ _jsx(GradesHubTab, {
@@ -1226,29 +1243,48 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								syncVersion,
 								onChanged: handleDataChanged
 							}),
-							activeSection === "home" && canAccessMainSection(admin, "home") && /* @__PURE__ */ _jsx(HomeFeedSection, {
+							activeSection === "home" && canAccessMainSection(admin, "home") && (homeSubTab === "communication" ? /* @__PURE__ */ _jsxs("div", {
+								className: "space-y-3",
+								children: [/* @__PURE__ */ _jsxs("div", {
+									className: "flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2.5 shadow-2xs",
+									children: [/* @__PURE__ */ _jsxs("button", {
+										type: "button",
+										"data-testid": "home-communication-back",
+										onClick: () => setHomeSubTab("feed"),
+										className: "min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-[#0B1F3A] hover:text-white text-[#0B1F3A] dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap",
+										children: [/* @__PURE__ */ _jsx(ArrowRight, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ _jsx("span", { children: "العودة إلى الرئيسية" })]
+									}), /* @__PURE__ */ _jsxs("div", {
+										className: "inline-flex items-center gap-2 text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100",
+										children: [/* @__PURE__ */ _jsx(MessageSquare, { className: "w-4 h-4 text-[#1E4E8C] dark:text-[#C59B27]" }), /* @__PURE__ */ _jsx("span", { children: "التواصل والاستفسارات" })]
+									})]
+								}), /* @__PURE__ */ _jsx(PrivateInquiryCenter, {
+									viewerRole: admin.role,
+									viewerName: admin.fullName,
+									viewerUsername: admin.username,
+									viewerAssignments: admin.assignments,
+									settings,
+									students,
+									classes,
+									sections,
+									subjects,
+									weeklySchedules,
+									readOnly: isArchivedTeacherView,
+									onOpenCountChanged: setOpenInquiriesCount
+								})]
+							}) : /* @__PURE__ */ _jsx(HomeFeedSection, {
 								actor: homeFeedActor,
 								settings,
 								classes,
 								sections,
 								weeklySchedules,
 								initialAnnouncements: announcements,
-								readOnly: isArchivedTeacherView
-							}),
-							activeSection === "inquiries" && canAccessMainSection(admin, "inquiries") && /* @__PURE__ */ _jsx(PrivateInquiryCenter, {
-								viewerRole: admin.role,
-								viewerName: admin.fullName,
-								viewerUsername: admin.username,
-								viewerAssignments: admin.assignments,
-								settings,
-								students,
-								classes,
-								sections,
-								subjects,
-								weeklySchedules,
 								readOnly: isArchivedTeacherView,
-								onOpenCountChanged: setOpenInquiriesCount
-							})
+								communicationTab: {
+									label: "التواصل",
+									badgeCount: openInquiriesCount,
+									onOpen: () => setHomeSubTab("communication")
+								}
+							}))
 						]
 					})
 				]

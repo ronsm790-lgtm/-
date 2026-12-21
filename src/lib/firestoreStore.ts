@@ -1866,7 +1866,8 @@ export async function upsertStudentDocInFirestore(params: {
 
 export async function deleteStudentCascadeFromFirestore(
   inquiryCode: string,
-  academicYearId?: number
+  academicYearId?: number,
+  studentNumericId?: number
 ): Promise<void> {
   const code = normalizeNationalId(inquiryCode);
   if (!code) return;
@@ -1876,17 +1877,50 @@ export async function deleteStudentCascadeFromFirestore(
   const targetCompositeId = academicYearId
     ? buildStudentCompositeDocId(code, yearObj?.name, academicYearId)
     : code;
+  const safeCode = sanitizeDocIdSegment(code, 'student');
 
-  await deleteDoc(doc(db, 'students', targetCompositeId)).catch(() => {});
-  if (targetCompositeId !== code) {
-    const legacySnap = await resilientGetDoc(doc(db, 'students', code)).catch(() => null);
-    if (
-      legacySnap?.exists() &&
-      (!academicYearId ||
-        Number((legacySnap.data() as Record<string, unknown>)?.academicYearId || 1) === academicYearId)
-    ) {
-      await deleteDoc(legacySnap.ref).catch(() => {});
+  const matchesYear = (data: Record<string, unknown>) =>
+    !academicYearId || Number(data.academicYearId || 1) === academicYearId;
+
+  const candidateDocRefs = new Map<string, ReturnType<typeof doc>>();
+  candidateDocRefs.set(targetCompositeId, doc(db, 'students', targetCompositeId));
+  if (academicYearId) {
+    const altYearDocId = `${safeCode}_y${academicYearId}`;
+    candidateDocRefs.set(altYearDocId, doc(db, 'students', altYearDocId));
+  }
+
+  const [byInquirySnap, byNationalSnap, legacySnap] = await Promise.all([
+    resilientGetDocs(query(collection(db, 'students'), where('inquiryCode', '==', code))).catch(() => null),
+    resilientGetDocs(query(collection(db, 'students'), where('nationalId', '==', code))).catch(() => null),
+    targetCompositeId !== code
+      ? resilientGetDoc(doc(db, 'students', code)).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const deletedStudentDocIds: string[] = [];
+  for (const snap of [byInquirySnap, byNationalSnap]) {
+    snap?.docs.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const docCode = normalizeNationalId(String(data.inquiryCode || data.nationalId || ''));
+      const docNumId = Number(data.id || 0);
+      if (
+        matchesYear(data) &&
+        (docCode === code || (studentNumericId && docNumId === studentNumericId))
+      ) {
+        candidateDocRefs.set(d.id, d.ref);
+      }
+    });
+  }
+  if (legacySnap?.exists()) {
+    const legacyData = legacySnap.data() as Record<string, unknown>;
+    if (matchesYear(legacyData)) {
+      candidateDocRefs.set(legacySnap.id, legacySnap.ref);
     }
+  }
+
+  for (const [docId, ref] of candidateDocRefs.entries()) {
+    await deleteDoc(ref);
+    deletedStudentDocIds.push(docId);
   }
 
   const [gradesSnap, dailySnap, objSnap] = await Promise.all([
@@ -1894,9 +1928,6 @@ export async function deleteStudentCascadeFromFirestore(
     resilientGetDocs(query(collection(db, 'attendance'), where('inquiryCode', '==', code))),
     resilientGetDocs(query(collection(db, 'objections'), where('inquiryCode', '==', code))),
   ]);
-
-  const matchesYear = (data: Record<string, unknown>) =>
-    !academicYearId || Number(data.academicYearId || 1) === academicYearId;
 
   const matchingGrades = gradesSnap ? gradesSnap.docs.filter((d) => matchesYear(d.data())) : [];
   const matchingDaily = dailySnap ? dailySnap.docs.filter((d) => matchesYear(d.data())) : [];
@@ -1947,19 +1978,22 @@ export async function deleteStudentCascadeFromFirestore(
   if (cachedStudents) {
     setLocalBucket(
       'all_students_v1',
-      cachedStudents.filter((s) =>
-        academicYearId
+      cachedStudents.filter((s) => {
+        if (studentNumericId && s.id === studentNumericId && (!academicYearId || s.academicYearId === academicYearId)) {
+          return false;
+        }
+        return academicYearId
           ? buildStudentYearMapKey(s.academicYearId, s.inquiryCode) !==
-            buildStudentYearMapKey(academicYearId, code)
-          : normalizeNationalId(s.inquiryCode) !== code
-      )
+              buildStudentYearMapKey(academicYearId, code)
+          : normalizeNationalId(s.inquiryCode) !== code;
+      })
     );
   }
   const studentTombstone = academicYearId
     ? buildStudentYearMapKey(academicYearId, code)
     : code;
   await bumpSyncMetaSections(['students', 'grades', 'attendance'], {
-    students: [studentTombstone, targetCompositeId],
+    students: Array.from(new Set([studentTombstone, targetCompositeId, ...deletedStudentDocIds])),
     grades: deletedGradeIds,
     attendance: [...deletedDailyIds, ...deletedDirectIds],
   }).catch(() => {});

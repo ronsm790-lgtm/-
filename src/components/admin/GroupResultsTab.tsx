@@ -22,7 +22,10 @@ import {
   exportElementsAsPngFiles,
   printElementsAsImages,
 } from '../../lib/exportImage.ts';
-import { resolveGroupRosterAccessForAdmin } from '../../lib/gradeRules.ts';
+import {
+  resolveGroupRosterAccessForAdmin,
+  resolveGroupRosterColumnWidths,
+} from '../../lib/gradeRules.ts';
 import type {
   AdminUser,
   AllPublishedReportCard,
@@ -903,20 +906,8 @@ export function GroupResultsTab({
             <div className="print-sheet-wrapper pb-2 space-y-6 print:space-y-0">
               {rosterPages.map((pageRows, pageIdx) => {
                 const colCount = roster.subjects.length;
-                const nameColClass =
-                  colCount >= 9
-                    ? 'w-[114px]'
-                    : colCount >= 5
-                      ? 'w-[138px]'
-                      : 'w-[162px]';
-                const scoreColClass =
-                  colCount === 1
-                    ? 'w-[76px]'
-                    : colCount <= 4
-                      ? 'w-[64px]'
-                      : colCount <= 8
-                        ? 'w-[50px]'
-                        : 'w-[44px]';
+                const { seqColClass, nameColClass, scoreColClass, tableSizeClass } =
+                  resolveGroupRosterColumnWidths(colCount);
                 const examTitle = roster.examLabel || roster.examName;
                 return (
                   <ResponsiveSheetFrame key={pageIdx}>
@@ -925,11 +916,11 @@ export function GroupResultsTab({
                         pageRefs.current[pageIdx] = el;
                       }}
                       dir="rtl"
-                      className={`print-a4-root print-dense-sheet group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-2.5 py-2 print:px-[2.5mm] print:py-[2mm] flex flex-col justify-between shadow-md ${
+                      className={`print-a4-root print-dense-sheet group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-4 py-3 print:px-[3.5mm] print:py-[3mm] flex flex-col justify-between shadow-md ${
                         pageIdx < rosterPages.length - 1 ? 'print-page-break print:break-after-page' : ''
                       }`}
                     >
-                      <div className="w-full space-y-1 print:space-y-0.5">
+                      <div className="w-full space-y-1.5 print:space-y-1">
                         <OfficialSheetHeader
                           density="roster"
                           republicHeader={roster.republicHeader}
@@ -969,26 +960,22 @@ export function GroupResultsTab({
                           </h2>
                         </div>
 
-                        <div className="w-full flex justify-center">
+                        <div className="w-full">
                           <table
-                            className={`w-auto max-w-full mx-auto table-fixed border-collapse text-center leading-[1.15] print:leading-[1.1] ${
-                              colCount >= 8
-                                ? 'text-[9px] print:text-[8.5px]'
-                                : 'text-[10px] print:text-[9.5px]'
-                            }`}
+                            className={`w-full table-fixed border-collapse text-center leading-[1.2] print:leading-[1.12] ${tableSizeClass}`}
                           >
                             <thead>
                               <tr className="bg-[#E5E7EB] text-black">
-                                <th className="print-dense-text border border-black text-center align-middle font-bold w-[24px] px-0.5 py-1.5 print:py-1">
+                                <th className={`print-dense-text border border-black text-center align-middle font-bold ${seqColClass} px-0.5 py-1.5 print:py-1`}>
                                   ت
                                 </th>
-                                <th className={`print-dense-text border border-black text-center align-middle font-bold ${nameColClass} px-1 py-1.5 print:py-1`}>
+                                <th className={`print-dense-text border border-black text-center align-middle font-bold ${nameColClass} px-1.5 py-1.5 print:py-1`}>
                                   اسم الطالب
                                 </th>
                                 {roster.subjects.map((sub) => (
                                   <th
                                     key={sub.id}
-                                    className={`print-dense-text border border-black text-center align-middle font-bold ${scoreColClass} px-0.5 py-1.5 print:py-1 print:px-[1px] break-words`}
+                                    className={`print-dense-text border border-black text-center align-middle font-bold ${scoreColClass} py-1.5 print:py-1 break-words`}
                                   >
                                     {sub.name}
                                   </th>

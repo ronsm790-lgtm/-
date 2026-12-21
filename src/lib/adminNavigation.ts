@@ -2,7 +2,6 @@ import type { AdminPermissions, AdminUser } from '../types/school.ts';
 
 export type MainAdminSectionKey =
   | 'home'
-  | 'inquiries'
   | 'attendance'
   | 'grades'
   | 'students'
@@ -43,7 +42,6 @@ export interface AdminSubsectionMeta {
 
 export const MAIN_SECTIONS_ORDER: MainAdminSectionKey[] = [
   'home',
-  'inquiries',
   'attendance',
   'grades',
   'students',
@@ -55,13 +53,7 @@ export const MAIN_SECTION_META: Record<MainAdminSectionKey, MainSectionMeta> = {
     id: 'home',
     label: 'الصفحة الرئيسية',
     shortLabel: 'الرئيسية',
-    description: 'المنشورات والتبليغات المدرسية الموجهة مع النشر والمرفقات',
-  },
-  inquiries: {
-    id: 'inquiries',
-    label: 'الاستفسارات',
-    shortLabel: 'الاستفسارات',
-    description: 'الرسائل والاستفسارات الخاصة مع الطلبة والرد عليها',
+    description: 'المنشورات والتبليغات المدرسية الموجهة وقسم التواصل والاستفسارات',
   },
   administration: {
     id: 'administration',
@@ -212,13 +204,12 @@ export function canAccessMainSection(
         hasPerm(admin, 'manageImportExport')
       );
     }
-    return section === 'home' || section === 'inquiries' || section === 'administration';
+    return section === 'home' || section === 'administration';
   }
 
   // Supervisor RBAC
   switch (section) {
     case 'home':
-    case 'inquiries':
       return true;
     case 'administration':
       return getVisibleAdminSubsections(admin).length > 0;
@@ -263,8 +254,11 @@ export function getDefaultAdminSubsection(
   return visible[0]?.id ?? 'general_settings';
 }
 
+export type HomeSubSectionKey = 'feed' | 'communication';
+
 export interface ResolvedAdminDestination {
   section: MainAdminSectionKey;
+  homeSub?: HomeSubSectionKey;
   adminSub?: AdministrationSubSectionKey;
   studentsSub?: StudentsSubSectionKey;
   gradesSub?: GradesSubSectionKey;
@@ -273,7 +267,7 @@ export interface ResolvedAdminDestination {
 
 /**
  * Resolves any internal, overview shortcut, or notification navigation target
- * cleanly into the 6-section + 6-administration-subsection navigation structure,
+ * cleanly into the 5-section + 7-administration-subsection navigation structure,
  * while strictly enforcing RBAC permissions.
  */
 export function resolveAdminNavigationTarget(
@@ -309,7 +303,7 @@ export function resolveAdminNavigationTarget(
     case 'inquiries':
     case 'support':
     case 'communications:inquiries':
-      return trySection({ section: 'inquiries' });
+      return trySection({ section: 'home', homeSub: 'communication' });
 
     case 'administration':
       return trySection({

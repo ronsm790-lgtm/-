@@ -88,7 +88,6 @@ test('archived year permissions enforce strict read-only and limit student tabs 
   assert.equal(studentCurrent.canViewDailyEvaluation, true);
   assert.deepEqual(studentCurrent.allowedStudentTabs, [
     'home',
-    'inquiries',
     'attendance',
     'grades',
     'schedules',

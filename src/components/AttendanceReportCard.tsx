@@ -518,7 +518,7 @@ export function AttendanceRosterSheet({
     <div
       ref={sheetRef}
       dir="rtl"
-      className={`print-a4-root print-dense-sheet group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-3 py-3 print:px-[3mm] print:py-[2.5mm] flex flex-col justify-between shadow-md ${
+      className={`print-a4-root print-dense-sheet group-print-sheet a4-portrait-sheet mx-auto border-2 border-black bg-white text-black px-4 py-3 print:px-[3.5mm] print:py-[3mm] flex flex-col justify-between shadow-md ${
         pageIdx < totalPages - 1 ? 'print-page-break print:break-after-page' : ''
       }`}
     >
@@ -556,37 +556,37 @@ export function AttendanceRosterSheet({
         </div>
 
         <div className="w-full">
-          <table className="w-full table-fixed border-collapse text-center text-[7.8px] leading-[1.2]">
+          <table className="w-full table-fixed border-collapse text-center text-[8.2px] leading-[1.2]">
             <thead>
               <tr className="bg-[#E5E7EB] text-black">
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[20px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[3.5%] py-1 px-0.5">
                   ت
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[120px] py-1 px-1">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[20%] py-1 px-1">
                   اسم الطالب
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[60px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[10%] py-1 px-0.5">
                   رقم الهوية
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[70px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[11.5%] py-1 px-0.5">
                   الصف والشعبة
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[38px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[6.5%] py-1 px-0.5">
                   أيام كاملة
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[46px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[8%] py-1 px-0.5">
                   دروس دون يوم
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[72px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[12%] py-1 px-0.5">
                   الغياب المحتسب
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[52px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[8.5%] py-1 px-0.5">
                   الإجازات
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[78px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[13%] py-1 px-0.5">
                   حالة الإنذار
                 </th>
-                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[42px] py-1 px-0.5">
+                <th className="print-dense-text-xs border border-black text-center align-middle font-bold w-[7%] py-1 px-0.5">
                   حالة النشر
                 </th>
               </tr>

@@ -17,6 +17,7 @@ import {
   parseMinisterialDecisionText,
   parseRequestedRosterExamIds,
   resolveGroupRosterAccessForAdmin,
+  resolveGroupRosterColumnWidths,
   resolveStatusOnGradeEdit,
   roundIraqiHalfUp,
   sortStudentsAlphabetically,
@@ -1279,6 +1280,25 @@ test('Grade 6 ministerial card with allowEmptyCard preserves all ministerial sub
     ['التربية الإسلامية', 'اللغة العربية', 'الفيزياء', 'التربية الفنية']
   );
   assert.equal(allEmpty.iraqiRows.every((r) => r.sem1Month1 === null), true);
+});
+
+test('resolveGroupRosterColumnWidths adapts name & sequence column proportions flexibly across column counts', () => {
+  const singleCol = resolveGroupRosterColumnWidths(1);
+  assert.equal(singleCol.seqColClass, 'w-[34px]');
+  assert.equal(singleCol.nameColClass, 'w-[54%]');
+
+  const twoCols = resolveGroupRosterColumnWidths(2);
+  assert.equal(twoCols.nameColClass, 'w-[44%]');
+
+  const fourCols = resolveGroupRosterColumnWidths(4);
+  assert.equal(fourCols.nameColClass, 'w-[34%]');
+
+  const sixCols = resolveGroupRosterColumnWidths(6);
+  assert.equal(sixCols.nameColClass, 'w-[24%]');
+
+  const tenCols = resolveGroupRosterColumnWidths(10);
+  assert.equal(tenCols.seqColClass, 'w-[28px]');
+  assert.equal(tenCols.nameColClass, 'w-[19%]');
 });
 
 
