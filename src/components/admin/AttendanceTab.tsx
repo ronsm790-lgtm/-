@@ -27,6 +27,7 @@ import {
 import { apiDownload, apiFetch } from '../../lib/api.ts';
 import {
   ATTENDANCE_REASON_PRESETS,
+  buildPublicAttendanceReport,
   computeCombinedAbsenceTotals,
   formatAbsenceDurationArabic,
   getArabicDayName,
@@ -242,6 +243,17 @@ export function AttendanceTab({
   useEffect(() => {
     setSectionId('all');
   }, [classId]);
+
+  useEffect(() => {
+    if (!selectedStudentReport) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedStudentReport(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedStudentReport]);
 
   const loadConfig = useCallback(async () => {
     try {
@@ -914,15 +926,42 @@ export function AttendanceTab({
     }
   };
 
-  const handleOpenStudentReport = async (studentId: number) => {
+  const handleOpenStudentReport = async (studentId: number, inquiryCode?: string) => {
     setLoadingStudentReport(true);
     setFeedback(null);
     try {
-      const qs = selectedYearId ? `?yearId=${selectedYearId}` : '';
-      const res = await apiFetch<{ report: PublicAttendanceReport }>(
-        `/api/admin/attendance/student/${studentId}${qs}`
-      );
-      setSelectedStudentReport(res.report);
+      const params = new URLSearchParams();
+      if (selectedYearId) params.set('yearId', String(selectedYearId));
+      if (inquiryCode?.trim()) params.set('inquiryCode', inquiryCode.trim());
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const res = await apiFetch<{
+        report?: PublicAttendanceReport;
+        config?: AttendanceConfig;
+        summary?: StudentAttendanceSummary;
+      }>(`/api/admin/attendance/student/${studentId}${qs}`);
+
+      const resolvedReport =
+        res.report ??
+        (res.summary
+          ? buildPublicAttendanceReport({
+              settings,
+              academicYear: selectedYear?.name || settings.academicYear,
+              student: {
+                fullName: res.summary.fullName,
+                inquiryCode: res.summary.inquiryCode,
+                className: res.summary.className,
+                sectionName: res.summary.sectionName,
+              },
+              config: res.config ?? config,
+              summary: res.summary,
+            })
+          : null);
+
+      if (!resolvedReport) {
+        setFeedback({ type: 'error', message: 'تعذر تجهيز سجل الغيابات الفردي للطالب.' });
+        return;
+      }
+      setSelectedStudentReport(resolvedReport);
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل بطاقة الطالب.' });
     } finally {
@@ -1163,35 +1202,55 @@ export function AttendanceTab({
         </div>
       )}
 
-      {/* Selected Student Individual Card Preview (accessible from Daily & Summary) */}
+      {/* Selected Student Attendance Page Overlay (Identical to Student Portal Attendance Page) */}
       {loadingStudentReport && (
-        <div className="no-print bg-white border border-slate-200 rounded-xl p-6 text-center text-sm text-slate-600">
-          جاري تجهيز بطاقة الغياب التفصيلية للطالب...
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl px-6 py-5 shadow-xl text-center text-sm font-bold text-[#0B1F3A]">
+            جاري تجهيز صفحة سجل الغيابات للطالب...
+          </div>
         </div>
       )}
 
       {selectedStudentReport && (
-        <div className="bg-slate-50 border border-[#0B1F3A] rounded-2xl p-4 sm:p-6 space-y-4">
-          <div className="no-print flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <SectionIconBadge icon={IdCard} tone="navy" size="sm" />
-              <h3 className="font-display text-base font-extrabold text-[#0B1F3A] m-0">
-                معاينة بطاقة الطالب الفردية للطباعة
-              </h3>
+        <div
+          className="fixed inset-0 z-50 bg-slate-100/95 dark:bg-slate-950/90 backdrop-blur-[2px] overflow-y-auto p-3 sm:p-6 print:static print:bg-white print:p-0 print:overflow-visible"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`سجل غيابات الطالب ${selectedStudentReport.student.fullName}`}
+          data-testid="admin-student-attendance-modal"
+          dir="rtl"
+        >
+          <div className="max-w-7xl mx-auto space-y-4 print:max-w-none print:space-y-0">
+            <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <SectionIconBadge icon={IdCard} tone="navy" size="sm" />
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white m-0 truncate">
+                    سجل الغيابات والإنذارات — {selectedStudentReport.student.fullName}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 m-0 truncate">
+                    {selectedStudentReport.student.className} ({selectedStudentReport.student.sectionName}) · رقم الهوية{' '}
+                    <span className="font-mono tabular-nums">{selectedStudentReport.student.inquiryCode}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="close-student-attendance-modal"
+                onClick={() => setSelectedStudentReport(null)}
+                className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-bold text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] rounded-xl cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+                <span>العودة إلى سجل الغيابات</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedStudentReport(null)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 border border-slate-300 rounded-lg cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-              <span>إغلاق المعاينة</span>
-            </button>
+
+            <AttendanceReportCard report={selectedStudentReport} />
           </div>
-          <AttendanceReportCard
-            report={selectedStudentReport}
-            onReset={() => setSelectedStudentReport(null)}
-          />
         </div>
       )}
 
@@ -1665,9 +1724,10 @@ export function AttendanceTab({
                               </button>
                               <button
                                 type="button"
+                                data-testid={`open-student-attendance-btn-${row.studentId}`}
                                 title="سجل الغياب الفردي للطالب"
                                 aria-label={`عرض سجل الغياب للطالب ${row.fullName}`}
-                                onClick={() => void handleOpenStudentReport(row.studentId)}
+                                onClick={() => void handleOpenStudentReport(row.studentId, row.inquiryCode)}
                                 className="px-2 py-1 text-[11px] font-bold rounded bg-slate-100 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 cursor-pointer transition-colors inline-flex items-center gap-1"
                               >
                                 <Eye className="w-3 h-3" />
@@ -2131,24 +2191,36 @@ export function AttendanceTab({
                             )}
                           </td>
                           <td className="p-2">
-                            {canEdit && (
+                            <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
-                                title="تصفير السجل المباشر"
-                                aria-label={`تصفير السجل المباشر للطالب ${row.fullName}`}
-                                onClick={() =>
-                                  updateDirectField(row.studentId, {
-                                    fullAbsentDays: 0,
-                                    absentLessons: 0,
-                                    leaveDays: 0,
-                                    notes: '',
-                                  })
-                                }
-                                className="inline-flex items-center justify-center p-1.5 text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
+                                title="سجل الغياب الفردي للطالب"
+                                aria-label={`عرض سجل الغياب للطالب ${row.fullName}`}
+                                onClick={() => void handleOpenStudentReport(row.studentId, row.inquiryCode)}
+                                className="px-2 py-1 text-[11px] font-bold rounded bg-slate-100 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 cursor-pointer transition-colors inline-flex items-center gap-1"
                               >
-                                <RotateCcw className="w-4 h-4" />
+                                <Eye className="w-3 h-3" />
+                                <span>سجل</span>
                               </button>
-                            )}
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  title="تصفير السجل المباشر"
+                                  aria-label={`تصفير السجل المباشر للطالب ${row.fullName}`}
+                                  onClick={() =>
+                                    updateDirectField(row.studentId, {
+                                      fullAbsentDays: 0,
+                                      absentLessons: 0,
+                                      leaveDays: 0,
+                                      notes: '',
+                                    })
+                                  }
+                                  className="inline-flex items-center justify-center p-1.5 text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
+                                >
+                                  <RotateCcw className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2510,7 +2582,7 @@ export function AttendanceTab({
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => void handleOpenStudentReport(sum.studentId)}
+                              onClick={() => void handleOpenStudentReport(sum.studentId, sum.inquiryCode)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white rounded-lg cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />

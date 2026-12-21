@@ -10,6 +10,8 @@ import type {
   AttendanceWarningLevel,
   DirectAttendanceImportNormalizedRow,
   ImportRowPreview,
+  PublicAttendanceReport,
+  SchoolSettings,
   Student,
   StudentAttendanceSummary,
 } from '../types/school.ts';
@@ -391,6 +393,36 @@ export function computeStudentAttendanceSummary(
     publishedDaysCount,
     draftDaysCount,
     days,
+  };
+}
+
+export function buildPublicAttendanceReport(params: {
+  settings: Pick<
+    SchoolSettings,
+    'schoolName' | 'republicHeader' | 'ministryHeader' | 'directorate' | 'footerText' | 'emblemUrl'
+  >;
+  academicYear: string;
+  student: Pick<Student, 'fullName' | 'inquiryCode' | 'className' | 'sectionName'>;
+  config: AttendanceConfig;
+  summary: StudentAttendanceSummary;
+}): PublicAttendanceReport {
+  const { settings, academicYear, student, config, summary } = params;
+  return {
+    schoolName: settings.schoolName,
+    republicHeader: settings.republicHeader,
+    ministryHeader: settings.ministryHeader,
+    directorate: settings.directorate,
+    academicYear,
+    footerText: settings.footerText,
+    emblemUrl: settings.emblemUrl,
+    student: {
+      fullName: student.fullName,
+      inquiryCode: student.inquiryCode,
+      className: student.className || '',
+      sectionName: student.sectionName || '',
+    },
+    config,
+    summary,
   };
 }
 

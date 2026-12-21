@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildPublicAttendanceReport,
   computeStudentAttendanceSummary,
   formatAbsenceDurationArabic,
   getArabicDayName,
@@ -299,5 +300,42 @@ test('validateDirectAttendanceImportRows parses direct days/lessons & validates 
     notes: 'غيابات سابقة',
   });
   assert.equal(res.rows[1].valid, false);
+});
+
+test('buildPublicAttendanceReport produces complete PublicAttendanceReport for both student portal and admin view', () => {
+  const summary = computeStudentAttendanceSummary(sampleStudent, [], baseConfig, {
+    academicYearId: 1,
+    studentId: 10,
+    fullAbsentDays: 3,
+    absentLessons: 5,
+    leaveDays: 1,
+    notes: 'تأخر متكرر',
+    publishStatus: 'published',
+  });
+
+  const report = buildPublicAttendanceReport({
+    settings: {
+      schoolName: 'إعدادية المنتظر للبنين',
+      republicHeader: 'جمهورية العراق',
+      ministryHeader: 'وزارة التربية',
+      directorate: 'المديرية العامة لتربية واسط',
+      footerText: 'التوثيق الرسمي',
+      emblemUrl: '/logo.png',
+    },
+    academicYear: '2026-2027',
+    student: sampleStudent,
+    config: baseConfig,
+    summary,
+  });
+
+  assert.equal(report.schoolName, 'إعدادية المنتظر للبنين');
+  assert.equal(report.academicYear, '2026-2027');
+  assert.equal(report.student.fullName, 'حيدر علي حسين الكعبي');
+  assert.equal(report.student.inquiryCode, '2026101');
+  assert.equal(report.student.className, 'السادس العلمي');
+  assert.equal(report.student.sectionName, 'أ');
+  assert.equal(report.summary.effectiveAbsentDays, 4);
+  assert.equal(report.summary.remainingAbsentLessons, 1);
+  assert.equal(report.config.warning1Days, 7);
 });
 

@@ -112,6 +112,7 @@ import {
 import { bumpSyncMetaSection } from './syncMetaService.ts';
 import { exportFullSchoolSnapshotObject, generateDownloadBlobFromFirestore } from './firestoreXlsx.ts';
 import {
+  buildPublicAttendanceReport,
   computeStudentAttendanceSummary,
   normalizeAttendanceConfig,
   validateAttendanceImportRows,
@@ -588,23 +589,13 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
     return {
       yearId,
-      report: {
-        schoolName: settings.schoolName,
-        republicHeader: settings.republicHeader,
-        ministryHeader: settings.ministryHeader,
-        directorate: settings.directorate,
+      report: buildPublicAttendanceReport({
+        settings,
         academicYear: yearObj.name,
-        footerText: settings.footerText,
-        emblemUrl: settings.emblemUrl,
-        student: {
-          fullName: student.fullName,
-          inquiryCode: student.inquiryCode,
-          className: student.className || '',
-          sectionName: student.sectionName || '',
-        },
+        student,
         config: cfg,
         summary,
-      },
+      }),
     } as T;
   }
 
@@ -4671,13 +4662,24 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     return { config: cfg, summaries: allSummaries, stats } as T;
   }
 
-  const attStuMatch = path.match(/^\/api\/admin\/attendance\/student\/(\d+)$/);
+  const attStuMatch = path.match(/^\/api\/admin\/attendance\/student\/([^/]+)$/);
   if (attStuMatch && method === 'GET') {
     assertManager(admin);
-    const stuId = Number(attStuMatch[1]);
-    const structure = await loadSchoolStructure();
+    const rawStuParam = decodeURIComponent(attStuMatch[1]);
+    const stuId = Number(rawStuParam);
+    const hintCode = cleanCodeString(qs.get('inquiryCode'));
+    const [structure, settings] = await Promise.all([
+      loadSchoolStructure(),
+      loadSchoolSettings(),
+    ]);
     const yearObj = resolveYearFromStructure(structure, qs.get('yearId'));
-    const student = await findStudentByInquiryCodeOrId(stuId, yearObj.id, structure);
+    const student =
+      (hintCode ? await findStudentByInquiryCodeOrId(hintCode, yearObj.id, structure) : null) ??
+      (await findStudentByInquiryCodeOrId(
+        Number.isFinite(stuId) ? stuId : rawStuParam,
+        yearObj.id,
+        structure
+      ));
     if (!student) throw new ApiError('الطالب غير موجود.', 404);
     const cfg = normalizeAttendanceConfig(yearObj as any);
     const stuMap = new Map([[student.inquiryCode, student]]);
@@ -4691,7 +4693,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       cfg,
       directAll.find((r) => r.studentId === student.id) ?? null
     );
-    return { config: cfg, summary } as T;
+    const report = buildPublicAttendanceReport({
+      settings,
+      academicYear: yearObj.name,
+      student,
+      config: cfg,
+      summary,
+    });
+    return { config: cfg, summary, report } as T;
   }
 
   if (path === '/api/admin/attendance/publish' && method === 'POST') {
