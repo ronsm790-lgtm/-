@@ -8,8 +8,6 @@ import { Navbar } from './components/Navbar.tsx';
 import { PublicPortal } from './components/PublicPortal.tsx';
 import { OfflineStatusPill } from './components/PwaStatusAndInstall.tsx';
 import { StudentDashboard } from './components/StudentDashboard.tsx';
-import { SkeletonKpiGrid } from './components/ui/Skeleton.tsx';
-import { ToastProvider } from './components/ui/ToastProvider.tsx';
 import { AppearanceProvider, useAppearance } from './lib/appearanceContext.tsx';
 import { PrintSettingsProvider } from './lib/printSettingsContext.tsx';
 import {
@@ -415,11 +413,8 @@ function AppShell() {
           />
 
           {bootLoading && !isStudentSuperAppActive ? (
-            <div className="flex-1 max-w-5xl w-full mx-auto p-6 sm:p-10 space-y-5">
-              <SkeletonKpiGrid count={4} />
-              <div className="ui-card p-6 text-center text-sm font-semibold text-slate-500">
-                جاري تهيئة البوابة المدرسية...
-              </div>
+            <div className="flex-1 flex items-center justify-center p-10 text-sm text-slate-500">
+              جاري تهيئة البوابة المدرسية...
             </div>
           ) : view === 'login' && !admin ? (
             <AdminLogin
@@ -504,9 +499,7 @@ function AppShell() {
 export default function App() {
   return (
     <AppearanceProvider>
-      <ToastProvider>
-        <AppShell />
-      </ToastProvider>
+      <AppShell />
     </AppearanceProvider>
   );
 }

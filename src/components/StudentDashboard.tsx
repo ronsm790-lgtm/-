@@ -90,7 +90,6 @@ import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 import { PrivateInquiryCenter } from './PrivateInquiryCenter.tsx';
 import { StudentDailyEvaluationPanel } from './StudentDailyEvaluationPanel.tsx';
 import { StudentSchedulesFullView } from './StudentSchedulesPanel.tsx';
-import { SlidingBottomNav } from './ui/SlidingBottomNav.tsx';
 import { useAppearance } from '../lib/appearanceContext.tsx';
 import {
   HOME_BACKGROUND_PRESETS,
@@ -1438,24 +1437,55 @@ export function StudentDashboard({
         }}
       />
 
-      {/* Sole Fixed Bottom Navigation Bar — Unified Sliding Indicator Dock */}
-      <SlidingBottomNav
-        items={navTabs.map((t) => ({
-          id: t.key,
-          label: t.label,
-          icon: t.icon,
-          badge: t.key === 'home' ? unreadNotificationsCount + unreadInquiriesCount : 0,
-        }))}
-        activeId={activeTab}
-        onSelect={(key) => {
-          setActiveTab(key);
-          if (key === 'home') {
-            setHomeSubTab('feed');
-          }
-        }}
-        ariaLabel="التنقل السفلي الثابت للطالب"
-        testId="student-bottom-nav"
-      />
+      {/* Sole Fixed Bottom Navigation Bar */}
+      <nav
+        data-testid="student-bottom-nav"
+        aria-label="التنقل السفلي الثابت للطالب"
+        className="no-print fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.08)] pb-safe"
+      >
+        <div className="max-w-5xl mx-auto grid grid-cols-5">
+          {navTabs.map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.key;
+            const badgeCount =
+              t.key === 'home' ? unreadNotificationsCount + unreadInquiriesCount : 0;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(t.key);
+                  if (t.key === 'home') {
+                    setHomeSubTab('feed');
+                  }
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-2 px-1 min-h-[58px] cursor-pointer transition-colors ${
+                  active
+                    ? 'text-[#0B1F3A] dark:text-[#F6E29D] font-extrabold'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-[#1E4E8C] dark:hover:text-slate-200 font-semibold'
+                }`}
+              >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#C59B27]"
+                  />
+                )}
+                <span className="relative">
+                  <Icon className="w-5 h-5" />
+                  {badgeCount > 0 && (
+                    <span className="absolute -top-1.5 -left-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                      {badgeCount > 99 ? '99+' : badgeCount}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[11px] leading-tight truncate max-w-full">{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </main>
   );
 }

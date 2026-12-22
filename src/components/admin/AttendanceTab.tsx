@@ -68,8 +68,6 @@ import type {
 } from '../../types/school.ts';
 import { AttendanceReportCard, AttendanceRosterSheet } from '../AttendanceReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
-import { SkeletonTableRows } from '../ui/Skeleton.tsx';
-import { TopSubTabsBar, type SubTabItem } from '../ui/TopSubTabsBar.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface AttendanceTabProps {
@@ -1070,30 +1068,55 @@ export function AttendanceTab({
 
   return (
     <div className="space-y-4">
-      {/* Sticky Horizontal Top Sub-Tabs Bar */}
-      <TopSubTabsBar
-        tabs={
-          [
-            { id: 'daily', label: 'التسجيل اليومي (6 دروس)', icon: CalendarDays },
-            { id: 'direct', label: 'الرفع المباشر', icon: Layers },
-            {
-              id: 'summary',
-              label: 'الخلاصة والإنذارات',
-              icon: ClipboardList,
-              badge: summaryStats.warnedTotalCount > 0 ? summaryStats.warnedTotalCount : undefined,
-            },
-            { id: 'settings', label: 'الضوابط والإعدادات', icon: Settings2 },
-          ] as Array<SubTabItem<'daily' | 'direct' | 'summary' | 'settings'>>
-        }
-        activeId={subTab}
-        onSelect={setSubTab}
-        ariaLabel="أقسام الغيابات والحضور"
-        testId="attendance-subtabs-bar"
-      />
-
-      <div className="no-print text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 px-1 tabular-nums">
-        النظام المعتمد: {config.lessonsPerDay} دروس · كل {config.absentLessonsToFullDay} دروس غياب = يوم ·
-        إنذار أول ({config.warning1Days}) / ثانٍ ({config.warning2Days}) / نهائي ({config.warning3Days})
+      {/* Standard Sub-Tabs Bar */}
+      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { id: 'daily', label: 'التسجيل اليومي (6 دروس)', icon: CalendarDays },
+              { id: 'direct', label: 'الرفع المباشر', icon: Layers },
+              {
+                id: 'summary',
+                label: 'الخلاصة والإنذارات',
+                icon: ClipboardList,
+                badge: summaryStats.warnedTotalCount > 0 ? summaryStats.warnedTotalCount : undefined,
+              },
+              { id: 'settings', label: 'الضوابط والإعدادات', icon: Settings2 },
+            ] as Array<{
+              id: 'daily' | 'direct' | 'summary' | 'settings';
+              label: string;
+              icon: typeof CalendarDays;
+              badge?: number;
+            }>
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = subTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSubTab(tab.id)}
+                className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#0B1F3A] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${active ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-[#E3B946]'}`} />
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && tab.badge > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1 tabular-nums">
+          النظام المعتمد: {config.lessonsPerDay} دروس · كل {config.absentLessonsToFullDay} دروس غياب = يوم ·
+          إنذار أول ({config.warning1Days}) / ثانٍ ({config.warning2Days}) / نهائي ({config.warning3Days})
+        </span>
       </div>
 
       {/* Warning Banner visible across Daily/Summary whenever students crossed warning thresholds */}
@@ -1440,15 +1463,15 @@ export function AttendanceTab({
                 </div>
               </div>
 
-              <div className="overflow-y-auto max-h-72 border border-slate-200 rounded-lg">
-                <table className="fit-table text-center text-[11px] sm:text-xs">
+              <div className="overflow-x-auto overflow-y-auto max-h-72 border border-slate-200 rounded-lg">
+                <table className="w-full text-center text-xs border-collapse">
                   <thead className="bg-slate-100">
                     <tr>
-                      <th className="p-1.5 border-b border-slate-200 w-[8%]">الصف</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[26%]">الطالب</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[24%]">اليوم والتاريخ</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[26%]">ملخص الدروس</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[16%]">الحالة</th>
+                      <th className="p-2 border-b border-slate-200">الصف</th>
+                      <th className="p-2 border-b border-slate-200">الطالب</th>
+                      <th className="p-2 border-b border-slate-200">اليوم والتاريخ</th>
+                      <th className="p-2 border-b border-slate-200">ملخص الدروس</th>
+                      <th className="p-2 border-b border-slate-200">الحالة</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1498,10 +1521,12 @@ export function AttendanceTab({
             </div>
           )}
 
-          {/* Daily Students Matrix Table — 100% Width, Zero Horizontal Scroll */}
-          <div className="ui-card overflow-hidden">
+          {/* Daily Students Matrix Table */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             {loadingDaily ? (
-              <SkeletonTableRows rows={6} cols={6} />
+              <div className="p-8 text-center text-sm text-slate-500">
+                جاري تحميل كشف الغياب اليومي...
+              </div>
             ) : filteredDailyRows.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 لا يوجد طلبة ضمن النطاق المحدد.
@@ -1575,7 +1600,7 @@ export function AttendanceTab({
                                 disabled={!canEdit}
                                 onClick={() => cycleLessonStatus(row.studentId, l.lessonNumber)}
                                 aria-label={`الدرس ${l.lessonNumber} للطالب ${row.fullName}`}
-                                className={`ui-press min-h-[42px] rounded-[10px] border flex flex-col items-center justify-center leading-none cursor-pointer disabled:opacity-60 ${btnStyle}`}
+                                className={`min-h-[42px] rounded-lg border flex flex-col items-center justify-center leading-none cursor-pointer transition-colors disabled:opacity-60 ${btnStyle}`}
                               >
                                 <span className="text-[9px] opacity-80">د{l.lessonNumber}</span>
                                 <span className="text-xs font-extrabold mt-0.5">{glyph}</span>
@@ -1596,12 +1621,12 @@ export function AttendanceTab({
                               })
                             }
                             placeholder={hasException ? 'السبب (هروب، طرد...)' : 'حضور تلقائي'}
-                            className="ui-input flex-1 min-w-0 px-2.5 text-xs text-center disabled:bg-slate-50 disabled:text-slate-400"
+                            className="min-h-[40px] flex-1 min-w-0 px-2.5 text-xs text-center rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
                           />
                           <button
                             type="button"
                             onClick={() => void handleOpenStudentReport(row.studentId, row.inquiryCode)}
-                            className="ui-press min-h-[42px] px-3 rounded-[12px] bg-slate-100 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            className="min-h-[40px] px-3 rounded-lg bg-slate-100 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
                           >
                             <Eye className="w-3.5 h-3.5" />
                             <span>سجل</span>
@@ -1620,25 +1645,21 @@ export function AttendanceTab({
                   })}
                 </div>
 
-                {/* Desktop & Tablet Full-Width Table (Zero Horizontal Scroll) */}
-                <div className="hidden md:block">
-                  <table className="fit-table text-center text-xs" data-testid="attendance-daily-table">
+                {/* Desktop & Tablet Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-center text-xs border-collapse" data-testid="attendance-daily-table">
                     <thead className="bg-[#0B1F3A] text-white">
                       <tr>
-                        <th className="py-2.5 px-1 w-[4%]">ت</th>
-                        <th className="py-2.5 px-1.5 w-[20%]">اسم الطالب والصف</th>
+                        <th className="py-2.5 px-2">ت</th>
+                        <th className="py-2.5 px-3">اسم الطالب والصف</th>
                         {lessonNumbers.map((lNum) => (
-                          <th
-                            key={lNum}
-                            style={{ width: `${Math.floor(27 / Math.max(1, lessonNumbers.length))}%` }}
-                            className="py-2.5 px-0.5"
-                          >
+                          <th key={lNum} className="py-2.5 px-1.5">
                             د{lNum}
                           </th>
                         ))}
-                        <th className="py-2.5 px-1.5 w-[15%]">السبب</th>
-                        <th className="py-2.5 px-1.5 w-[15%]">التراكمي والإنذار</th>
-                        <th className="py-2.5 px-1.5 w-[19%]">إجراءات سريعة</th>
+                        <th className="py-2.5 px-2">السبب</th>
+                        <th className="py-2.5 px-2">التراكمي والإنذار</th>
+                        <th className="py-2.5 px-2">إجراءات سريعة</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1692,7 +1713,7 @@ export function AttendanceTab({
                                           : 'حاضر'
                                     }`}
                                     title="انقر للتبديل: حاضر (ح) ← غياب (غ) ← إجازة (ج)"
-                                    className={`ui-press w-full max-w-[36px] h-9 rounded-lg border font-extrabold text-xs cursor-pointer transition-colors disabled:opacity-60 ${btnStyle}`}
+                                    className={`w-full max-w-[36px] h-9 rounded-lg border font-extrabold text-xs cursor-pointer transition-colors disabled:opacity-60 ${btnStyle}`}
                                   >
                                     {glyph}
                                   </button>
@@ -2019,17 +2040,17 @@ export function AttendanceTab({
                 </div>
               </div>
 
-              <div className="overflow-y-auto max-h-72 border border-slate-200 rounded-lg">
-                <table className="fit-table text-center text-[11px] sm:text-xs">
+              <div className="overflow-x-auto overflow-y-auto max-h-72 border border-slate-200 rounded-lg">
+                <table className="w-full text-center text-xs border-collapse">
                   <thead className="bg-slate-100">
                     <tr>
-                      <th className="p-1.5 border-b border-slate-200 w-[7%]">ت</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[23%]">الطالب</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[11%]">أيام</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[13%]">دروس</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[18%]">المحتسب</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[11%]">إجازة</th>
-                      <th className="p-1.5 border-b border-slate-200 w-[17%]">الحالة</th>
+                      <th className="p-2 border-b border-slate-200">ت</th>
+                      <th className="p-2 border-b border-slate-200">الطالب</th>
+                      <th className="p-2 border-b border-slate-200">أيام</th>
+                      <th className="p-2 border-b border-slate-200">دروس</th>
+                      <th className="p-2 border-b border-slate-200">المحتسب</th>
+                      <th className="p-2 border-b border-slate-200">إجازة</th>
+                      <th className="p-2 border-b border-slate-200">الحالة</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2082,28 +2103,30 @@ export function AttendanceTab({
             </div>
           )}
 
-          {/* Direct Entry Interactive Table — 100% Width, Zero Horizontal Scroll */}
-          <div className="ui-card overflow-hidden">
+          {/* Direct Entry Interactive Table */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             {loadingDirect ? (
-              <SkeletonTableRows rows={6} cols={6} />
+              <div className="p-8 text-center text-sm text-slate-500">
+                جاري تحميل بيانات الرفع المباشر...
+              </div>
             ) : filteredDirectRows.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 لا يوجد طلبة ضمن النطاق المحدد.
               </div>
             ) : (
-              <div>
-                <table className="fit-table text-center text-[11px] sm:text-xs" data-testid="attendance-direct-table">
+              <div className="overflow-x-auto">
+                <table className="w-full text-center text-xs border-collapse" data-testid="attendance-direct-table">
                   <thead className="bg-[#0B1F3A] text-white">
                     <tr>
-                      <th className="py-2 px-1 w-[4%]">ت</th>
-                      <th className="py-2 px-1 w-[19%]">الطالب والصف</th>
-                      <th className="py-2 px-0.5 w-[10%]">أيام</th>
-                      <th className="py-2 px-0.5 w-[10%]">دروس</th>
-                      <th className="py-2 px-0.5 w-[9%]">إجازة</th>
-                      <th className="py-2 px-1 w-[15%] hidden sm:table-cell">ملاحظات</th>
-                      <th className="py-2 px-1 w-[14%]">المحتسب</th>
-                      <th className="py-2 px-1 w-[8%] hidden sm:table-cell">النشر</th>
-                      <th className="py-2 px-1 w-[11%]">إجراء</th>
+                      <th className="py-2.5 px-2">ت</th>
+                      <th className="py-2.5 px-3">الطالب والصف</th>
+                      <th className="py-2.5 px-2">أيام</th>
+                      <th className="py-2.5 px-2">دروس</th>
+                      <th className="py-2.5 px-2">إجازة</th>
+                      <th className="py-2.5 px-2 hidden sm:table-cell">ملاحظات</th>
+                      <th className="py-2.5 px-2">المحتسب</th>
+                      <th className="py-2.5 px-2 hidden sm:table-cell">النشر</th>
+                      <th className="py-2.5 px-2">إجراء</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2558,30 +2581,32 @@ export function AttendanceTab({
             </div>
           </div>
 
-          {/* Summary Roster Interactive Table — 100% Width, Zero Horizontal Scroll */}
-          <div className="no-print ui-card overflow-hidden">
+          {/* Summary Roster Interactive Table */}
+          <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
             {loadingSummary ? (
-              <SkeletonTableRows rows={6} cols={6} />
+              <div className="p-8 text-center text-sm text-slate-500">
+                جاري تحميل خلاصة الغياب والإنذارات...
+              </div>
             ) : summaries.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 لا يوجد طلبة مطابقون للتصفية الحالية.
               </div>
             ) : (
-              <div>
-                <table className="fit-table text-center text-[11px] sm:text-xs" data-testid="attendance-summary-table">
+              <div className="overflow-x-auto">
+                <table className="w-full text-center text-xs border-collapse" data-testid="attendance-summary-table">
                   <thead className="bg-[#0B1F3A] text-white">
                     <tr>
-                      <th className="py-2 px-1 w-[4%]">ت</th>
-                      <th className="py-2 px-1 w-[17%]">اسم الطالب</th>
-                      <th className="py-2 px-1 w-[11%] hidden md:table-cell">الهوية</th>
-                      <th className="py-2 px-1 w-[11%] hidden sm:table-cell">الصف والشعبة</th>
-                      <th className="py-2 px-0.5 w-[7%]">أيام</th>
-                      <th className="py-2 px-0.5 w-[7%]">دروس</th>
-                      <th className="py-2 px-1 w-[11%]">المحتسب</th>
-                      <th className="py-2 px-1 w-[8%] hidden md:table-cell">إجازة</th>
-                      <th className="py-2 px-1 w-[9%]">الإنذار</th>
-                      <th className="py-2 px-1 w-[6%] hidden sm:table-cell">النشر</th>
-                      <th className="py-2 px-1 w-[9%]">إجراءات</th>
+                      <th className="py-2.5 px-2">ت</th>
+                      <th className="py-2.5 px-3">اسم الطالب</th>
+                      <th className="py-2.5 px-2 hidden md:table-cell">الهوية</th>
+                      <th className="py-2.5 px-2 hidden sm:table-cell">الصف والشعبة</th>
+                      <th className="py-2.5 px-2">أيام</th>
+                      <th className="py-2.5 px-2">دروس</th>
+                      <th className="py-2.5 px-2">المحتسب</th>
+                      <th className="py-2.5 px-2 hidden md:table-cell">إجازة</th>
+                      <th className="py-2.5 px-2">الإنذار</th>
+                      <th className="py-2.5 px-2 hidden sm:table-cell">النشر</th>
+                      <th className="py-2.5 px-2">إجراءات</th>
                     </tr>
                   </thead>
                   <tbody>

@@ -16,10 +16,11 @@ export type AdministrationSubSectionKey =
   | 'weekly_schedules'
   | 'exam_schedules';
 
-export type StudentsSubSectionKey = 'list' | 'requests';
+export type StudentsSubSectionKey = 'list' | 'voice' | 'requests';
 export type GradesSubSectionKey =
   | 'control'
   | 'grades'
+  | 'voice'
   | 'daily_evaluation'
   | 'group_results'
   | 'exam_seating'
@@ -345,6 +346,8 @@ export function resolveAdminNavigationTarget(
     case 'students':
     case 'students:list':
       return trySection({ section: 'students', studentsSub: 'list' });
+    case 'students:voice':
+      return trySection({ section: 'students', studentsSub: 'voice' });
     case 'students:requests':
     case 'account_requests':
       return trySection({ section: 'students', studentsSub: 'requests' });
@@ -356,6 +359,8 @@ export function resolveAdminNavigationTarget(
     case 'grades:grades':
     case 'grades_hub':
       return trySection({ section: 'grades', gradesSub: 'grades' });
+    case 'grades:voice':
+      return trySection({ section: 'grades', gradesSub: 'voice' });
     case 'daily_evaluation':
     case 'grades:daily_evaluation':
       return trySection({ section: 'grades', gradesSub: 'daily_evaluation' });

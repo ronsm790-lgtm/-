@@ -2890,21 +2890,21 @@ export function GradesTab({
                 })}
               </div>
 
-              {/* Desktop / Tablet Full-Width Table (Zero Horizontal Scroll) */}
-              <div className="hidden sm:block">
-                <table className="fit-table text-xs sm:text-[13px] text-center" data-testid="grades-main-table">
+              {/* Desktop / Tablet Table */}
+              <div className="hidden sm:block overflow-x-auto">
+                <table className="w-full text-xs sm:text-[13px] text-center border-collapse" data-testid="grades-main-table">
                   <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-[11.5px] font-extrabold text-slate-600">
-                      <th className="px-1.5 py-2.5 text-center w-[4%]">ت</th>
-                      <th className="px-2 py-2.5 text-center w-[22%]">اسم الطالب</th>
-                      <th className="px-1.5 py-2.5 text-center w-[13%] hidden md:table-cell">رقم الهوية</th>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-extrabold text-slate-600">
+                      <th className="px-2.5 py-2.5 text-center">ت</th>
+                      <th className="px-3 py-2.5 text-center">اسم الطالب</th>
+                      <th className="px-2.5 py-2.5 text-center hidden md:table-cell">رقم الهوية</th>
                       {effectiveSectionId === 'all' && (
-                        <th className="px-1 py-2.5 text-center w-[8%]">الشعبة</th>
+                        <th className="px-2 py-2.5 text-center">الشعبة</th>
                       )}
-                      <th className="px-1.5 py-2.5 text-center w-[13%]">الدرجة ({maxScore})</th>
-                      <th className="px-1.5 py-2.5 text-center w-[14%]">الحالة</th>
-                      <th className="px-1.5 py-2.5 text-center w-[15%]">ملاحظات</th>
-                      <th className="px-1.5 py-2.5 text-center w-[11%] hidden lg:table-cell">آخر تعديل</th>
+                      <th className="px-2.5 py-2.5 text-center">الدرجة ({maxScore})</th>
+                      <th className="px-2.5 py-2.5 text-center">الحالة</th>
+                      <th className="px-2.5 py-2.5 text-center">ملاحظات</th>
+                      <th className="px-2.5 py-2.5 text-center hidden lg:table-cell">آخر تعديل</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -3291,23 +3291,23 @@ export function GradesTab({
                     لا يوجد طلبة مسجلون في هذا الصف وهذه الشعبة.
                   </div>
                 ) : (
-                  <div>
-                    <table className="fit-table text-[11px] sm:text-xs text-center" data-testid="grades-exempt-table">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-center border-collapse" data-testid="grades-exempt-table">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
-                          <th className="px-1 py-2 text-center w-[4%]">ت</th>
-                          <th className="px-1.5 py-2 text-center w-[16%]">اسم الطالب</th>
-                          <th className="px-1 py-2 text-center w-[9%] hidden lg:table-cell">الهوية</th>
-                          <th className="px-1 py-2 text-center w-[7%]">السعي</th>
+                          <th className="px-2 py-2 text-center">ت</th>
+                          <th className="px-3 py-2 text-center">اسم الطالب</th>
+                          <th className="px-2 py-2 text-center hidden lg:table-cell">الهوية</th>
+                          <th className="px-2 py-2 text-center">السعي</th>
                           {exemptSubjects.map((sub) => (
-                            <th key={sub.id} className="px-0.5 py-2 text-center text-[10px] leading-tight">
+                            <th key={sub.id} className="px-1.5 py-2 text-center text-[11px] leading-tight">
                               {sub.name}
                             </th>
                           ))}
-                          <th className="px-1 py-2 text-center w-[11%] bg-emerald-50/70 text-[#0B1F3A]">
+                          <th className="px-2 py-2 text-center bg-emerald-50/70 text-[#0B1F3A]">
                             الإعفاء العام
                           </th>
-                          <th className="px-1 py-2 text-center w-[7%]">الحالة</th>
+                          <th className="px-2 py-2 text-center">الحالة</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -3697,22 +3697,22 @@ export function GradesTab({
                 لا يوجد طلبة مسجلون في هذا الصف وهذه الشعبة.
               </div>
             ) : (
-              <div>
-                <table className="fit-table text-[11px] sm:text-xs text-center" data-testid="grades-qual-table">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-center border-collapse" data-testid="grades-qual-table">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
-                      <th className="px-1 py-2 text-center w-[4%]">ت</th>
-                      <th className="px-1.5 py-2 text-center w-[16%]">اسم الطالب</th>
-                      <th className="px-1 py-2 text-center w-[9%] hidden lg:table-cell">الهوية</th>
+                      <th className="px-2 py-2 text-center">ت</th>
+                      <th className="px-3 py-2 text-center">اسم الطالب</th>
+                      <th className="px-2 py-2 text-center hidden lg:table-cell">الهوية</th>
                       {qualSubjects.map((sub) => (
-                        <th key={sub.id} className="px-0.5 py-2 text-center text-[10px] leading-tight">
+                        <th key={sub.id} className="px-1.5 py-2 text-center text-[11px] leading-tight">
                           {sub.name}
                         </th>
                       ))}
-                      <th className="px-1 py-2 text-center w-[12%] bg-amber-50/70 text-[#0B1F3A]">
+                      <th className="px-2 py-2 text-center bg-amber-50/70 text-[#0B1F3A]">
                         التأهيل العام
                       </th>
-                      <th className="px-1 py-2 text-center w-[7%]">الحالة</th>
+                      <th className="px-2 py-2 text-center">الحالة</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
