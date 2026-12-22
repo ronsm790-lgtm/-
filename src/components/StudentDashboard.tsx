@@ -90,6 +90,7 @@ import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 import { PrivateInquiryCenter } from './PrivateInquiryCenter.tsx';
 import { StudentDailyEvaluationPanel } from './StudentDailyEvaluationPanel.tsx';
 import { StudentSchedulesFullView } from './StudentSchedulesPanel.tsx';
+import { SlidingBottomNav } from './ui/SlidingBottomNav.tsx';
 import { useAppearance } from '../lib/appearanceContext.tsx';
 import {
   HOME_BACKGROUND_PRESETS,
@@ -1437,65 +1438,24 @@ export function StudentDashboard({
         }}
       />
 
-      {/* Sole Fixed Bottom Navigation Bar — Modern Global App Dock */}
-      <nav
-        aria-label="التنقل السفلي الثابت للطالب"
-        className="no-print fixed bottom-0 pb-[env(safe-area-inset-bottom,0px)] inset-x-0 z-40 bg-white/95 dark:bg-[#071224]/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.06)]"
-      >
-        <div
-          className={`max-w-2xl mx-auto px-1.5 py-1.5 grid ${
-            navTabs.length === 2 ? 'grid-cols-2' : navTabs.length === 5 ? 'grid-cols-5' : 'grid-cols-6'
-          } gap-1`}
-        >
-          {navTabs.map((t) => {
-            const Icon = t.icon;
-            const isActive = activeTab === t.key;
-            const badgeCount =
-              t.key === 'home' ? unreadNotificationsCount + unreadInquiriesCount : 0;
-            return (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => {
-                  setActiveTab(t.key);
-                  if (t.key === 'home') {
-                    setHomeSubTab('feed');
-                  }
-                }}
-                className={`relative min-w-0 flex flex-col items-center justify-center min-h-[50px] py-1 px-0.5 rounded-xl transition-colors cursor-pointer ${
-                  isActive
-                    ? 'bg-[#0B1F3A]/6 dark:bg-white/8 text-[#0B1F3A] dark:text-white'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-[#0B1F3A] dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                }`}
-              >
-                <div
-                  className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                    isActive
-                      ? 'bg-[#0B1F3A] text-[#C59B27] shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <Icon className="w-4.5 h-4.5" />
-                  {badgeCount > 0 && (
-                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-md bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center shadow-xs tabular-nums">
-                      {badgeCount}
-                    </span>
-                  )}
-                </div>
-                <span
-                  className={`text-[10px] sm:text-xs mt-1 truncate max-w-full transition-colors ${
-                    isActive
-                      ? 'font-extrabold text-[#0B1F3A] dark:text-[#F6E29D]'
-                      : 'font-semibold text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {t.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {/* Sole Fixed Bottom Navigation Bar — Unified Sliding Indicator Dock */}
+      <SlidingBottomNav
+        items={navTabs.map((t) => ({
+          id: t.key,
+          label: t.label,
+          icon: t.icon,
+          badge: t.key === 'home' ? unreadNotificationsCount + unreadInquiriesCount : 0,
+        }))}
+        activeId={activeTab}
+        onSelect={(key) => {
+          setActiveTab(key);
+          if (key === 'home') {
+            setHomeSubTab('feed');
+          }
+        }}
+        ariaLabel="التنقل السفلي الثابت للطالب"
+        testId="student-bottom-nav"
+      />
     </main>
   );
 }

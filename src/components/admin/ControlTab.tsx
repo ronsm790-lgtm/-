@@ -9,7 +9,6 @@ import {
   FileText,
   ImageDown,
   Layers,
-  Mic,
   Printer,
   QrCode,
   RefreshCw,
@@ -21,7 +20,6 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { VoiceGradeDictationModal } from './VoiceGradeDictationModal.tsx';
 import { apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
 import { groupControlEntriesByClassAndSection } from '../../lib/controlGrouping.ts';
@@ -142,7 +140,6 @@ export function ControlTab({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scoreFieldRef = useRef<HTMLInputElement | null>(null);
@@ -1524,14 +1521,6 @@ export function ControlTab({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-700">قارئ الكاميرا والباركود:</span>
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsVoiceModalOpen(true)}
-                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-[#0B1F3A] to-[#1E4E8C] text-[#C59B27] border border-[#C59B27]/40 text-xs font-bold rounded-lg cursor-pointer hover:scale-105 transition shadow"
-                    >
-                      <Mic className="w-4 h-4 text-[#C59B27] animate-pulse" />
-                      <span>رصد صوتي ذكي</span>
-                    </button>
                     <label
                       title="مسح رمز QR من صورة محفوظة على الجهاز"
                       className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold rounded-lg cursor-pointer"
@@ -1961,66 +1950,6 @@ export function ControlTab({
           </div>
         </div>
       )}
-
-      <VoiceGradeDictationModal
-        isOpen={isVoiceModalOpen}
-        onClose={() => setIsVoiceModalOpen(false)}
-        students={(allYearStudents.length > 0 ? allYearStudents : cards).map((c) => ({
-          id: c.studentId,
-          academicYearId: selectedYearId || 1,
-          fullName: c.fullName,
-          inquiryCode: c.inquiryCode,
-          classId: c.classId,
-          sectionId: c.sectionId,
-          className: c.className,
-          sectionName: c.sectionName,
-          isActive: true,
-          notes: '',
-          createdAt: '',
-          updatedAt: '',
-        }))}
-        classes={classes}
-        sections={sections}
-        subjects={scopedSubjects}
-        exams={exams}
-        grades={persistedGrades.map((pg, idx) => ({
-          id: idx + 1,
-          academicYearId: selectedYearId || 1,
-          studentId: pg.studentId,
-          subjectId: pg.subjectId,
-          examId: pg.examId,
-          score: pg.score,
-          status: pg.status,
-          notes: pg.notes,
-          updatedBy: pg.updatedBy || '',
-          updatedAt: pg.updatedAt || '',
-          publishedAt: null,
-        }))}
-        onSaveGrade={async (payload) => {
-          await apiFetch('/api/admin/grades/save', {
-            method: 'POST',
-            body: JSON.stringify({
-              ...(selectedYearId ? { yearId: selectedYearId } : {}),
-              subjectId: payload.subjectId,
-              examId: payload.examId,
-              entries: [
-                {
-                  studentId: payload.studentId,
-                  score: payload.score,
-                  status: 'ready',
-                  notes: payload.notes || 'رصد صوتي كنترول',
-                },
-              ],
-            }),
-          });
-          await loadPersistedControlGrades();
-          onChanged();
-        }}
-        defaultClassId={Number(scannerClassId || classId) || undefined}
-        defaultSectionId={sectionId !== 'all' ? Number(sectionId) || undefined : undefined}
-        defaultSubjectId={Number(subjectId) || undefined}
-        defaultExamId={Number(examId) || undefined}
-      />
     </div>
   );
 }

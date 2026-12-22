@@ -2233,6 +2233,10 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     await deleteStudentCascadeFromFirestore(existing.inquiryCode, existing.academicYearId, existing.id);
     await appendAuditLogToFirestore({
       actorUsername: admin.username,
+      actorName: admin.fullName,
+      actorRole: admin.role,
+      operationType: 'delete',
+      targetLabel: existing.fullName,
       action: 'student_deleted',
       entityType: 'student',
       entityId: existing.inquiryCode,

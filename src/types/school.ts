@@ -558,6 +558,10 @@ export interface Announcement {
 export interface AuditLog {
   id: number;
   actorUsername: string;
+  actorName?: string;
+  actorRole?: string;
+  operationType?: 'add' | 'edit' | 'entry' | 'delete' | 'publish' | 'export' | 'other';
+  targetLabel?: string;
   action: string;
   entityType: string;
   entityId: string;

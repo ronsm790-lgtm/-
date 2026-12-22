@@ -41,6 +41,7 @@ import {
   deriveDynamicAcademicYearLabel,
   resolveDefaultAcademicYear,
 } from './academicYearRules.ts';
+import { classifyAuditOperation } from './auditRules.ts';
 import {
   getLocalBucketSync,
   getLocalCacheEpoch,
@@ -694,6 +695,16 @@ export async function emitFirestoreSyncEvent(params: {
   };
 
   await setDoc(doc(db, 'sync_events', String(id)), event).catch(() => {});
+  void appendAuditLogToFirestore({
+    actorUsername: event.actorUsername || 'system',
+    actorName: event.actorName || event.actorUsername || 'النظام',
+    actorRole: event.actorRole || 'owner',
+    action: event.action,
+    entityType: event.category,
+    entityId: event.subjectId ? String(event.subjectId) : event.classId ? String(event.classId) : String(event.academicYearId),
+    targetLabel: event.category,
+    summary: event.summary,
+  });
   notifyLocalSyncBus({ event });
   return event;
 }
@@ -750,47 +761,91 @@ export async function listSyncEventsFromFirestore(options?: {
   return filtered;
 }
 
+const recentAuditDedupMap = new Map<string, number>();
+
 export async function appendAuditLogToFirestore(params: {
   actorUsername: string;
+  actorName?: string;
+  actorRole?: string;
+  operationType?: AuditLog['operationType'];
+  targetLabel?: string;
   action: string;
   entityType: string;
   entityId: string;
   summary: string;
 }): Promise<void> {
-  const id = Date.now() * 100 + Math.floor(Math.random() * 100);
+  const dedupKey = `${params.actorUsername}|${params.action}|${params.entityType}|${params.summary}`;
+  const now = Date.now();
+  const prevTs = recentAuditDedupMap.get(dedupKey);
+  if (prevTs && now - prevTs < 3000) {
+    return;
+  }
+  recentAuditDedupMap.set(dedupKey, now);
+  if (recentAuditDedupMap.size > 120) {
+    for (const [k, v] of recentAuditDedupMap.entries()) {
+      if (now - v > 10000) recentAuditDedupMap.delete(k);
+    }
+  }
+
+  const id = now * 100 + Math.floor(Math.random() * 100);
   const entry: AuditLog = {
     id,
-    actorUsername: params.actorUsername,
+    actorUsername: params.actorUsername || 'system',
+    actorName: params.actorName || params.actorUsername || 'النظام',
+    actorRole: params.actorRole || 'owner',
+    operationType: params.operationType || classifyAuditOperation(params.action, params.summary),
+    targetLabel: params.targetLabel || params.entityId || params.entityType,
     action: params.action,
     entityType: params.entityType,
     entityId: params.entityId,
     summary: params.summary,
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(now).toISOString(),
   };
+
+  // Immediately update local cache so the Operations Log feels instantaneous
+  const epoch = getLocalCacheEpoch();
+  if (hasAnyStoredRoleSession()) {
+    const existing = getLocalBucketSync<AuditLog>('audit_logs_v1') ?? [];
+    const next = [entry, ...existing].slice(0, 500);
+    setLocalBucket('audit_logs_v1', next, epoch);
+  }
+
   await setDoc(doc(db, 'audit_logs', String(id)), entry).catch(() => {});
 }
 
 export async function listAuditLogsFromFirestore(limitCount = Number.POSITIVE_INFINITY): Promise<AuditLog[]> {
   const epoch = getLocalCacheEpoch();
+  const cached = getLocalBucketSync<AuditLog>('audit_logs_v1') ?? [];
   const snap = await resilientGetDocs(collection(db, 'audit_logs')).catch(() => null);
-  if (!snap) return getLocalBucketSync<AuditLog>('audit_logs_v1') ?? [];
-  const logs: AuditLog[] = [];
+  if (!snap) return cached;
+  const byId = new Map<number, AuditLog>();
+  for (const c of cached) {
+    if (c?.id) byId.set(c.id, c);
+  }
   snap.forEach((d) => {
     const data = d.data() as Partial<AuditLog>;
     if (!data.action) return;
-    logs.push({
-      id: Number(data.id || d.id) || 0,
+    const id = Number(data.id || d.id) || 0;
+    const summary = String(data.summary || '');
+    const action = String(data.action);
+    byId.set(id, {
+      id,
       actorUsername: String(data.actorUsername || 'system'),
-      action: String(data.action),
+      actorName: data.actorName ? String(data.actorName) : undefined,
+      actorRole: data.actorRole ? String(data.actorRole) : undefined,
+      operationType: data.operationType || classifyAuditOperation(action, summary),
+      targetLabel: data.targetLabel ? String(data.targetLabel) : undefined,
+      action,
       entityType: String(data.entityType || ''),
       entityId: String(data.entityId || ''),
-      summary: String(data.summary || ''),
+      summary,
       createdAt: String(data.createdAt || ''),
     });
   });
+  const logs = Array.from(byId.values());
   logs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id - a.id);
   if (epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
-    setLocalBucket('audit_logs_v1', logs, epoch);
+    setLocalBucket('audit_logs_v1', logs.slice(0, 500), epoch);
   }
   return Number.isFinite(limitCount) ? logs.slice(0, limitCount) : logs;
 }

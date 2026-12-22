@@ -16,12 +16,11 @@ export type AdministrationSubSectionKey =
   | 'weekly_schedules'
   | 'exam_schedules';
 
-export type StudentsSubSectionKey = 'list' | 'voice' | 'requests';
+export type StudentsSubSectionKey = 'list' | 'requests';
 export type GradesSubSectionKey =
   | 'control'
   | 'grades'
   | 'daily_evaluation'
-  | 'voice'
   | 'group_results'
   | 'exam_seating'
   | 'objections';
@@ -65,13 +64,13 @@ export const MAIN_SECTION_META: Record<MainAdminSectionKey, MainSectionMeta> = {
     id: 'students',
     label: 'الطلبة',
     shortLabel: 'الطلبة',
-    description: 'سجلات الطلبة، الإدخال الصوتي، وطلبات تغيير الحسابات',
+    description: 'سجلات الطلبة، الهويات، وطلبات تغيير الحسابات',
   },
   grades: {
     id: 'grades',
     label: 'الدرجات والتحصيل الدراسي',
     shortLabel: 'الدرجات',
-    description: 'الكنترول، رصد الدرجات اليدوي والصوتي، قوائم النتائج، والاعتراضات',
+    description: 'الكنترول، رصد الدرجات اليدوي وExcel، قوائم النتائج، والاعتراضات',
   },
   attendance: {
     id: 'attendance',
@@ -346,8 +345,6 @@ export function resolveAdminNavigationTarget(
     case 'students':
     case 'students:list':
       return trySection({ section: 'students', studentsSub: 'list' });
-    case 'students:voice':
-      return trySection({ section: 'students', studentsSub: 'voice' });
     case 'students:requests':
     case 'account_requests':
       return trySection({ section: 'students', studentsSub: 'requests' });
@@ -362,8 +359,6 @@ export function resolveAdminNavigationTarget(
     case 'daily_evaluation':
     case 'grades:daily_evaluation':
       return trySection({ section: 'grades', gradesSub: 'daily_evaluation' });
-    case 'grades:voice':
-      return trySection({ section: 'grades', gradesSub: 'voice' });
     case 'control':
     case 'grades:control':
       return trySection({

@@ -68,6 +68,8 @@ import type {
 } from '../../types/school.ts';
 import { AttendanceReportCard, AttendanceRosterSheet } from '../AttendanceReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
+import { SkeletonTableRows } from '../ui/Skeleton.tsx';
+import { TopSubTabsBar, type SubTabItem } from '../ui/TopSubTabsBar.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface AttendanceTabProps {
@@ -1067,73 +1069,31 @@ export function AttendanceTab({
   const lessonNumbers = Array.from({ length: config.lessonsPerDay }, (_, i) => i + 1);
 
   return (
-    <div className="space-y-6">
-      {/* Sub-navigation bar */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSubTab('daily')}
-            className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-              subTab === 'daily'
-                ? 'bg-[#0B1F3A] text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <CalendarDays className="w-4 h-4 text-[#C59B27]" />
-            <span>التسجيل اليومي (6 دروس)</span>
-          </button>
+    <div className="space-y-4">
+      {/* Sticky Horizontal Top Sub-Tabs Bar */}
+      <TopSubTabsBar
+        tabs={
+          [
+            { id: 'daily', label: 'التسجيل اليومي (6 دروس)', icon: CalendarDays },
+            { id: 'direct', label: 'الرفع المباشر', icon: Layers },
+            {
+              id: 'summary',
+              label: 'الخلاصة والإنذارات',
+              icon: ClipboardList,
+              badge: summaryStats.warnedTotalCount > 0 ? summaryStats.warnedTotalCount : undefined,
+            },
+            { id: 'settings', label: 'الضوابط والإعدادات', icon: Settings2 },
+          ] as Array<SubTabItem<'daily' | 'direct' | 'summary' | 'settings'>>
+        }
+        activeId={subTab}
+        onSelect={setSubTab}
+        ariaLabel="أقسام الغيابات والحضور"
+        testId="attendance-subtabs-bar"
+      />
 
-          <button
-            type="button"
-            onClick={() => setSubTab('direct')}
-            className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-              subTab === 'direct'
-                ? 'bg-[#0B1F3A] text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <Layers className="w-4 h-4 text-[#C59B27]" />
-            <span>الرفع المباشر (الأيام والدروس)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSubTab('summary')}
-            className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-              subTab === 'summary'
-                ? 'bg-[#0B1F3A] text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <ClipboardList className="w-4 h-4 text-[#C59B27]" />
-            <span>الخلاصة والإنذارات والطباعات</span>
-            {summaryStats.warnedTotalCount > 0 && (
-              <span className="px-1.5 py-0.5 text-[11px] rounded bg-amber-400 text-[#0B1F3A] font-extrabold tabular-nums">
-                {summaryStats.warnedTotalCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSubTab('settings')}
-            className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-              subTab === 'settings'
-                ? 'bg-[#0B1F3A] text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <Settings2 className="w-4 h-4 text-[#C59B27]" />
-            <span>ضوابط الاحتساب والإنذارات (للمدير)</span>
-          </button>
-        </div>
-
-        <div className="text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 tabular-nums">
-          النظام: {config.lessonsPerDay} دروس · كل {config.absentLessonsToFullDay} دروس غياب = يوم ·
-          إنذار أول ({config.warning1Days}) / ثانٍ ({config.warning2Days}) / ثالث نهائي (
-          {config.warning3Days})
-        </div>
+      <div className="no-print text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 px-1 tabular-nums">
+        النظام المعتمد: {config.lessonsPerDay} دروس · كل {config.absentLessonsToFullDay} دروس غياب = يوم ·
+        إنذار أول ({config.warning1Days}) / ثانٍ ({config.warning2Days}) / نهائي ({config.warning3Days})
       </div>
 
       {/* Warning Banner visible across Daily/Summary whenever students crossed warning thresholds */}
@@ -1480,15 +1440,15 @@ export function AttendanceTab({
                 </div>
               </div>
 
-              <div className="overflow-x-auto max-h-72 border border-slate-200 rounded-lg">
-                <table className="w-full text-center text-xs border-collapse">
-                  <thead className="bg-slate-100 sticky top-0">
+              <div className="overflow-y-auto max-h-72 border border-slate-200 rounded-lg">
+                <table className="fit-table text-center text-[11px] sm:text-xs">
+                  <thead className="bg-slate-100">
                     <tr>
-                      <th className="p-2 border-b border-slate-200">الصف</th>
-                      <th className="p-2 border-b border-slate-200">الطالب</th>
-                      <th className="p-2 border-b border-slate-200">اليوم والتاريخ</th>
-                      <th className="p-2 border-b border-slate-200">ملخص الدروس</th>
-                      <th className="p-2 border-b border-slate-200">الحالة</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[8%]">الصف</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[26%]">الطالب</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[24%]">اليوم والتاريخ</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[26%]">ملخص الدروس</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[16%]">الحالة</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1538,122 +1498,49 @@ export function AttendanceTab({
             </div>
           )}
 
-          {/* Daily Students Matrix Table */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {/* Daily Students Matrix Table — 100% Width, Zero Horizontal Scroll */}
+          <div className="ui-card overflow-hidden">
             {loadingDaily ? (
-              <div className="p-8 text-center text-sm text-slate-500">
-                جاري تحميل قائمة الطلبة ليوم {dayName} ({selectedDate})...
-              </div>
+              <SkeletonTableRows rows={6} cols={6} />
             ) : filteredDailyRows.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 لا يوجد طلبة ضمن النطاق المحدد.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-center text-xs sm:text-sm border-collapse">
-                  <thead className="bg-[#0B1F3A] text-white">
-                    <tr>
-                      <th className="p-2.5 w-10">ت</th>
-                      <th className="p-2.5 min-w-[170px]">اسم الطالب والصف</th>
-                      {lessonNumbers.map((lNum) => (
-                        <th key={lNum} className="p-2 w-12">
-                          د{lNum}
-                        </th>
-                      ))}
-                      <th className="p-2.5 min-w-[160px]">السبب (هروب / طرد / إجازة...)</th>
-                      <th className="p-2.5 min-w-[125px]">التراكمي والإنذار</th>
-                      <th className="p-2.5 min-w-[235px]">إجراء سريع (نقرة واحدة)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredDailyRows.map((row, idx) => {
-                      const activeReasons = Array.from(
-                        new Set(
-                          row.lessons
-                            .filter((l) => l.status !== 'present' && l.reason.trim())
-                            .map((l) => l.reason.trim())
-                        )
-                      ).join(' · ');
-                      const hasException = row.lessons.some((l) => l.status !== 'present');
-                      return (
-                        <tr
-                          key={row.studentId}
-                          className={`border-b border-slate-100 ${
-                            idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'
-                          }`}
-                        >
-                          <td className="p-2 tabular-nums font-semibold text-slate-600">
-                            {idx + 1}
-                          </td>
-                          <td className="p-2 text-center">
-                            <p className="font-bold text-[#0B1F3A] m-0 leading-snug">
+              <>
+                {/* Mobile Compact Stacked Cards (all 6 lessons visible simultaneously) */}
+                <div className="md:hidden divide-y divide-slate-100" data-testid="attendance-daily-mobile">
+                  {filteredDailyRows.map((row, idx) => {
+                    const activeReasons = Array.from(
+                      new Set(
+                        row.lessons
+                          .filter((l) => l.status !== 'present' && l.reason.trim())
+                          .map((l) => l.reason.trim())
+                      )
+                    ).join(' · ');
+                    const hasException = row.lessons.some((l) => l.status !== 'present');
+                    return (
+                      <div
+                        key={row.studentId}
+                        className={`p-3 space-y-2.5 ${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-bold text-[13px] text-[#0B1F3A] m-0 leading-snug">
+                              <span className="text-slate-400 tabular-nums ml-1">{idx + 1}.</span>
                               {row.fullName}
                             </p>
-                            <p className="text-[11px] text-slate-500 m-0 tabular-nums">
+                            <p className="text-[11px] text-slate-500 m-0 tabular-nums mt-0.5">
                               {row.className} ({row.sectionName}) · {row.inquiryCode}
                             </p>
-                          </td>
-                          {row.lessons.map((l) => {
-                            const btnStyle =
-                              l.status === 'absent'
-                                ? 'bg-red-600 text-white border-red-700 hover:bg-red-700'
-                                : l.status === 'leave'
-                                  ? 'bg-sky-600 text-white border-sky-700 hover:bg-sky-700'
-                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100';
-                            const glyph =
-                              l.status === 'absent' ? 'غ' : l.status === 'leave' ? 'ج' : 'ح';
-                            return (
-                              <td key={l.lessonNumber} className="p-1.5">
-                                <button
-                                  type="button"
-                                  disabled={!canEdit}
-                                  onClick={() => cycleLessonStatus(row.studentId, l.lessonNumber)}
-                                  aria-label={`الدرس ${l.lessonNumber} للطالب ${row.fullName}: ${
-                                    l.status === 'absent'
-                                      ? 'غياب'
-                                      : l.status === 'leave'
-                                        ? 'إجازة'
-                                        : 'حاضر'
-                                  }`}
-                                  title="انقر للتبديل: حاضر (ح) ← غياب (غ) ← إجازة (ج)"
-                                  className={`w-9 h-9 rounded-lg border font-extrabold text-xs cursor-pointer transition-colors disabled:opacity-60 ${btnStyle}`}
-                                >
-                                  {glyph}
-                                </button>
-                              </td>
-                            );
-                          })}
-                          <td className="p-2">
-                            <div className="flex flex-col gap-1">
-                              <input
-                                type="text"
-                                list="attendance-reason-presets"
-                                disabled={!canEdit || !hasException}
-                                value={activeReasons}
-                                onChange={(e) =>
-                                  updateRowReasonAndNotes(row.studentId, {
-                                    primaryReason: e.target.value,
-                                  })
-                                }
-                                placeholder={
-                                  hasException ? 'هروب، طرد، مرضية...' : 'حضور تلقائي'
-                                }
-                                className="w-full px-2 py-1 text-xs rounded border border-slate-300 bg-white text-center disabled:bg-slate-50 disabled:text-slate-400"
-                              />
-                            </div>
-                          </td>
-                          <td className="p-2 text-xs">
-                            <p className="font-extrabold text-[#0B1F3A] m-0 tabular-nums">
+                          </div>
+                          <div className="text-left shrink-0">
+                            <div className="text-[11px] font-extrabold text-[#0B1F3A] tabular-nums">
                               {formatAbsenceDurationArabic(
                                 row.cumulative?.effectiveAbsentDays ?? 0,
                                 row.cumulative?.remainingAbsentLessons ?? 0
                               )}
-                            </p>
-                            {(row.cumulative?.partialAbsentLessonsTotal ?? 0) > 0 && (
-                              <p className="text-[10.5px] text-slate-500 m-0 tabular-nums">
-                                دروس (دون يوم كامل): {row.cumulative?.partialAbsentLessonsTotal ?? 0}
-                              </p>
-                            )}
+                            </div>
                             <span
                               className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold ${
                                 row.cumulative?.warningLevel === 'warning3'
@@ -1667,80 +1554,261 @@ export function AttendanceTab({
                             >
                               {row.cumulative?.warningLabel || 'سليم'}
                             </span>
-                          </td>
-                          <td className="p-1.5">
-                            <div className="flex flex-wrap items-center justify-center gap-1">
+                          </div>
+                        </div>
+
+                        {/* All 6 lessons laid out evenly across 100% width */}
+                        <div className="grid grid-cols-6 gap-1.5">
+                          {row.lessons.map((l) => {
+                            const btnStyle =
+                              l.status === 'absent'
+                                ? 'bg-red-600 text-white border-red-700'
+                                : l.status === 'leave'
+                                  ? 'bg-sky-600 text-white border-sky-700'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200';
+                            const glyph =
+                              l.status === 'absent' ? 'غ' : l.status === 'leave' ? 'ج' : 'ح';
+                            return (
                               <button
+                                key={l.lessonNumber}
                                 type="button"
                                 disabled={!canEdit}
-                                title="غياب يوم كامل (كل الدروس)"
-                                aria-label={`غياب يوم كامل للطالب ${row.fullName}`}
-                                onClick={() => applyRowBulkStatus(row.studentId, 'absent')}
-                                className="px-2 py-1 text-[11px] font-bold rounded bg-red-50 hover:bg-red-600 text-red-800 hover:text-white border border-red-200 cursor-pointer transition-colors disabled:opacity-50"
+                                onClick={() => cycleLessonStatus(row.studentId, l.lessonNumber)}
+                                aria-label={`الدرس ${l.lessonNumber} للطالب ${row.fullName}`}
+                                className={`ui-press min-h-[42px] rounded-[10px] border flex flex-col items-center justify-center leading-none cursor-pointer disabled:opacity-60 ${btnStyle}`}
                               >
-                                غ يوم
+                                <span className="text-[9px] opacity-80">د{l.lessonNumber}</span>
+                                <span className="text-xs font-extrabold mt-0.5">{glyph}</span>
                               </button>
-                              <button
-                                type="button"
-                                disabled={!canEdit}
-                                title="تسجيل هروب لليوم"
-                                aria-label={`تسجيل هروب للطالب ${row.fullName}`}
-                                onClick={() => applyRowBulkStatus(row.studentId, 'absent', 'هروب')}
-                                className="px-2 py-1 text-[11px] font-bold rounded bg-amber-50 hover:bg-amber-600 text-amber-900 hover:text-white border border-amber-200 cursor-pointer transition-colors disabled:opacity-50"
-                              >
-                                هروب
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canEdit}
-                                title="تسجيل طرد من الدرس"
-                                aria-label={`تسجيل طرد للطالب ${row.fullName}`}
-                                onClick={() => applyRowBulkStatus(row.studentId, 'absent', 'طرد')}
-                                className="px-2 py-1 text-[11px] font-bold rounded bg-orange-50 hover:bg-orange-600 text-orange-900 hover:text-white border border-orange-200 cursor-pointer transition-colors disabled:opacity-50"
-                              >
-                                طرد
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canEdit}
-                                title="إجازة رسمية أو مرضية"
-                                aria-label={`تسجيل إجازة للطالب ${row.fullName}`}
-                                onClick={() =>
-                                  applyRowBulkStatus(row.studentId, 'leave', 'إجازة مرضية')
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            list="attendance-reason-presets"
+                            disabled={!canEdit || !hasException}
+                            value={activeReasons}
+                            onChange={(e) =>
+                              updateRowReasonAndNotes(row.studentId, {
+                                primaryReason: e.target.value,
+                              })
+                            }
+                            placeholder={hasException ? 'السبب (هروب، طرد...)' : 'حضور تلقائي'}
+                            className="ui-input flex-1 min-w-0 px-2.5 text-xs text-center disabled:bg-slate-50 disabled:text-slate-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenStudentReport(row.studentId, row.inquiryCode)}
+                            className="ui-press min-h-[42px] px-3 rounded-[12px] bg-slate-100 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>سجل</span>
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-5 gap-1">
+                          <button type="button" disabled={!canEdit} onClick={() => applyRowBulkStatus(row.studentId, 'absent')} className="min-h-[34px] text-[10.5px] font-bold rounded-lg bg-red-50 text-red-800 border border-red-200 cursor-pointer disabled:opacity-50">غ يوم</button>
+                          <button type="button" disabled={!canEdit} onClick={() => applyRowBulkStatus(row.studentId, 'absent', 'هروب')} className="min-h-[34px] text-[10.5px] font-bold rounded-lg bg-amber-50 text-amber-900 border border-amber-200 cursor-pointer disabled:opacity-50">هروب</button>
+                          <button type="button" disabled={!canEdit} onClick={() => applyRowBulkStatus(row.studentId, 'absent', 'طرد')} className="min-h-[34px] text-[10.5px] font-bold rounded-lg bg-orange-50 text-orange-900 border border-orange-200 cursor-pointer disabled:opacity-50">طرد</button>
+                          <button type="button" disabled={!canEdit} onClick={() => applyRowBulkStatus(row.studentId, 'leave', 'إجازة مرضية')} className="min-h-[34px] text-[10.5px] font-bold rounded-lg bg-sky-50 text-sky-900 border border-sky-200 cursor-pointer disabled:opacity-50">إجازة</button>
+                          <button type="button" disabled={!canEdit} onClick={() => applyRowBulkStatus(row.studentId, 'present')} className="min-h-[34px] text-[10.5px] font-bold rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-200 cursor-pointer disabled:opacity-50">حضور</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop & Tablet Full-Width Table (Zero Horizontal Scroll) */}
+                <div className="hidden md:block">
+                  <table className="fit-table text-center text-xs" data-testid="attendance-daily-table">
+                    <thead className="bg-[#0B1F3A] text-white">
+                      <tr>
+                        <th className="py-2.5 px-1 w-[4%]">ت</th>
+                        <th className="py-2.5 px-1.5 w-[20%]">اسم الطالب والصف</th>
+                        {lessonNumbers.map((lNum) => (
+                          <th
+                            key={lNum}
+                            style={{ width: `${Math.floor(27 / Math.max(1, lessonNumbers.length))}%` }}
+                            className="py-2.5 px-0.5"
+                          >
+                            د{lNum}
+                          </th>
+                        ))}
+                        <th className="py-2.5 px-1.5 w-[15%]">السبب</th>
+                        <th className="py-2.5 px-1.5 w-[15%]">التراكمي والإنذار</th>
+                        <th className="py-2.5 px-1.5 w-[19%]">إجراءات سريعة</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredDailyRows.map((row, idx) => {
+                        const activeReasons = Array.from(
+                          new Set(
+                            row.lessons
+                              .filter((l) => l.status !== 'present' && l.reason.trim())
+                              .map((l) => l.reason.trim())
+                          )
+                        ).join(' · ');
+                        const hasException = row.lessons.some((l) => l.status !== 'present');
+                        return (
+                          <tr
+                            key={row.studentId}
+                            className={`border-b border-slate-100 ${
+                              idx % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'
+                            }`}
+                          >
+                            <td className="py-2 px-1 tabular-nums font-semibold text-slate-600">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2 px-1.5 text-center">
+                              <p className="font-bold text-[#0B1F3A] m-0 leading-snug text-xs">
+                                {row.fullName}
+                              </p>
+                              <p className="text-[10.5px] text-slate-500 m-0 tabular-nums mt-0.5">
+                                {row.className} ({row.sectionName})
+                              </p>
+                            </td>
+                            {row.lessons.map((l) => {
+                              const btnStyle =
+                                l.status === 'absent'
+                                  ? 'bg-red-600 text-white border-red-700 hover:bg-red-700'
+                                  : l.status === 'leave'
+                                    ? 'bg-sky-600 text-white border-sky-700 hover:bg-sky-700'
+                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100';
+                              const glyph =
+                                l.status === 'absent' ? 'غ' : l.status === 'leave' ? 'ج' : 'ح';
+                              return (
+                                <td key={l.lessonNumber} className="py-1.5 px-0.5">
+                                  <button
+                                    type="button"
+                                    disabled={!canEdit}
+                                    onClick={() => cycleLessonStatus(row.studentId, l.lessonNumber)}
+                                    aria-label={`الدرس ${l.lessonNumber} للطالب ${row.fullName}: ${
+                                      l.status === 'absent'
+                                        ? 'غياب'
+                                        : l.status === 'leave'
+                                          ? 'إجازة'
+                                          : 'حاضر'
+                                    }`}
+                                    title="انقر للتبديل: حاضر (ح) ← غياب (غ) ← إجازة (ج)"
+                                    className={`ui-press w-full max-w-[36px] h-9 rounded-lg border font-extrabold text-xs cursor-pointer transition-colors disabled:opacity-60 ${btnStyle}`}
+                                  >
+                                    {glyph}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                            <td className="py-1.5 px-1">
+                              <input
+                                type="text"
+                                list="attendance-reason-presets"
+                                disabled={!canEdit || !hasException}
+                                value={activeReasons}
+                                onChange={(e) =>
+                                  updateRowReasonAndNotes(row.studentId, {
+                                    primaryReason: e.target.value,
+                                  })
                                 }
-                                className="px-2 py-1 text-[11px] font-bold rounded bg-sky-50 hover:bg-sky-600 text-sky-900 hover:text-white border border-sky-200 cursor-pointer transition-colors disabled:opacity-50"
+                                placeholder={hasException ? 'هروب، طرد...' : 'حضور'}
+                                className="w-full px-1.5 py-1.5 text-[11px] rounded-lg border border-slate-300 bg-white text-center disabled:bg-slate-50 disabled:text-slate-400"
+                              />
+                            </td>
+                            <td className="py-1.5 px-1 text-[11px]">
+                              <p className="font-extrabold text-[#0B1F3A] m-0 tabular-nums leading-snug">
+                                {formatAbsenceDurationArabic(
+                                  row.cumulative?.effectiveAbsentDays ?? 0,
+                                  row.cumulative?.remainingAbsentLessons ?? 0
+                                )}
+                              </p>
+                              <span
+                                className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  row.cumulative?.warningLevel === 'warning3'
+                                    ? 'bg-red-700 text-white'
+                                    : row.cumulative?.warningLevel === 'warning2'
+                                      ? 'bg-orange-100 text-orange-950'
+                                      : row.cumulative?.warningLevel === 'warning1'
+                                        ? 'bg-amber-100 text-amber-900'
+                                        : 'bg-slate-100 text-slate-700'
+                                }`}
                               >
-                                إجازة
-                              </button>
-                              <button
-                                type="button"
-                                disabled={!canEdit}
-                                title="إعادة للحضور الكامل"
-                                aria-label={`حضور كامل للطالب ${row.fullName}`}
-                                onClick={() => applyRowBulkStatus(row.studentId, 'present')}
-                                className="px-2 py-1 text-[11px] font-bold rounded bg-emerald-50 hover:bg-emerald-600 text-emerald-900 hover:text-white border border-emerald-200 cursor-pointer transition-colors disabled:opacity-50"
-                              >
-                                ح
-                              </button>
-                              <button
-                                type="button"
-                                data-testid={`open-student-attendance-btn-${row.studentId}`}
-                                title="سجل الغياب الفردي للطالب"
-                                aria-label={`عرض سجل الغياب للطالب ${row.fullName}`}
-                                onClick={() => void handleOpenStudentReport(row.studentId, row.inquiryCode)}
-                                className="px-2 py-1 text-[11px] font-bold rounded bg-slate-100 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 cursor-pointer transition-colors inline-flex items-center gap-1"
-                              >
-                                <Eye className="w-3 h-3" />
-                                <span>سجل</span>
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                                {row.cumulative?.warningLabel || 'سليم'}
+                              </span>
+                            </td>
+                            <td className="py-1.5 px-1">
+                              <div className="flex flex-wrap items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={!canEdit}
+                                  title="غياب يوم كامل (كل الدروس)"
+                                  aria-label={`غياب يوم كامل للطالب ${row.fullName}`}
+                                  onClick={() => applyRowBulkStatus(row.studentId, 'absent')}
+                                  className="px-1.5 py-1 text-[10.5px] font-bold rounded bg-red-50 hover:bg-red-600 text-red-800 hover:text-white border border-red-200 cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  غ يوم
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canEdit}
+                                  title="تسجيل هروب لليوم"
+                                  aria-label={`تسجيل هروب للطالب ${row.fullName}`}
+                                  onClick={() => applyRowBulkStatus(row.studentId, 'absent', 'هروب')}
+                                  className="px-1.5 py-1 text-[10.5px] font-bold rounded bg-amber-50 hover:bg-amber-600 text-amber-900 hover:text-white border border-amber-200 cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  هروب
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canEdit}
+                                  title="تسجيل طرد من الدرس"
+                                  aria-label={`تسجيل طرد للطالب ${row.fullName}`}
+                                  onClick={() => applyRowBulkStatus(row.studentId, 'absent', 'طرد')}
+                                  className="px-1.5 py-1 text-[10.5px] font-bold rounded bg-orange-50 hover:bg-orange-600 text-orange-900 hover:text-white border border-orange-200 cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  طرد
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canEdit}
+                                  title="إجازة رسمية أو مرضية"
+                                  aria-label={`تسجيل إجازة للطالب ${row.fullName}`}
+                                  onClick={() =>
+                                    applyRowBulkStatus(row.studentId, 'leave', 'إجازة مرضية')
+                                  }
+                                  className="px-1.5 py-1 text-[10.5px] font-bold rounded bg-sky-50 hover:bg-sky-600 text-sky-900 hover:text-white border border-sky-200 cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  إجازة
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canEdit}
+                                  title="إعادة للحضور الكامل"
+                                  aria-label={`حضور كامل للطالب ${row.fullName}`}
+                                  onClick={() => applyRowBulkStatus(row.studentId, 'present')}
+                                  className="px-1.5 py-1 text-[10.5px] font-bold rounded bg-emerald-50 hover:bg-emerald-600 text-emerald-900 hover:text-white border border-emerald-200 cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  ح
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`open-student-attendance-btn-${row.studentId}`}
+                                  title="سجل الغياب الفردي للطالب"
+                                  aria-label={`عرض سجل الغياب للطالب ${row.fullName}`}
+                                  onClick={() => void handleOpenStudentReport(row.studentId, row.inquiryCode)}
+                                  className="px-1.5 py-1 text-[10.5px] font-bold rounded bg-slate-100 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 cursor-pointer transition-colors inline-flex items-center gap-0.5"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  <span>سجل</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
           <datalist id="attendance-reason-presets">
@@ -1951,17 +2019,17 @@ export function AttendanceTab({
                 </div>
               </div>
 
-              <div className="overflow-x-auto max-h-72 border border-slate-200 rounded-lg">
-                <table className="w-full text-center text-xs border-collapse">
-                  <thead className="bg-slate-100 sticky top-0">
+              <div className="overflow-y-auto max-h-72 border border-slate-200 rounded-lg">
+                <table className="fit-table text-center text-[11px] sm:text-xs">
+                  <thead className="bg-slate-100">
                     <tr>
-                      <th className="p-2 border-b border-slate-200">الصف</th>
-                      <th className="p-2 border-b border-slate-200">الطالب</th>
-                      <th className="p-2 border-b border-slate-200">أيام كاملة</th>
-                      <th className="p-2 border-b border-slate-200">دروس (دون يوم كامل)</th>
-                      <th className="p-2 border-b border-slate-200">الغياب المحتسب</th>
-                      <th className="p-2 border-b border-slate-200">أيام الإجازة</th>
-                      <th className="p-2 border-b border-slate-200">الحالة</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[7%]">ت</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[23%]">الطالب</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[11%]">أيام</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[13%]">دروس</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[18%]">المحتسب</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[11%]">إجازة</th>
+                      <th className="p-1.5 border-b border-slate-200 w-[17%]">الحالة</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2014,30 +2082,28 @@ export function AttendanceTab({
             </div>
           )}
 
-          {/* Direct Entry Interactive Table */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {/* Direct Entry Interactive Table — 100% Width, Zero Horizontal Scroll */}
+          <div className="ui-card overflow-hidden">
             {loadingDirect ? (
-              <div className="p-8 text-center text-sm text-slate-500">
-                جاري تحميل بيانات الأرصدة المباشرة للطلبة...
-              </div>
+              <SkeletonTableRows rows={6} cols={6} />
             ) : filteredDirectRows.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 لا يوجد طلبة ضمن النطاق المحدد.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-center text-xs sm:text-sm border-collapse">
+              <div>
+                <table className="fit-table text-center text-[11px] sm:text-xs" data-testid="attendance-direct-table">
                   <thead className="bg-[#0B1F3A] text-white">
                     <tr>
-                      <th className="p-2.5 w-10">ت</th>
-                      <th className="p-2.5 min-w-[170px]">اسم الطالب والصف</th>
-                      <th className="p-2.5 w-32">أيام الغياب الكاملة</th>
-                      <th className="p-2.5 w-36">دروس الغياب (دون يوم كامل)</th>
-                      <th className="p-2.5 w-28">أيام الإجازة (لا تُحسب)</th>
-                      <th className="p-2.5 min-w-[150px]">السبب / ملاحظات</th>
-                      <th className="p-2.5 min-w-[140px]">الغياب المحتسب الإجمالي</th>
-                      <th className="p-2.5 w-20">النشر</th>
-                      <th className="p-2.5 w-20">تصفير</th>
+                      <th className="py-2 px-1 w-[4%]">ت</th>
+                      <th className="py-2 px-1 w-[19%]">الطالب والصف</th>
+                      <th className="py-2 px-0.5 w-[10%]">أيام</th>
+                      <th className="py-2 px-0.5 w-[10%]">دروس</th>
+                      <th className="py-2 px-0.5 w-[9%]">إجازة</th>
+                      <th className="py-2 px-1 w-[15%] hidden sm:table-cell">ملاحظات</th>
+                      <th className="py-2 px-1 w-[14%]">المحتسب</th>
+                      <th className="py-2 px-1 w-[8%] hidden sm:table-cell">النشر</th>
+                      <th className="py-2 px-1 w-[11%]">إجراء</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2096,7 +2162,7 @@ export function AttendanceTab({
                                   365
                                 )
                               }
-                              className="w-24 px-2 py-1.5 text-center font-extrabold rounded-lg border border-slate-300 bg-white tabular-nums"
+                              className="w-full max-w-[68px] px-1 py-1.5 text-center font-extrabold rounded-lg border border-slate-300 bg-white tabular-nums"
                             />
                           </td>
                           <td className="p-2">
@@ -2120,7 +2186,7 @@ export function AttendanceTab({
                                   2000
                                 )
                               }
-                              className="w-24 px-2 py-1.5 text-center font-extrabold rounded-lg border border-slate-300 bg-white tabular-nums"
+                              className="w-full max-w-[68px] px-1 py-1.5 text-center font-extrabold rounded-lg border border-slate-300 bg-white tabular-nums"
                             />
                           </td>
                           <td className="p-2">
@@ -2144,10 +2210,10 @@ export function AttendanceTab({
                                   365
                                 )
                               }
-                              className="w-20 px-2 py-1.5 text-center font-bold rounded-lg border border-slate-300 bg-white text-sky-900 tabular-nums"
+                              className="w-full max-w-[60px] px-1 py-1.5 text-center font-bold rounded-lg border border-slate-300 bg-white text-sky-900 tabular-nums"
                             />
                           </td>
-                          <td className="p-2">
+                          <td className="p-1.5 hidden sm:table-cell">
                             <input
                               type="text"
                               disabled={!canEdit}
@@ -2156,8 +2222,8 @@ export function AttendanceTab({
                               onChange={(e) =>
                                 updateDirectField(row.studentId, { notes: e.target.value })
                               }
-                              placeholder="مثال: رصيد الفصل الأول"
-                              className="w-full px-2 py-1.5 text-xs text-center rounded-lg border border-slate-300 bg-white"
+                              placeholder="ملاحظة..."
+                              className="w-full px-1.5 py-1.5 text-[11px] text-center rounded-lg border border-slate-300 bg-white"
                             />
                           </td>
                           <td className="p-2 text-xs">
@@ -2181,7 +2247,7 @@ export function AttendanceTab({
                               {combined.warningLabel}
                             </span>
                           </td>
-                          <td className="p-2 text-xs font-bold">
+                          <td className="p-1.5 text-[11px] font-bold hidden sm:table-cell">
                             {row.publishStatus === 'published' ? (
                               <span className="text-emerald-700">منشور</span>
                             ) : row.publishStatus === 'draft' ? (
@@ -2492,32 +2558,30 @@ export function AttendanceTab({
             </div>
           </div>
 
-          {/* Summary Roster Interactive Table */}
-          <div className="no-print bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {/* Summary Roster Interactive Table — 100% Width, Zero Horizontal Scroll */}
+          <div className="no-print ui-card overflow-hidden">
             {loadingSummary ? (
-              <div className="p-8 text-center text-sm text-slate-500">
-                جاري احتساب خلاصة الغيابات والإنذارات...
-              </div>
+              <SkeletonTableRows rows={6} cols={6} />
             ) : summaries.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
                 لا يوجد طلبة مطابقون للتصفية الحالية.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-center text-xs sm:text-sm border-collapse">
+              <div>
+                <table className="fit-table text-center text-[11px] sm:text-xs" data-testid="attendance-summary-table">
                   <thead className="bg-[#0B1F3A] text-white">
                     <tr>
-                      <th className="p-2.5 w-10">ت</th>
-                      <th className="p-2.5">اسم الطالب</th>
-                      <th className="p-2.5">الهوية الوطنية</th>
-                      <th className="p-2.5">الصف والشعبة</th>
-                      <th className="p-2.5">أيام كاملة</th>
-                      <th className="p-2.5">دروس (دون يوم كامل)</th>
-                      <th className="p-2.5">الغياب المحتسب (الإجمالي)</th>
-                      <th className="p-2.5">الإجازات (لا تُحسب)</th>
-                      <th className="p-2.5">موقف الإنذار</th>
-                      <th className="p-2.5">النشر</th>
-                      <th className="p-2.5">الإجراءات</th>
+                      <th className="py-2 px-1 w-[4%]">ت</th>
+                      <th className="py-2 px-1 w-[17%]">اسم الطالب</th>
+                      <th className="py-2 px-1 w-[11%] hidden md:table-cell">الهوية</th>
+                      <th className="py-2 px-1 w-[11%] hidden sm:table-cell">الصف والشعبة</th>
+                      <th className="py-2 px-0.5 w-[7%]">أيام</th>
+                      <th className="py-2 px-0.5 w-[7%]">دروس</th>
+                      <th className="py-2 px-1 w-[11%]">المحتسب</th>
+                      <th className="py-2 px-1 w-[8%] hidden md:table-cell">إجازة</th>
+                      <th className="py-2 px-1 w-[9%]">الإنذار</th>
+                      <th className="py-2 px-1 w-[6%] hidden sm:table-cell">النشر</th>
+                      <th className="py-2 px-1 w-[9%]">إجراءات</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2530,31 +2594,31 @@ export function AttendanceTab({
                       >
                         <td className="p-2 tabular-nums font-semibold text-slate-600">{idx + 1}</td>
                         <td className="p-2 font-bold text-[#0B1F3A]">{sum.fullName}</td>
-                        <td className="p-2 font-mono tabular-nums text-slate-700">
+                        <td className="p-1.5 font-mono tabular-nums text-slate-700 hidden md:table-cell">
                           {sum.inquiryCode}
                         </td>
-                        <td className="p-2 text-slate-700">
+                        <td className="p-1.5 text-slate-700 hidden sm:table-cell">
                           {sum.className} ({sum.sectionName})
                         </td>
-                        <td className="p-2 tabular-nums font-bold text-[#0B1F3A]">
-                          {sum.fullAbsentDays} يوم
+                        <td className="p-1 tabular-nums font-bold text-[#0B1F3A]">
+                          {sum.fullAbsentDays}
                         </td>
-                        <td className="p-2 tabular-nums font-bold">
-                          {sum.partialAbsentLessonsTotal} درس
+                        <td className="p-1 tabular-nums font-bold">
+                          {sum.partialAbsentLessonsTotal}
                         </td>
-                        <td className="p-2 font-extrabold tabular-nums text-[#0B1F3A]">
+                        <td className="p-1 font-extrabold tabular-nums text-[#0B1F3A]">
                           {formatAbsenceDurationArabic(
                             sum.effectiveAbsentDays,
                             sum.remainingAbsentLessons
                           )}
                         </td>
-                        <td className="p-2 tabular-nums text-sky-900 font-semibold">
-                          {sum.leaveDaysCount} يوم
-                          {sum.totalLeaveLessons > 0 ? ` / ${sum.totalLeaveLessons} درس` : ''}
+                        <td className="p-1 tabular-nums text-sky-900 font-semibold hidden md:table-cell">
+                          {sum.leaveDaysCount} ي
+                          {sum.totalLeaveLessons > 0 ? ` / ${sum.totalLeaveLessons} د` : ''}
                         </td>
-                        <td className="p-2">
+                        <td className="p-1">
                           <span
-                            className={`inline-block px-2 py-0.5 rounded text-xs font-bold ${
+                            className={`inline-block px-1.5 py-0.5 rounded text-[10.5px] font-bold ${
                               sum.warningLevel === 'warning3'
                                 ? 'bg-red-700 text-white'
                                 : sum.warningLevel === 'warning2'
@@ -2567,7 +2631,7 @@ export function AttendanceTab({
                             {sum.warningLabel}
                           </span>
                         </td>
-                        <td className="p-2 text-xs font-bold">
+                        <td className="p-1 text-[10.5px] font-bold hidden sm:table-cell">
                           {sum.publishStatus === 'published' ? (
                             <span className="text-emerald-700">منشور</span>
                           ) : sum.publishStatus === 'mixed' ? (
@@ -2578,15 +2642,15 @@ export function AttendanceTab({
                             <span className="text-slate-400">—</span>
                           )}
                         </td>
-                        <td className="p-2">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="p-1">
+                          <div className="flex flex-wrap items-center justify-center gap-1">
                             <button
                               type="button"
                               onClick={() => void handleOpenStudentReport(sum.studentId, sum.inquiryCode)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white rounded-lg cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[10.5px] font-bold bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white rounded-lg cursor-pointer"
                             >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>البطاقة والطباعة</span>
+                              <Eye className="w-3 h-3" />
+                              <span>سجل</span>
                             </button>
                             {canPublish && (sum.days.length > 0 || sum.hasDirectRecord) && (
                               <button
