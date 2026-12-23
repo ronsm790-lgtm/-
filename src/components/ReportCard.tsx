@@ -184,6 +184,7 @@ interface StudentMetaStripProps {
   inquiryCode: string;
   className: string;
   sectionName: string;
+  compact?: boolean;
 }
 
 function StudentMetaStrip({
@@ -191,37 +192,63 @@ function StudentMetaStrip({
   inquiryCode,
   className,
   sectionName,
+  compact = false,
 }: StudentMetaStripProps) {
   return (
-    <div dir="rtl" className="w-full border-y border-black/40 py-2.5 px-2">
+    <div
+      dir="rtl"
+      className={`w-full border-y border-black/40 ${compact ? 'py-1 px-2' : 'py-2.5 px-2'}`}
+    >
       <table className="w-full table-fixed border-collapse text-center text-sm">
         <tbody>
           <tr>
             <td className="w-[38%] align-middle px-1.5">
-              <div className="mb-1 print-text-sm text-[11px] font-semibold text-neutral-600 leading-normal">
+              <div
+                className={`${compact ? 'mb-0 card-meta-label' : 'mb-1 print-text-sm'} text-[11px] font-semibold text-neutral-600 leading-tight`}
+              >
                 اسم الطالب
               </div>
-              <div className="print-text font-extrabold text-black leading-normal">{fullName}</div>
+              <div
+                className={`${compact ? 'card-meta-value' : 'print-text'} font-extrabold text-black leading-tight`}
+              >
+                {fullName}
+              </div>
             </td>
             <td className="w-[22%] align-middle px-1.5">
-              <div className="mb-1 print-text-sm text-[11px] font-semibold text-neutral-600 leading-normal">
+              <div
+                className={`${compact ? 'mb-0 card-meta-label' : 'mb-1 print-text-sm'} text-[11px] font-semibold text-neutral-600 leading-tight`}
+              >
                 رقم الهوية الوطنية
               </div>
-              <div className="print-number font-mono font-bold text-black tabular-nums leading-normal">
+              <div
+                className={`${compact ? 'card-meta-number' : 'print-number'} font-mono font-bold text-black tabular-nums leading-tight`}
+              >
                 {inquiryCode}
               </div>
             </td>
             <td className="w-[25%] align-middle px-1.5">
-              <div className="mb-1 print-text-sm text-[11px] font-semibold text-neutral-600 leading-normal">
+              <div
+                className={`${compact ? 'mb-0 card-meta-label' : 'mb-1 print-text-sm'} text-[11px] font-semibold text-neutral-600 leading-tight`}
+              >
                 الصف الدراسي
               </div>
-              <div className="print-text font-bold text-black leading-normal">{className}</div>
+              <div
+                className={`${compact ? 'card-meta-value' : 'print-text'} font-bold text-black leading-tight`}
+              >
+                {className}
+              </div>
             </td>
             <td className="w-[15%] align-middle px-1.5">
-              <div className="mb-1 print-text-sm text-[11px] font-semibold text-neutral-600 leading-normal">
+              <div
+                className={`${compact ? 'mb-0 card-meta-label' : 'mb-1 print-text-sm'} text-[11px] font-semibold text-neutral-600 leading-tight`}
+              >
                 الشعبة
               </div>
-              <div className="print-text font-bold text-black leading-normal">{sectionName}</div>
+              <div
+                className={`${compact ? 'card-meta-value' : 'print-text'} font-bold text-black leading-tight`}
+              >
+                {sectionName}
+              </div>
             </td>
           </tr>
         </tbody>
@@ -356,27 +383,27 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
   return (
     <div
       dir="rtl"
-      className="print-a4-root print-sheet a4-landscape-sheet mx-auto border-2 border-black p-4 print:p-2 shadow-md bg-white text-black flex flex-col"
+      className="print-a4-root print-sheet a4-landscape-sheet all-results-landscape-sheet mx-auto border-2 border-black p-2.5 print:p-2 shadow-md bg-white text-black flex flex-col"
     >
-      <div className="border-[1.5px] border-black p-4 print:p-2.5 flex-1 flex flex-col justify-between gap-3 print:gap-1.5 bg-white text-black">
-        <div className="space-y-3 print:space-y-1.5">
+      <div className="border-[1.5px] border-black px-3 py-2 print:px-2.5 print:py-2 flex-1 flex flex-col justify-between gap-2 print:gap-1.5 bg-white text-black">
+        <div className="space-y-1.5 print:space-y-1">
           <OfficialSheetHeader
-            compact
+            density="roster"
             republicHeader={allReport.republicHeader}
             ministryHeader={allReport.ministryHeader}
             directorate={allReport.directorate}
             schoolName={allReport.schoolName}
             emblemUrl={allReport.emblemUrl}
             metaItems={[
-              <span key="year" className="font-semibold text-black print-text-sm">
+              <span key="year" className="font-semibold text-black card-meta-value">
                 العام الدراسي:{' '}
-                <span dir="ltr" className="print-number-sm font-bold text-black tabular-nums whitespace-nowrap">
+                <span dir="ltr" className="card-meta-number font-bold text-black tabular-nums whitespace-nowrap">
                   {allReport.academicYear}
                 </span>
               </span>,
-              <span key="title" className="font-semibold text-black print-text-sm">
+              <span key="title" className="font-semibold text-black card-meta-value">
                 بطاقة الدرجات المدرسية:{' '}
-                <span className="font-bold text-black print-text-sm">
+                <span className="font-extrabold text-black card-meta-value">
                   {isMinisterial ? 'السادس الإعدادي (وزاري)' : 'المرحلة الإعدادية'}
                 </span>
               </span>,
@@ -384,54 +411,55 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
           />
 
           <StudentMetaStrip
+            compact
             fullName={allReport.student.fullName}
             inquiryCode={allReport.student.inquiryCode}
             className={allReport.student.className}
             sectionName={allReport.student.sectionName}
           />
 
-          <table className="w-full border-collapse text-[13px] leading-snug text-center">
+          <table className="w-full table-fixed border-collapse text-center card-table">
             <thead>
               <tr className="bg-[#E5E7EB] text-black">
-                <th rowSpan={2} className="print-text border border-black px-1.5 py-2 text-center w-9 font-extrabold">
+                <th rowSpan={2} className="card-th border border-black px-1 py-1 text-center w-[34px] font-extrabold">
                   ت
                 </th>
                 <th
                   rowSpan={2}
-                  className="print-text-lg border border-black px-2.5 py-2 text-center font-extrabold min-w-[145px]"
+                  className="card-th-subject border border-black px-2 py-1 text-center font-extrabold w-[160px]"
                 >
                   المواد الدراسية
                 </th>
-                <th colSpan={3} className="print-text border border-black px-1 py-1.5 text-center font-extrabold">
+                <th colSpan={3} className="card-th border border-black px-1 py-1 text-center font-extrabold">
                   الفصل الأول
                 </th>
-                <th rowSpan={2} className="print-text border border-black px-1.5 py-2 text-center font-extrabold w-18">
+                <th rowSpan={2} className="card-th border border-black px-1 py-1 text-center font-extrabold w-[66px]">
                   نصف السنة
                 </th>
-                <th colSpan={3} className="print-text border border-black px-1 py-1.5 text-center font-extrabold">
+                <th colSpan={3} className="card-th border border-black px-1 py-1 text-center font-extrabold">
                   الفصل الثاني
                 </th>
                 <th
                   rowSpan={2}
-                  className="print-text border border-black px-1.5 py-2 text-center font-extrabold w-18 bg-[#D1D5DB]"
+                  className="card-th border border-black px-1 py-1 text-center font-extrabold w-[68px] bg-[#D1D5DB]"
                 >
                   السعي السنوي
                 </th>
                 {isMinisterial ? (
                   <th
                     rowSpan={2}
-                    className="print-text border border-black px-2 py-2 text-center font-extrabold w-24 bg-[#D1D5DB]"
+                    className="card-th border border-black px-1.5 py-1 text-center font-extrabold w-[88px] bg-[#D1D5DB]"
                   >
                     التأهيل
                   </th>
                 ) : (
                   <>
-                    <th rowSpan={2} className="print-text border border-black px-1.5 py-2 text-center font-extrabold w-18">
+                    <th rowSpan={2} className="card-th border border-black px-1 py-1 text-center font-extrabold w-[70px]">
                       الامتحان النهائي
                     </th>
                     <th
                       rowSpan={2}
-                      className="print-text border border-black px-1.5 py-2 text-center font-extrabold w-18 bg-[#D1D5DB]"
+                      className="card-th border border-black px-1 py-1 text-center font-extrabold w-[68px] bg-[#D1D5DB]"
                     >
                       الدرجة النهائية
                     </th>
@@ -439,28 +467,28 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                 )}
                 <th
                   rowSpan={2}
-                  className="print-text border border-black px-2 py-2 text-center font-extrabold min-w-[92px]"
+                  className="card-th border border-black px-1.5 py-1 text-center font-extrabold"
                 >
                   الملاحظات
                 </th>
               </tr>
               <tr className="bg-[#F3F4F6] text-black">
-                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-16 leading-tight">
+                <th className="card-th-sub border border-black px-0.5 py-1 text-center font-extrabold w-[60px] leading-tight">
                   الشهر الأول
                 </th>
-                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-16 leading-tight">
+                <th className="card-th-sub border border-black px-0.5 py-1 text-center font-extrabold w-[60px] leading-tight">
                   الشهر الثاني
                 </th>
-                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-18 leading-tight bg-[#E5E7EB]">
+                <th className="card-th-sub border border-black px-0.5 py-1 text-center font-extrabold w-[68px] leading-tight bg-[#E5E7EB]">
                   سعي الفصل الأول
                 </th>
-                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-16 leading-tight">
+                <th className="card-th-sub border border-black px-0.5 py-1 text-center font-extrabold w-[60px] leading-tight">
                   الشهر الأول
                 </th>
-                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-16 leading-tight">
+                <th className="card-th-sub border border-black px-0.5 py-1 text-center font-extrabold w-[60px] leading-tight">
                   الشهر الثاني
                 </th>
-                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-18 leading-tight bg-[#E5E7EB]">
+                <th className="card-th-sub border border-black px-0.5 py-1 text-center font-extrabold w-[68px] leading-tight bg-[#E5E7EB]">
                   سعي الفصل الثاني
                 </th>
               </tr>
@@ -479,38 +507,38 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                 const qual = row.ministerialQualification;
                 return (
                   <tr key={row.subjectId} className={rowBg}>
-                    <td className="print-number-sm border border-black px-1.5 py-2 print:py-1 text-center tabular-nums font-bold">
+                    <td className="card-num-sm border border-black px-0.5 py-[3px] text-center tabular-nums font-bold">
                       {row.sequence}
                     </td>
-                    <td className="print-text-lg border border-black px-2.5 py-2 print:py-1 text-center font-extrabold text-black">
+                    <td className="card-subject border border-black px-2 py-[3px] text-center font-extrabold text-black">
                       {row.subjectName}
                     </td>
-                    <td className="border border-black px-1 py-2 print:py-1 text-center">
-                      {formatScoreCell(row.sem1Month1, true, 'print-number text-[15px] sm:text-base')}
+                    <td className="border border-black px-0.5 py-[3px] text-center">
+                      {formatScoreCell(row.sem1Month1, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-1 py-2 print:py-1 text-center">
-                      {formatScoreCell(row.sem1Month2, true, 'print-number text-[15px] sm:text-base')}
+                    <td className="border border-black px-0.5 py-[3px] text-center">
+                      {formatScoreCell(row.sem1Month2, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-1 py-2 print:py-1 text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.sem1Average, true, 'print-number text-[15px] sm:text-base')}
+                    <td className="border border-black px-0.5 py-[3px] text-center bg-[#F3F4F6]">
+                      {formatScoreCell(row.sem1Average, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-1 py-2 print:py-1 text-center">
-                      {formatScoreCell(row.midyear, true, 'print-number text-[15px] sm:text-base')}
+                    <td className="border border-black px-0.5 py-[3px] text-center">
+                      {formatScoreCell(row.midyear, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-1 py-2 print:py-1 text-center">
-                      {formatScoreCell(row.sem2Month1, true, 'print-number text-[15px] sm:text-base')}
+                    <td className="border border-black px-0.5 py-[3px] text-center">
+                      {formatScoreCell(row.sem2Month1, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-1 py-2 print:py-1 text-center">
-                      {formatScoreCell(row.sem2Month2, true, 'print-number text-[15px] sm:text-base')}
+                    <td className="border border-black px-0.5 py-[3px] text-center">
+                      {formatScoreCell(row.sem2Month2, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-1 py-2 print:py-1 text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.sem2Average, true, 'print-number text-[15px] sm:text-base')}
+                    <td className="border border-black px-0.5 py-[3px] text-center bg-[#F3F4F6]">
+                      {formatScoreCell(row.sem2Average, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-1 py-2 print:py-1 text-center bg-[#F3F4F6]">
-                      {formatScoreCell(row.annualEffort, true, 'print-number text-base sm:text-[17px]')}
+                    <td className="border border-black px-0.5 py-[3px] text-center bg-[#F3F4F6]">
+                      {formatScoreCell(row.annualEffort, true, 'card-num-lg')}
                     </td>
                     {isMinisterial ? (
-                      <td className="print-text-sm border border-black px-2 py-2 print:py-1 text-center bg-[#E5E7EB] whitespace-nowrap text-xs sm:text-[13px]">
+                      <td className="card-note border border-black px-1 py-[3px] text-center bg-[#E5E7EB] whitespace-nowrap">
                         {qual === 'qualified' ? (
                           <span className="font-extrabold text-emerald-800">مؤهل</span>
                         ) : qual === 'not_qualified' ? (
@@ -521,23 +549,23 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                       </td>
                     ) : (
                       <>
-                        <td className="border border-black px-1 py-2 print:py-1 text-center">
+                        <td className="border border-black px-0.5 py-[3px] text-center">
                           {isExempt ? (
-                            <span className="print-text-sm font-extrabold text-emerald-800 text-xs sm:text-sm">معفو</span>
+                            <span className="card-note font-extrabold text-emerald-800">معفو</span>
                           ) : (
-                            formatScoreCell(row.finalExam, true, 'print-number text-[15px] sm:text-base')
+                            formatScoreCell(row.finalExam, true, 'card-num')
                           )}
                         </td>
                         <td
-                          className={`border border-black px-1 py-2 print:py-1 text-center ${
+                          className={`border border-black px-0.5 py-[3px] text-center ${
                             isSecondRoundUpdated ? 'bg-amber-100/80' : 'bg-[#E5E7EB]'
                           }`}
                         >
-                          {formatScoreCell(row.finalGrade, true, 'print-number text-base sm:text-[17px]')}
+                          {formatScoreCell(row.finalGrade, true, 'card-num-lg')}
                         </td>
                       </>
                     )}
-                    <td className="print-text-sm border border-black px-2 py-2 print:py-1 text-center text-xs text-black">
+                    <td className="card-note border border-black px-1.5 py-[3px] text-center text-black">
                       {[
                         row.isGeneralExempt
                           ? 'إعفاء عام'
@@ -559,40 +587,40 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
           </table>
 
           {isMinisterial ? (
-            <div className="w-full pt-1 print:pt-0.5">
-              <div className="print-text w-full h-9 print:h-7 border border-black bg-[#F9FAFB] px-4 flex items-center justify-between text-xs sm:text-sm font-bold text-black">
+            <div className="w-full pt-1">
+              <div className="card-summary w-full h-[28px] border border-black bg-[#F9FAFB] px-3 flex items-center justify-between font-bold text-black">
                 <span>النتيجة النهائية للتأهيل الوزاري:</span>
                 <span className={`font-extrabold ${ministerialTone}`}>{ministerialText || ''}</span>
-                <span className="w-16" />
+                <span className="w-14" />
               </div>
             </div>
           ) : (
-            <div className="w-full space-y-1.5 print:space-y-1 pt-1 print:pt-0.5">
-              <div className="print-text w-full h-8 print:h-7 border border-black bg-[#F9FAFB] px-4 flex items-center justify-between text-xs sm:text-sm font-bold text-black">
+            <div className="w-full space-y-1 pt-1">
+              <div className="card-summary w-full h-[26px] border border-black bg-[#F9FAFB] px-3 flex items-center justify-between font-bold text-black">
                 <span>نتيجة الدور الأول:</span>
                 <span className={`font-extrabold ${r1Tone}`}>
                   {iraqiSummary.isGeneralExempt
                     ? 'ناجح (إعفاء عام)'
                     : r1Text || ''}
                 </span>
-                <span className="w-16" />
+                <span className="w-14" />
               </div>
-              <div className="print-text w-full h-8 print:h-7 border border-black bg-white px-4 flex items-center justify-between text-xs sm:text-sm font-bold text-black">
+              <div className="card-summary w-full h-[26px] border border-black bg-white px-3 flex items-center justify-between font-bold text-black">
                 <span>نتيجة الدور الثاني:</span>
                 <span className="font-extrabold text-amber-900">
                   {iraqiSummary.hasSecondRoundUpdates ? iraqiSummary.standing : ''}
                 </span>
-                <span className="w-16" />
+                <span className="w-14" />
               </div>
             </div>
           )}
         </div>
 
-        <footer className="pt-1 print:pt-0 space-y-2 print:space-y-1 text-center">
+        <footer className="pt-0.5 space-y-1 text-center">
           <PrincipalSignature density="roster" />
 
           {allReport.footerText && (
-            <div className="print-footer border-t border-black pt-2 print:pt-1 text-center text-[11px] print:text-[10px] text-black leading-relaxed">
+            <div className="card-footer border-t border-black pt-1 text-center text-black leading-tight">
               {allReport.footerText}
             </div>
           )}
