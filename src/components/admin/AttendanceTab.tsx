@@ -68,6 +68,7 @@ import type {
 } from '../../types/school.ts';
 import { AttendanceReportCard, AttendanceRosterSheet } from '../AttendanceReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
+import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface AttendanceTabProps {
@@ -1067,57 +1068,24 @@ export function AttendanceTab({
   const lessonNumbers = Array.from({ length: config.lessonsPerDay }, (_, i) => i + 1);
 
   return (
-    <div className="space-y-4">
-      {/* Standard Sub-Tabs Bar */}
-      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-2">
-          {(
-            [
-              { id: 'daily', label: 'التسجيل اليومي (6 دروس)', icon: CalendarDays },
-              { id: 'direct', label: 'الرفع المباشر', icon: Layers },
-              {
-                id: 'summary',
-                label: 'الخلاصة والإنذارات',
-                icon: ClipboardList,
-                badge: summaryStats.warnedTotalCount > 0 ? summaryStats.warnedTotalCount : undefined,
-              },
-              { id: 'settings', label: 'الضوابط والإعدادات', icon: Settings2 },
-            ] as Array<{
-              id: 'daily' | 'direct' | 'summary' | 'settings';
-              label: string;
-              icon: typeof CalendarDays;
-              badge?: number;
-            }>
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = subTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSubTab(tab.id)}
-                className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-                  active
-                    ? 'bg-[#0B1F3A] text-white'
-                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700'
-                }`}
-              >
-                <Icon className={`w-4 h-4 ${active ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-[#E3B946]'}`} />
-                <span>{tab.label}</span>
-                {tab.badge !== undefined && tab.badge > 0 && (
-                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {tab.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1 tabular-nums">
-          النظام المعتمد: {config.lessonsPerDay} دروس · كل {config.absentLessonsToFullDay} دروس غياب = يوم ·
-          إنذار أول ({config.warning1Days}) / ثانٍ ({config.warning2Days}) / نهائي ({config.warning3Days})
-        </span>
-      </div>
+    <div className="space-y-3">
+      <UnifiedSubTabs
+        ariaLabel="أقسام الغيابات"
+        activeId={subTab}
+        onChange={setSubTab}
+        metaText={`النظام المعتمد: ${config.lessonsPerDay} دروس · كل ${config.absentLessonsToFullDay} دروس غياب = يوم · إنذار أول (${config.warning1Days}) / ثانٍ (${config.warning2Days}) / نهائي (${config.warning3Days})`}
+        items={[
+          { id: 'daily', label: 'التسجيل اليومي (6 دروس)', icon: CalendarDays },
+          { id: 'direct', label: 'الرفع المباشر', icon: Layers },
+          {
+            id: 'summary',
+            label: 'الخلاصة والإنذارات',
+            icon: ClipboardList,
+            badge: summaryStats.warnedTotalCount > 0 ? summaryStats.warnedTotalCount : undefined,
+          },
+          { id: 'settings', label: 'الضوابط والإعدادات', icon: Settings2 },
+        ]}
+      />
 
       {/* Warning Banner visible across Daily/Summary whenever students crossed warning thresholds */}
       {summaryStats.warnedTotalCount > 0 && subTab !== 'settings' && (
@@ -1207,7 +1175,7 @@ export function AttendanceTab({
           data-testid="admin-student-attendance-modal"
           dir="rtl"
         >
-          <div className="max-w-7xl mx-auto space-y-4 print:max-w-none print:space-y-0">
+          <div className="w-full space-y-3 print:max-w-none print:space-y-0">
             <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
               <div className="flex items-center gap-2.5 min-w-0">
                 <SectionIconBadge icon={IdCard} tone="navy" size="sm" />

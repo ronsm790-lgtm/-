@@ -100,6 +100,7 @@ import type {
 } from '../../types/school.ts';
 import { ExamSeatingTab } from './ExamSeatingTab.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
+import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 
 interface SchedulesHubTabProps {
   currentAdmin: AdminUser;
@@ -1462,18 +1463,18 @@ export function SchedulesHubTab({
   }, [classes, currentAdmin.fullName, filterClassId, filterSectionId, isTeacher, sections]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {/* Header & Optional Sub-Tab Switcher */}
-      <section className="no-print bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      <section className="no-print ui-panel space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <SectionIconBadge
               icon={lockedSubTab === 'exams' || subTab === 'exams' ? CalendarCheck2 : CalendarRange}
-              tone={lockedSubTab === 'exams' || subTab === 'exams' ? 'gold' : 'navy'}
-              size="lg"
+              tone="navy"
+              size="md"
             />
-            <div>
-              <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A]">
+            <div className="min-w-0">
+              <h2 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white">
                 {lockedSubTab === 'weekly'
                   ? isTeacher
                     ? 'جدولي الأسبوعي للحصص'
@@ -1484,7 +1485,7 @@ export function SchedulesHubTab({
                       : 'إدارة جداول الامتحانات'
                     : 'إدارة الجداول الأسبوعية وجداول الامتحانات'}
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                 {subTab === 'weekly'
                   ? 'جدول مستقل لكل صف وشعبة بالأيام من الأحد للخميس وبنموذج A4 أفقي معتمد برقم نموذج خاص.'
                   : subTab === 'exams'
@@ -1500,9 +1501,9 @@ export function SchedulesHubTab({
                 type="button"
                 disabled={weeklyExportingType !== null}
                 onClick={() => void handlePrintWeeklyInline()}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
+                className="ui-btn-uniform bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white disabled:opacity-60"
               >
-                <Printer className="w-4 h-4 text-[#C59B27]" />
+                <Printer className="text-[#E3B946]" />
                 <span>{weeklyExportingType === 'print' ? 'جاري التحضير...' : 'طباعة الجدول A4 أفقي'}</span>
               </button>
             )}
@@ -1512,13 +1513,13 @@ export function SchedulesHubTab({
                 onClick={() =>
                   setSubTab(subTab === 'revisions' ? lockedSubTab : 'revisions')
                 }
-                className={`min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                className={`ui-btn-uniform border ${
                   subTab === 'revisions'
-                    ? 'bg-[#C59B27] text-[#0B1F3A]'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                    : 'bg-slate-50 hover:bg-slate-100 text-[#0B1F3A] border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
                 }`}
               >
-                <History className="w-4 h-4" />
+                <History className={subTab === 'revisions' ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-[#E3B946]'} />
                 <span>
                   {subTab === 'revisions'
                     ? lockedSubTab === 'weekly'
@@ -1532,48 +1533,33 @@ export function SchedulesHubTab({
         </div>
 
         {!lockedSubTab && (
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() => setSubTab('weekly')}
-              className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                subTab === 'weekly'
-                  ? 'bg-[#0B1F3A] text-white shadow-xs'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-              }`}
-            >
-              <CalendarRange className={`w-4 h-4 ${subTab === 'weekly' ? 'text-[#C59B27]' : ''}`} />
-              <span>الجدول الأسبوعي للحصص ({roleScopedWeekly.length})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSubTab('exams')}
-              className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                subTab === 'exams'
-                  ? 'bg-[#0B1F3A] text-white shadow-xs'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-              }`}
-            >
-              <CalendarCheck2 className={`w-4 h-4 ${subTab === 'exams' ? 'text-[#C59B27]' : ''}`} />
-              <span>جداول الامتحانات ({roleScopedExams.length})</span>
-            </button>
-
-            {isManager && (
-              <button
-                type="button"
-                onClick={() => setSubTab('revisions')}
-                className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-all ${
-                  subTab === 'revisions'
-                    ? 'bg-[#0B1F3A] text-white shadow-xs'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                }`}
-              >
-                <History className={`w-4 h-4 ${subTab === 'revisions' ? 'text-[#C59B27]' : ''}`} />
-                <span>سجل التعديلات ({revisions.length})</span>
-              </button>
-            )}
-          </div>
+          <UnifiedSubTabs
+            embedded
+            ariaLabel="أقسام الجداول"
+            activeId={subTab}
+            onChange={setSubTab}
+            items={[
+              {
+                id: 'weekly',
+                label: `الجدول الأسبوعي (${roleScopedWeekly.length})`,
+                icon: CalendarRange,
+              },
+              {
+                id: 'exams',
+                label: `جداول الامتحانات (${roleScopedExams.length})`,
+                icon: CalendarCheck2,
+              },
+              ...(isManager
+                ? [
+                    {
+                      id: 'revisions' as const,
+                      label: `سجل التعديلات (${revisions.length})`,
+                      icon: History,
+                    },
+                  ]
+                : []),
+            ]}
+          />
         )}
       </section>
 

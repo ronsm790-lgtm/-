@@ -52,6 +52,7 @@ import {
 } from '../../types/school.ts';
 import { AllResultsReportCard, ReportCard } from '../ReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
+import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 import { AccountRequestsTab } from './AccountRequestsTab.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 import { VoiceStudentWorkspace } from './VoiceStudentWorkspace.tsx';
@@ -707,33 +708,18 @@ export function StudentsTab({
   ];
 
   return (
-    <div className="space-y-4 print:space-y-0">
-      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap gap-2">
-        {studentTabs.map((tab) => {
-          const Icon = tab.icon;
-          const active = studentsSubTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStudentsSubTab(tab.id)}
-              className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-                active
-                  ? 'bg-[#0B1F3A] text-white'
-                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              <Icon className={`w-4 h-4 ${active ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-[#E3B946]'}`} />
-              <span>{tab.label}</span>
-              {tab.badge !== undefined && tab.badge > 0 && (
-                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+    <div className="space-y-3 print:space-y-0">
+      <UnifiedSubTabs
+        ariaLabel="أقسام الطلبة"
+        activeId={studentsSubTab}
+        onChange={setStudentsSubTab}
+        items={studentTabs.map((tab) => ({
+          id: tab.id,
+          label: tab.label,
+          icon: tab.icon,
+          badge: tab.badge,
+        }))}
+      />
 
       {studentsSubTab === 'requests' && currentAdmin ? (
         <AccountRequestsTab
@@ -759,17 +745,17 @@ export function StudentsTab({
           onChanged={onChanged}
         />
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-3">
       {/* Toolbar */}
-      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
-          <div className="flex items-center gap-2.5">
-            <SectionIconBadge icon={UsersRound} tone="indigo" size="sm" />
-            <h3 className="font-display text-sm sm:text-base font-bold text-[#0B1F3A] dark:text-white">
+      <div className="no-print ui-panel space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+          <div className="flex items-center gap-2">
+            <SectionIconBadge icon={UsersRound} tone="navy" size="sm" />
+            <h3 className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
               دليل وسجلات الطلبة
             </h3>
           </div>
-          <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/50 text-xs font-bold text-[#1E4E8C] dark:text-blue-300 tabular-nums">
+          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-xs font-bold text-[#0B1F3A] dark:text-[#E3B946] tabular-nums">
             المطابقون: {filtered.length}
           </span>
         </div>

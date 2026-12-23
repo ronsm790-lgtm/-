@@ -12,6 +12,7 @@ import { apiFetch } from '../../lib/api.ts';
 import { emitObjectionResolutionNotification } from '../../lib/notificationsService.ts';
 import type { AdminUser, GradeObjection } from '../../types/school.ts';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
+import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 
 interface ObjectionsTabProps {
   currentAdmin: AdminUser;
@@ -262,31 +263,20 @@ export function ObjectionsTab({
         </div>
 
         {/* Filters & Search */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist">
-            {(
-              [
-                { id: 'pending', label: 'قيد التدقيق', count: counts.pending },
-                { id: 'mismatching', label: 'غير مطابقة', count: counts.mismatching },
-                { id: 'matching', label: 'مطابقة', count: counts.matching },
-                { id: 'all', label: 'الكل', count: counts.total },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={filter === tab.id}
-                onClick={() => setFilter(tab.id)}
-                className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer tabular-nums ${
-                  filter === tab.id
-                    ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {tab.label} ({tab.count})
-              </button>
-            ))}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex-1 min-w-0">
+            <UnifiedSubTabs
+              embedded
+              ariaLabel="تصفية الاعتراضات"
+              activeId={filter}
+              onChange={(id) => setFilter(id as ObjectionFilter)}
+              items={[
+                { id: 'pending', label: `قيد التدقيق (${counts.pending})` },
+                { id: 'mismatching', label: `غير مطابقة (${counts.mismatching})` },
+                { id: 'matching', label: `مطابقة (${counts.matching})` },
+                { id: 'all', label: `الكل (${counts.total})` },
+              ]}
+            />
           </div>
 
           <div className="relative w-full md:w-72">

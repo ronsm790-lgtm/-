@@ -529,19 +529,19 @@ export function HomeFeedSection({
   return (
     <div className="space-y-4">
       {/* Main Unified Home Header */}
-      <section className="bg-white border border-slate-200 rounded-2xl shadow-xs p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+      <section className="ui-panel p-3 sm:p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <img
               src={settings.emblemUrl || '/assets/aistudio/school_logo_original_f35f0f97.jpg'}
               alt={settings.schoolName || SCHOOL_SIGNATURE}
-              className="w-11 h-11 rounded-xl object-cover border border-[#C59B27]/50 shrink-0"
+              className="w-9 h-9 rounded-lg object-cover border border-[#C59B27]/60 shrink-0"
             />
             <div className="min-w-0">
-              <h1 className="font-display text-lg sm:text-xl font-black text-[#0B1F3A] truncate">
+              <h1 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A] dark:text-white truncate">
                 الصفحة الرئيسية
               </h1>
-              <p className="text-xs text-slate-600 font-semibold truncate">
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold truncate">
                 {actor.kind === 'student'
                   ? `${actor.fullName} · ${actor.className} — شعبة ${actor.sectionName}`
                   : `${settings.schoolName || SCHOOL_SIGNATURE} · المنشورات والتبليغات (${visibleAnnouncements.length})`}
@@ -555,12 +555,12 @@ export function HomeFeedSection({
                 type="button"
                 data-testid="home-communication-tab"
                 onClick={communicationTab.onOpen}
-                className="group min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 hover:border-[#0B1F3A] text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
+                className="group ui-btn-uniform min-w-[104px] bg-slate-50 hover:bg-[#0B1F3A] text-[#0B1F3A] hover:text-white border border-slate-200 hover:border-[#0B1F3A] cursor-pointer"
               >
-                <MessageSquare className="w-4 h-4 text-[#1E4E8C] group-hover:text-[#C59B27] transition-colors shrink-0" />
+                <MessageSquare className="w-3.5 h-3.5 text-[#1E4E8C] group-hover:text-[#C59B27] transition-colors shrink-0" />
                 <span>{communicationTab.label || 'التواصل'}</span>
                 {Boolean(communicationTab.badgeCount && communicationTab.badgeCount > 0) && (
-                  <span className="min-w-[18px] h-[18px] px-1.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                  <span className="min-w-[18px] h-[18px] px-1 rounded bg-rose-600 text-white text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums">
                     {communicationTab.badgeCount}
                   </span>
                 )}
@@ -570,16 +570,16 @@ export function HomeFeedSection({
               <button
                 type="button"
                 onClick={() => setComposerOpen((v) => !v)}
-                className="min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="ui-btn-uniform min-w-[126px] bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white border border-[#0B1F3A] cursor-pointer"
               >
                 {composerOpen ? (
                   <>
-                    <ChevronUp className="w-4 h-4 text-[#C59B27]" />
-                    <span>إخفاء لوحة النشر</span>
+                    <ChevronUp className="w-3.5 h-3.5 text-[#C59B27]" />
+                    <span>إخفاء النشر</span>
                   </>
                 ) : (
                   <>
-                    <Plus className="w-4 h-4 text-[#C59B27]" />
+                    <Plus className="w-3.5 h-3.5 text-[#C59B27]" />
                     <span>منشور جديد</span>
                   </>
                 )}
@@ -590,14 +590,14 @@ export function HomeFeedSection({
 
         {/* Category Filters (Staff only — removed from Student UI so all posts appear directly by type) */}
         {actor.kind !== 'student' && (
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-2 overflow-x-auto pb-1">
+          <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto pb-0.5">
             <button
               type="button"
               onClick={() => setSelectedCategoryFilter('all')}
-              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap border transition-colors cursor-pointer ${
+              className={`h-[34px] min-w-[78px] px-3 rounded-lg text-[11px] font-bold whitespace-nowrap border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                 selectedCategoryFilter === 'all'
                   ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
               }`}
             >
               الكل
@@ -609,10 +609,10 @@ export function HomeFeedSection({
                   key={cat}
                   type="button"
                   onClick={() => setSelectedCategoryFilter(cat)}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap border transition-colors cursor-pointer ${
+                  className={`h-[34px] min-w-[78px] px-3 rounded-lg text-[11px] font-bold whitespace-nowrap border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                     active
-                      ? 'bg-[#0B1F3A] text-[#C59B27] border-[#0B1F3A]'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      ? 'bg-[#0B1F3A] text-white border-[#C59B27]'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
                   }`}
                 >
                   {cat}
@@ -627,14 +627,14 @@ export function HomeFeedSection({
       {canPublish && composerOpen && (
         <section
           aria-label="لوحة النشر في الصفحة الرئيسية"
-          className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden"
+          className="ui-panel overflow-hidden"
         >
-          <div className="h-1 bg-[#C59B27]" />
-          <form onSubmit={handlePublish} className="p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="h-[3px] bg-[#C59B27]" />
+          <form onSubmit={handlePublish} className="p-3 sm:p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
               <div className="flex items-center gap-2">
-                <div className="w-9 h-9 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-                  <Send className="w-4 h-4" />
+                <div className="w-8 h-8 rounded-lg bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
+                  <Send className="w-3.5 h-3.5" />
                 </div>
                 <div>
                   <h2 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A]">

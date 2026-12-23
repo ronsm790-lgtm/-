@@ -9,6 +9,7 @@ import {
   Printer,
   XCircle,
 } from 'lucide-react';
+import { UnifiedSubTabs } from './ui/UnifiedSubTabs.tsx';
 import {
   exportElementsAsPdf,
   exportElementsAsPngFiles,
@@ -227,116 +228,76 @@ export function StudentSchedulesFullView({
       <style media="print">{`@page { size: A4 ${subTab === 'weekly' ? 'landscape' : 'portrait'}; margin: 7mm; }`}</style>
 
       {/* Top Switcher & Print/Export Toolbar */}
-      <div className="no-print bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-            <CalendarRange className="w-6 h-6" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A]">
-              الجداول المعتمدة — {session.className} (شعبة {session.sectionName})
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              معاينة مباشرة بصيغة A4 جاهزة للطباعة والحفظ بصيغة PDF أو صورة.
-            </p>
+      <div className="no-print ui-panel space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#0B1F3A] text-[#E3B946] flex items-center justify-center shrink-0">
+              <CalendarRange className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white">
+                الجداول المعتمدة — {session.className} (شعبة {session.sectionName})
+              </h2>
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                معاينة مباشرة بصيغة A4 جاهزة للطباعة والحفظ بصيغة PDF أو صورة.
+              </p>
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 max-w-full">
-          <div
-            role="tablist"
-            aria-label="نوع الجدول"
-            className="inline-flex flex-wrap p-1 rounded-xl bg-slate-100 border border-slate-200 max-w-full"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'weekly'}
-              onClick={() => setSubTab('weekly')}
-              className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                subTab === 'weekly'
-                  ? 'bg-[#0B1F3A] text-white'
-                  : 'text-slate-600 hover:text-[#0B1F3A]'
-              }`}
-            >
-              الجدول الأسبوعي ({studentWeekly.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'exams'}
-              onClick={() => {
-                setSubTab('exams');
-              }}
-              className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                subTab === 'exams'
-                  ? 'bg-[#0B1F3A] text-white'
-                  : 'text-slate-600 hover:text-[#0B1F3A]'
-              }`}
-            >
-              جدول الامتحانات ({studentExams.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'seating'}
-              onClick={() => setSubTab('seating')}
-              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                subTab === 'seating'
-                  ? 'bg-[#C59B27] text-[#0B1F3A]'
-                  : 'text-slate-600 hover:text-[#0B1F3A]'
-              }`}
-            >
-              <Armchair className="w-3.5 h-3.5" />
-              <span>أماكن الجلوس</span>
-            </button>
-          </div>
+        <UnifiedSubTabs
+          embedded
+          ariaLabel="نوع الجدول"
+          activeId={subTab}
+          onChange={setSubTab}
+          items={[
+            { id: 'weekly', label: `الجدول الأسبوعي (${studentWeekly.length})`, icon: CalendarRange },
+            { id: 'exams', label: `جدول الامتحانات (${studentExams.length})`, icon: BookOpen },
+            { id: 'seating', label: 'أماكن الجلوس', icon: Armchair },
+          ]}
+        />
 
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
           {subTab === 'exams' && examTitleOptions.length > 0 && (
             <div
               role="tablist"
               aria-label="عرض جدول الامتحان أو مادة الامتحان"
-              className="inline-flex flex-wrap p-1 rounded-xl bg-amber-50 border border-amber-200 max-w-full"
+              className="ui-subtab-bar grid-cols-2 w-full sm:w-[296px]"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={examViewMode === 'timetable'}
+                data-active={examViewMode === 'timetable' ? 'true' : 'false'}
                 onClick={() => setExamViewMode('timetable')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                  examViewMode === 'timetable'
-                    ? 'bg-[#0B1F3A] text-white'
-                    : 'text-[#0B1F3A] hover:bg-amber-100'
-                }`}
+                className="ui-subtab-btn"
               >
-                جدول المواعيد
+                <CalendarRange className="w-3.5 h-3.5 shrink-0" />
+                <span>جدول المواعيد</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={examViewMode === 'material'}
+                data-active={examViewMode === 'material' ? 'true' : 'false'}
                 onClick={() => setExamViewMode('material')}
-                className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                  examViewMode === 'material'
-                    ? 'bg-[#C59B27] text-[#0B1F3A]'
-                    : 'text-[#0B1F3A] hover:bg-amber-100'
-                }`}
+                className="ui-subtab-btn"
               >
-                <BookOpen className="w-3.5 h-3.5" />
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span>مادة الامتحان</span>
               </button>
             </div>
           )}
 
           {subTab !== 'seating' && (
-            <>
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 w-full sm:w-auto">
               <button
                 type="button"
                 disabled={exportingType !== null}
                 onClick={() => void handlePrint()}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
+                className="ui-btn-uniform sm:min-w-[112px] bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white border border-[#0B1F3A] cursor-pointer disabled:opacity-60"
               >
-                <Printer className="w-4 h-4 text-[#C59B27]" />
+                <Printer className="w-3.5 h-3.5 text-[#E3B946]" />
                 <span>{exportingType === 'print' ? 'جاري التحضير...' : 'طباعة A4'}</span>
               </button>
 
@@ -344,9 +305,9 @@ export function StudentSchedulesFullView({
                 type="button"
                 disabled={exportingType !== null}
                 onClick={() => void handleDownloadPdf()}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] text-xs font-extrabold rounded-xl cursor-pointer disabled:opacity-60"
+                className="ui-btn-uniform sm:min-w-[112px] bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] border border-[#C59B27] cursor-pointer disabled:opacity-60"
               >
-                <Download className="w-4 h-4" />
+                <Download className="w-3.5 h-3.5" />
                 <span>{exportingType === 'pdf' ? 'جاري الحفظ...' : 'حفظ PDF'}</span>
               </button>
 
@@ -354,19 +315,29 @@ export function StudentSchedulesFullView({
                 type="button"
                 disabled={exportingType !== null}
                 onClick={() => void handleDownloadPng()}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-[#0B1F3A] text-xs font-bold rounded-xl cursor-pointer disabled:opacity-60"
+                className="ui-btn-uniform sm:min-w-[112px] bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-100 border border-slate-200 dark:border-slate-700 cursor-pointer disabled:opacity-60"
               >
-                <ImageDown className="w-4 h-4 text-[#1E4E8C]" />
+                <ImageDown className="w-3.5 h-3.5 text-[#1E4E8C] dark:text-[#E3B946]" />
                 <span>{exportingType === 'png' ? 'جاري الحفظ...' : 'حفظ صورة'}</span>
               </button>
-            </>
+
+              {onBackHome && (
+                <button
+                  type="button"
+                  onClick={onBackHome}
+                  className="ui-btn-uniform sm:min-w-[112px] bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  العودة للرئيسية
+                </button>
+              )}
+            </div>
           )}
 
-          {onBackHome && (
+          {subTab === 'seating' && onBackHome && (
             <button
               type="button"
               onClick={onBackHome}
-              className="min-h-[40px] px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+              className="ui-btn-uniform min-w-[112px] bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               العودة للرئيسية
             </button>
@@ -410,51 +381,45 @@ export function StudentSchedulesFullView({
 
       {/* Per-Exam Schedule & Paired "مادة الامتحان" Bar */}
       {subTab === 'exams' && examTitleOptions.length > 0 && (
-        <div className="no-print bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-4 space-y-2.5 shadow-xs">
+        <div className="no-print ui-panel space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-[#0B1F3A]">
+            <span className="text-xs font-extrabold text-[#0B1F3A] dark:text-slate-100">
               الجداول الامتحانية المنشورة ({examTitleOptions.length}) — اختر الجدول أو اضغط «مادة الامتحان» لكل امتحان:
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {examTitleOptions.map((title) => {
               const isActive = title === activeExamTitle;
               return (
                 <div
                   key={title}
-                  className={`inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border transition-colors ${
+                  className={`grid grid-cols-2 gap-1 p-1 rounded-lg border transition-colors ${
                     isActive
-                      ? 'bg-slate-100 border-[#0B1F3A]/40'
-                      : 'bg-slate-50 border-slate-200'
+                      ? 'bg-slate-100 dark:bg-slate-800 border-[#0B1F3A]/40 dark:border-[#C59B27]/50'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
                   }`}
                 >
                   <button
                     type="button"
+                    data-active={isActive && examViewMode === 'timetable' ? 'true' : 'false'}
                     onClick={() => {
                       setSelectedExamTitle(title);
                       setExamViewMode('timetable');
                     }}
-                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                      isActive && examViewMode === 'timetable'
-                        ? 'bg-[#0B1F3A] text-white'
-                        : 'text-[#0B1F3A] hover:bg-white'
-                    }`}
+                    className="ui-subtab-btn h-[36px]"
                   >
-                    {title}
+                    <span className="truncate">{title}</span>
                   </button>
                   <button
                     type="button"
+                    data-active={isActive && examViewMode === 'material' ? 'true' : 'false'}
                     onClick={() => {
                       setSelectedExamTitle(title);
                       setExamViewMode('material');
                     }}
-                    className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
-                      isActive && examViewMode === 'material'
-                        ? 'bg-[#C59B27] text-[#0B1F3A]'
-                        : 'bg-amber-50 text-[#0B1F3A] border border-amber-200 hover:bg-amber-100'
-                    }`}
+                    className="ui-subtab-btn h-[36px]"
                   >
-                    <BookOpen className="w-3.5 h-3.5 text-[#9B7514]" />
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
                     <span>مادة الامتحان</span>
                   </button>
                 </div>

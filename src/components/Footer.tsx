@@ -9,7 +9,7 @@ interface FooterProps {
 export function Footer({ settings }: FooterProps) {
   return (
     <footer className="no-print bg-[#0B1F3A] text-slate-300 border-t-2 border-[#C59B27]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
+      <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 text-center sm:text-right">
           <span className="font-display font-bold text-white">{settings.schoolName}</span>
           <span className="text-slate-500">·</span>

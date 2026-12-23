@@ -25,6 +25,7 @@ import { GradesTab } from './GradesTab.tsx';
 import { GroupResultsTab } from './GroupResultsTab.tsx';
 import { ObjectionsTab } from './ObjectionsTab.tsx';
 import { VoiceGradeWorkspace } from './VoiceGradeWorkspace.tsx';
+import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 
 export type GradesHubSubTab =
   | 'control'
@@ -180,33 +181,18 @@ export function GradesHubTab({
   const visibleTabs = tabs.filter((t) => t.visible);
 
   return (
-    <div className="space-y-4">
-      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 flex flex-wrap gap-2">
-        {visibleTabs.map((tab) => {
-          const Icon = tab.icon;
-          const active = subTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => handleSelectSubTab(tab.id)}
-              className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
-                active
-                  ? 'bg-[#0B1F3A] text-white'
-                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              <Icon className={`w-4 h-4 ${active ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-[#E3B946]'}`} />
-              <span>{tab.label}</span>
-              {tab.badge !== undefined && tab.badge > 0 && (
-                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+    <div className="space-y-3">
+      <UnifiedSubTabs
+        ariaLabel="أقسام الدرجات"
+        activeId={subTab}
+        onChange={handleSelectSubTab}
+        items={visibleTabs.map((tab) => ({
+          id: tab.id,
+          label: tab.label,
+          icon: tab.icon,
+          badge: tab.badge,
+        }))}
+      />
 
       {subTab === 'control' && canManageControl && (
         <ControlTab

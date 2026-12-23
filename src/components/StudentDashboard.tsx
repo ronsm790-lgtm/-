@@ -90,6 +90,7 @@ import { AllResultsReportCard, ReportCard } from './ReportCard.tsx';
 import { PrivateInquiryCenter } from './PrivateInquiryCenter.tsx';
 import { StudentDailyEvaluationPanel } from './StudentDailyEvaluationPanel.tsx';
 import { StudentSchedulesFullView } from './StudentSchedulesPanel.tsx';
+import { UnifiedSubTabs } from './ui/UnifiedSubTabs.tsx';
 import { useAppearance } from '../lib/appearanceContext.tsx';
 import {
   HOME_BACKGROUND_PRESETS,
@@ -902,7 +903,7 @@ export function StudentDashboard({
           : 'bg-[#F8FAFC] dark:bg-[#071224]'
       }`}
     >
-      <div className="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-5 space-y-5">
+      <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-3 sm:py-4 space-y-3">
         {yearPermissions.isArchived && (
           <div
             role="status"
@@ -942,45 +943,18 @@ export function StudentDashboard({
         <div className="min-w-0 space-y-5">
         {/* TAB 1: GRADES */}
         {activeTab === 'grades' && (
-          <div className="space-y-5">
-            {/* Grades Subsection Toggle: Official Results vs Daily Evaluation */}
-            <div
-              role="tablist"
-              aria-label="أقسام الدرجات"
-              className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 inline-flex flex-wrap items-center gap-1.5 shadow-xs"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={gradesSubTab === 'official'}
-                onClick={() => setGradesSubTab('official')}
-                className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
-                  gradesSubTab === 'official'
-                    ? 'bg-[#0B1F3A] text-white shadow-xs'
-                    : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <BookOpen className="w-4 h-4 text-[#C59B27]" />
-                <span>الدرجات والنتائج الرسمية</span>
-              </button>
-
-              {yearPermissions.canViewDailyEvaluation && (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={gradesSubTab === 'daily_evaluation'}
-                  onClick={() => setGradesSubTab('daily_evaluation')}
-                  className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition-colors cursor-pointer ${
-                    gradesSubTab === 'daily_evaluation'
-                      ? 'bg-[#0B1F3A] text-white shadow-xs'
-                      : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <ClipboardCheck className="w-4 h-4 text-[#C59B27]" />
-                  <span>التقييم اليومي</span>
-                </button>
-              )}
-            </div>
+          <div className="space-y-3">
+            <UnifiedSubTabs
+              ariaLabel="أقسام الدرجات"
+              activeId={gradesSubTab}
+              onChange={setGradesSubTab}
+              items={[
+                { id: 'official', label: 'الدرجات والنتائج الرسمية', icon: BookOpen },
+                ...(yearPermissions.canViewDailyEvaluation
+                  ? [{ id: 'daily_evaluation' as const, label: 'التقييم اليومي', icon: ClipboardCheck }]
+                  : []),
+              ]}
+            />
 
             {yearPermissions.canViewDailyEvaluation && gradesSubTab === 'daily_evaluation' ? (
               <StudentDailyEvaluationPanel
@@ -1245,18 +1219,18 @@ export function StudentDashboard({
         {activeTab === 'home' && !yearPermissions.isArchived && (
           homeSubTab === 'communication' ? (
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2.5 shadow-2xs">
+              <div className="ui-panel flex items-center justify-between gap-2">
                 <button
                   type="button"
                   data-testid="home-communication-back"
                   onClick={() => setHomeSubTab('feed')}
-                  className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-[#0B1F3A] hover:text-white text-[#0B1F3A] dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                  className="ui-btn-uniform bg-slate-50 dark:bg-slate-800 hover:bg-[#0B1F3A] hover:text-white text-[#0B1F3A] dark:text-slate-100 border border-slate-200 dark:border-slate-700"
                 >
-                  <ArrowRight className="w-4 h-4 shrink-0" />
+                  <ArrowRight />
                   <span>العودة إلى الرئيسية</span>
                 </button>
-                <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100">
-                  <MessageSquare className="w-4 h-4 text-[#1E4E8C] dark:text-[#C59B27]" />
+                <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-slate-100">
+                  <MessageSquare className="w-4 h-4 text-[#1E4E8C] dark:text-[#E3B946]" />
                   <span>التواصل والاستفسارات</span>
                 </div>
               </div>
@@ -1443,7 +1417,7 @@ export function StudentDashboard({
         aria-label="التنقل السفلي الثابت للطالب"
         className="no-print fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.08)] pb-safe"
       >
-        <div className="max-w-5xl mx-auto grid grid-cols-5">
+        <div className="w-full max-w-[1600px] mx-auto grid grid-cols-5">
           {navTabs.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.key;
@@ -1460,9 +1434,9 @@ export function StudentDashboard({
                   }
                 }}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center gap-0.5 py-2 px-1 min-h-[58px] cursor-pointer transition-colors ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 min-h-[54px] cursor-pointer transition-colors ${
                   active
-                    ? 'text-[#0B1F3A] dark:text-[#F6E29D] font-extrabold'
+                    ? 'text-[#0B1F3A] dark:text-[#E3B946] font-extrabold'
                     : 'text-slate-500 dark:text-slate-400 hover:text-[#1E4E8C] dark:hover:text-slate-200 font-semibold'
                 }`}
               >
@@ -1473,7 +1447,7 @@ export function StudentDashboard({
                   />
                 )}
                 <span className="relative">
-                  <Icon className="w-5 h-5" />
+                  <Icon className="w-[18px] h-[18px]" />
                   {badgeCount > 0 && (
                     <span className="absolute -top-1.5 -left-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                       {badgeCount > 99 ? '99+' : badgeCount}

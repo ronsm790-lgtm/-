@@ -30,6 +30,7 @@ import {
   shouldAcceptCameraScan,
 } from '../../lib/controlRules.ts';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
+import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 import {
   exportElementsAsDocx,
   exportElementsAsPdf,
@@ -974,43 +975,23 @@ export function ControlTab({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       <style media="print">{'@page { size: A4 portrait; margin: 6mm; }'}</style>
 
-      {/* Sub-tab Switcher */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setSubTab('cards')}
-            className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold rounded-md cursor-pointer transition-colors ${
-              subTab === 'cards'
-                ? 'bg-[#0B1F3A] text-white shadow-xs'
-                : 'text-slate-600 hover:text-[#0B1F3A]'
-            }`}
-          >
-            <QrCode className="w-4 h-4 text-[#C59B27]" />
-            <span>بطاقات باركود 4×5 للدفاتر</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('scanner')}
-            className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-bold rounded-md cursor-pointer transition-colors ${
-              subTab === 'scanner'
-                ? 'bg-[#0B1F3A] text-white shadow-xs'
-                : 'text-slate-600 hover:text-[#0B1F3A]'
-            }`}
-          >
-            <ScanLine className="w-4 h-4 text-[#C59B27]" />
-            <span>الماسح الضوئي ورصد الدرجات</span>
-          </button>
-        </div>
-        <span className="text-xs text-slate-500">
-          {subTab === 'cards'
+      <UnifiedSubTabs
+        ariaLabel="أقسام الكنترول"
+        activeId={subTab}
+        onChange={setSubTab}
+        metaText={
+          subTab === 'cards'
             ? 'بطاقات مرتبة 4×5 (20 بطاقة لكل صفحة A4) جاهزة للطباعة والقص'
-            : 'يقرأ باركود الطالب ويفتح إدخال الدرجة دون أي حفظ تلقائي حتى تضغط «حفظ الدرجة (جاهزة للنشر)»'}
-        </span>
-      </div>
+            : 'يقرأ باركود الطالب ويفتح إدخال الدرجة دون أي حفظ تلقائي حتى تضغط «حفظ الدرجة (جاهزة للنشر)»'
+        }
+        items={[
+          { id: 'cards', label: 'بطاقات باركود 4×5 للدفاتر', icon: QrCode },
+          { id: 'scanner', label: 'الماسح الضوئي ورصد الدرجات', icon: ScanLine },
+        ]}
+      />
 
       {error && (
         <div role="alert" className="no-print p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">

@@ -94,15 +94,15 @@ export const PRINT_FONT_PRESETS: PrintFontPresetSpec[] = [
 ];
 
 export const PRINT_TYPOGRAPHY_LIMITS = {
-  headingSizePx: { min: 12, max: 28, default: 16, step: 0.5 },
-  textSizePx: { min: 9, max: 20, default: 12.5, step: 0.5 },
-  numberSizePx: { min: 10, max: 26, default: 14, step: 0.5 },
-  footerSizePx: { min: 8, max: 16, default: 11, step: 0.5 },
+  headingSizePx: { min: 12, max: 28, default: 19, step: 0.5 },
+  textSizePx: { min: 9, max: 20, default: 14.5, step: 0.5 },
+  numberSizePx: { min: 10, max: 26, default: 16.5, step: 0.5 },
+  footerSizePx: { min: 8, max: 16, default: 12, step: 0.5 },
   overallScale: { min: 0.85, max: 1.2, default: 1.0, step: 0.01 },
 } as const;
 
 export const DEFAULT_PRINT_TYPOGRAPHY_SETTINGS: PrintTypographySettings = {
-  fontPresetId: 'cairo',
+  fontPresetId: 'times_new_roman',
   customFontName: '',
   customFontUrl: '',
   customFontFormat: 'woff2',
@@ -222,7 +222,7 @@ export function sanitizePrintTypographySettings(
     : DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.numberFontMode;
 
   return {
-    fontPresetId: fontPresetId === 'custom' && !customFontUrl ? 'cairo' : fontPresetId,
+    fontPresetId: fontPresetId === 'custom' && !customFontUrl ? 'times_new_roman' : fontPresetId,
     customFontName,
     customFontUrl,
     customFontFormat,
@@ -431,8 +431,12 @@ export function buildPrintCssDeclaration(rawSettings: PrintTypographySettings): 
   text-size-adjust: 100% !important;
 }
 
-:is(${PRINT_SCOPE_SELECTOR}) *:not(.print-number):not(.print-number-sm):not(.print-number-lg):not(.print-dense-number):not(.font-mono) {
+:is(${PRINT_SCOPE_SELECTOR}) *:not(.print-number):not(.print-number-sm):not(.print-number-lg):not(.print-dense-number):not(.print-dense-number-sm):not(.font-mono) {
   font-family: var(--print-font-family) !important;
+}
+
+:is(${PRINT_SCOPE_SELECTOR}) .font-mono {
+  font-family: var(--print-number-font-family) !important;
 }
 
 :is(${PRINT_SCOPE_SELECTOR}) * {

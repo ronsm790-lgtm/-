@@ -33,6 +33,7 @@ import { ExamHallDesigner } from './ExamHallDesigner.tsx';
 import { ExamHallMapView, type ExamHallMapHeaderInfo } from './ExamHallMapView.tsx';
 import { ExamSeatingDistributor } from './ExamSeatingDistributor.tsx';
 import { ExamSeatingPrintCenter } from './ExamSeatingPrintCenter.tsx';
+import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 
 type SeatingWorkspaceTab = 'distributor' | 'maps' | 'designer' | 'print';
 
@@ -125,50 +126,30 @@ export function ExamSeatingTab({
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Header & Workspace Switcher */}
-      <section className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-xs">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-11 h-11 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-            <Armchair className="w-5 h-5" />
+      <section className="no-print ui-panel space-y-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-[#0B1F3A] text-[#E3B946] flex items-center justify-center shrink-0">
+            <Armchair className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <h2 className="font-display text-base sm:text-lg font-extrabold text-[#0B1F3A] dark:text-white truncate">
+            <h2 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white truncate">
               نظام إدارة وتوزيع أماكن الجلوس الامتحانية
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
               نصف السنة (الرابع، الخامس، السادس) والامتحان النهائي (الرابع والخامس فقط).
             </p>
           </div>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="أقسام نظام أماكن الجلوس"
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
-        >
-          {tabs.map((t) => {
-            const Icon = t.icon;
-            const active = workspaceTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setWorkspaceTab(t.id)}
-                className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#0B1F3A] text-white shadow-xs'
-                    : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700'
-                }`}
-              >
-                <Icon className={`w-3.5 h-3.5 ${active ? 'text-[#C59B27]' : ''}`} />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <UnifiedSubTabs
+          embedded
+          ariaLabel="أقسام نظام أماكن الجلوس"
+          activeId={workspaceTab}
+          onChange={setWorkspaceTab}
+          items={tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon }))}
+        />
       </section>
 
       {workspaceTab === 'distributor' && (
@@ -196,30 +177,27 @@ export function ExamSeatingTab({
       )}
 
       {workspaceTab === 'maps' && (
-        <div className="space-y-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex flex-wrap p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 gap-1">
+        <div className="space-y-3">
+          <div className="ui-panel flex flex-wrap items-center justify-between gap-2.5">
+            <div className="grid grid-cols-2 gap-1.5 w-full sm:w-auto sm:min-w-[300px]">
               {(['midyear', 'final'] as ExamSeatingExamKind[]).map((kind) => (
                 <button
                   key={kind}
                   type="button"
+                  data-active={examKind === kind ? 'true' : 'false'}
                   onClick={() => setExamKind(kind)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer ${
-                    examKind === kind
-                      ? 'bg-[#0B1F3A] text-white'
-                      : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-white'
-                  }`}
+                  className="ui-subtab-btn"
                 >
-                  {EXAM_SEATING_EXAM_KIND_LABELS[kind]}
+                  <span className="ui-subtab-label">{EXAM_SEATING_EXAM_KIND_LABELS[kind]}</span>
                 </button>
               ))}
             </div>
             <button
               type="button"
               onClick={() => setWorkspaceTab('print')}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#C59B27] hover:bg-[#b58c1f] text-[#0B1F3A] text-xs font-extrabold cursor-pointer"
+              className="ui-btn-uniform bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white"
             >
-              <Printer className="w-4 h-4" />
+              <Printer className="text-[#E3B946]" />
               <span>طباعة الخرائط (قطاعين / صفحة A4)</span>
             </button>
           </div>

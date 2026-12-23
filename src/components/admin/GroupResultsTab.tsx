@@ -989,7 +989,7 @@ export function GroupResultsTab({
 
                                 if (!row) {
                                   return (
-                                    <tr key={`empty-${slotNumber}`} className={`${rowBg} h-[17.5px] print:h-[17px]`}>
+                                    <tr key={`empty-${slotNumber}`} className={`${rowBg} h-[18.5px] print:h-[17.5px]`}>
                                       <td className="print-dense-number-sm border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
                                         {slotNumber}
                                       </td>
@@ -1007,7 +1007,7 @@ export function GroupResultsTab({
                                 }
 
                                 return (
-                                  <tr key={row.studentId} className={`${rowBg} h-[17.5px] print:h-[17px]`}>
+                                  <tr key={row.studentId} className={`${rowBg} h-[18.5px] print:h-[17.5px]`}>
                                     <td className="print-dense-number-sm border border-black text-center align-middle tabular-nums font-semibold px-0.5 py-0">
                                       {slotNumber}
                                     </td>

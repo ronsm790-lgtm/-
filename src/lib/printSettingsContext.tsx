@@ -2,12 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import {
   DEFAULT_PRINT_TYPOGRAPHY_SETTINGS,
   buildPrintCssDeclaration,
-  resolveActivePrintSettings,
 } from './printSettingsRules.ts';
-import {
-  readCachedPrintSettings,
-  subscribeToPrintTypographySettings,
-} from './printSettingsService.ts';
 import type {
   PrintSettingsScopeMode,
   PrintTypographyDoc,
@@ -57,33 +52,21 @@ export function PrintSettingsProvider({
   const [overrideYearId, setOverrideAcademicYearId] = useState<number | null | undefined>(undefined);
   const resolvedYearId = overrideYearId !== undefined ? overrideYearId : academicYearId;
 
-  const [state, setState] = useState<{
-    globalDoc: PrintTypographyDoc | null;
-    yearDoc: PrintTypographyDoc | null;
-    effective: ReturnType<typeof resolveActivePrintSettings>;
-  }>(() => readCachedPrintSettings(resolvedYearId));
-
   useEffect(() => {
-    return subscribeToPrintTypographySettings(resolvedYearId, (next) => {
-      setState(next);
-    });
-  }, [resolvedYearId]);
-
-  useEffect(() => {
-    const css = buildPrintCssDeclaration(state.effective.settings);
+    const css = buildPrintCssDeclaration(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS);
     upsertPrintTypographyStyleElement(css);
-  }, [state.effective.settings]);
+  }, []);
 
   const value = useMemo<PrintSettingsContextValue>(
     () => ({
-      effectiveSettings: state.effective.settings,
-      activeScope: state.effective.activeScope,
-      globalDoc: state.globalDoc,
-      yearDoc: state.yearDoc,
+      effectiveSettings: DEFAULT_PRINT_TYPOGRAPHY_SETTINGS,
+      activeScope: 'global',
+      globalDoc: null,
+      yearDoc: null,
       academicYearId: resolvedYearId,
       setOverrideAcademicYearId,
     }),
-    [resolvedYearId, state]
+    [resolvedYearId]
   );
 
   return <PrintSettingsContext.Provider value={value}>{children}</PrintSettingsContext.Provider>;

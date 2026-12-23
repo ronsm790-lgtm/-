@@ -6,7 +6,6 @@ import {
   Briefcase,
   CalendarX2,
   CheckCircle2,
-  ChevronDown,
   ClipboardCheck,
   Clock,
   Eye,
@@ -1350,7 +1349,7 @@ export function PublicPortal({
                 <div
                   role="tablist"
                   aria-label="تحديد صفة المستخدم"
-                  className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+                  className="ui-subtab-bar grid-cols-2 sm:grid-cols-4"
                 >
                   {(
                     [
@@ -1368,6 +1367,7 @@ export function PublicPortal({
                         type="button"
                         role="tab"
                         aria-selected={isActive}
+                        data-active={isActive ? 'true' : 'false'}
                         onClick={() => {
                           setEntryRole(item.key);
                           setError(null);
@@ -1377,17 +1377,9 @@ export function PublicPortal({
                           setFirstTimeGoogleStep(null);
                           setPendingStaffGoogle(null);
                         }}
-                        className={`min-h-[44px] flex flex-col sm:flex-row items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-extrabold whitespace-nowrap transition-colors cursor-pointer ${
-                          isActive
-                            ? 'bg-[#0B1F3A] text-white border-[#C59B27] shadow-sm'
-                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                        }`}
+                        className="ui-subtab-btn"
                       >
-                        <Icon
-                          className={`w-4 h-4 shrink-0 ${
-                            isActive ? 'text-[#C59B27]' : 'text-[#1E4E8C] dark:text-[#C59B27]'
-                          }`}
-                        />
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
                         <span>{item.label}</span>
                       </button>
                     );
@@ -1481,40 +1473,34 @@ export function PublicPortal({
                       <div
                         role="tablist"
                         aria-label="نوع الاستعلام"
-                        className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl"
+                        className="ui-subtab-bar grid-cols-2"
                       >
                         <button
                           type="button"
                           role="tab"
                           aria-selected={inquiryMode === 'grades'}
+                          data-active={inquiryMode === 'grades' ? 'true' : 'false'}
                           onClick={() => {
                             setInquiryMode('grades');
                             setError(null);
                           }}
-                          className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-                            inquiryMode === 'grades'
-                              ? 'bg-[#0B1F3A] text-white shadow-xs'
-                              : 'text-slate-700 hover:bg-white/70'
-                          }`}
+                          className="ui-subtab-btn"
                         >
-                          <BookOpen className="w-4 h-4 text-[#C59B27]" />
+                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
                           <span>كشف الدرجات</span>
                         </button>
                         <button
                           type="button"
                           role="tab"
                           aria-selected={inquiryMode === 'attendance'}
+                          data-active={inquiryMode === 'attendance' ? 'true' : 'false'}
                           onClick={() => {
                             setInquiryMode('attendance');
                             setError(null);
                           }}
-                          className={`min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-                            inquiryMode === 'attendance'
-                              ? 'bg-[#0B1F3A] text-white shadow-xs'
-                              : 'text-slate-700 hover:bg-white/70'
-                          }`}
+                          className="ui-subtab-btn"
                         >
-                          <CalendarX2 className="w-4 h-4 text-[#C59B27]" />
+                          <CalendarX2 className="w-3.5 h-3.5 shrink-0" />
                           <span>الغيابات والإنذارات</span>
                         </button>
                       </div>
@@ -1557,39 +1543,33 @@ export function PublicPortal({
                         >
                           العام الدراسي
                         </label>
-                        <div className="relative">
-                          <select
-                            id="academic-year-select"
-                            value={selectedYearId ? String(selectedYearId) : ''}
-                            onChange={(e) => {
-                              const val = Number(e.target.value);
-                              if (val && onSelectYear) {
-                                setReport(null);
-                                setAllReport(null);
-                                setAttendanceReport(null);
-                                setRegisteredStudentInfo(null);
-                                setObjectionNotices([]);
-                                setError(null);
-                                onSelectYear(val);
-                              }
-                            }}
-                            className="w-full min-h-[44px] appearance-none pr-4 pl-10 py-2 text-sm font-semibold rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] cursor-pointer"
-                          >
-                            {academicYears.length > 0 ? (
-                              academicYears.map((yr) => (
-                                <option key={yr.id} value={yr.id}>
-                                  {yr.name} {yr.isCurrent ? '(العام الحالي)' : ''}
-                                </option>
-                              ))
-                            ) : (
-                              <option value="">{settings.academicYear}</option>
-                            )}
-                          </select>
-                          <ChevronDown
-                            aria-hidden="true"
-                            className="w-4 h-4 text-slate-500 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
-                          />
-                        </div>
+                        <select
+                          id="academic-year-select"
+                          value={selectedYearId ? String(selectedYearId) : ''}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (val && onSelectYear) {
+                              setReport(null);
+                              setAllReport(null);
+                              setAttendanceReport(null);
+                              setRegisteredStudentInfo(null);
+                              setObjectionNotices([]);
+                              setError(null);
+                              onSelectYear(val);
+                            }
+                          }}
+                          className="w-full"
+                        >
+                          {academicYears.length > 0 ? (
+                            academicYears.map((yr) => (
+                              <option key={yr.id} value={yr.id}>
+                                {yr.name} {yr.isCurrent ? '(العام الحالي)' : ''}
+                              </option>
+                            ))
+                          ) : (
+                            <option value="">{settings.academicYear}</option>
+                          )}
+                        </select>
                       </div>
 
                       <div className="space-y-1">
@@ -1620,27 +1600,21 @@ export function PublicPortal({
                             >
                               تحديد امتحان معين أو سعي (لخيار الامتحان المحدد)
                             </label>
-                            <div className="relative">
-                              <select
-                                id="exam-select"
-                                value={specificExamId}
-                                onChange={(e) => {
-                                  setSpecificExamId(e.target.value);
-                                  setExamId(e.target.value);
-                                }}
-                                className="w-full min-h-[44px] appearance-none pr-4 pl-10 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] cursor-pointer"
-                              >
-                                {exams.map((ex) => (
-                                  <option key={ex.id} value={ex.id}>
-                                    {ex.name}
-                                  </option>
-                                ))}
-                              </select>
-                              <ChevronDown
-                                aria-hidden="true"
-                                className="w-4 h-4 text-slate-500 pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"
-                              />
-                            </div>
+                            <select
+                              id="exam-select"
+                              value={specificExamId}
+                              onChange={(e) => {
+                                setSpecificExamId(e.target.value);
+                                setExamId(e.target.value);
+                              }}
+                              className="w-full"
+                            >
+                              {exams.map((ex) => (
+                                <option key={ex.id} value={ex.id}>
+                                  {ex.name}
+                                </option>
+                              ))}
+                            </select>
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1935,21 +1909,21 @@ export function PublicPortal({
             >
               {/* Sticky Full-Screen Bar */}
               <header className="no-print sticky top-0 z-30 bg-[#0B1F3A] text-white border-b border-[#C59B27]/50 shadow-md">
-                <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     <button
                       type="button"
                       onClick={closeParentFullscreen}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer shrink-0"
+                      className="ui-btn-uniform bg-white/10 hover:bg-white/20 text-white border border-white/15 cursor-pointer shrink-0"
                     >
-                      <ArrowRight className="w-4 h-4 text-[#C59B27]" />
+                      <ArrowRight className="w-3.5 h-3.5 text-[#C59B27]" />
                       <span>عودة للاستعلام</span>
                     </button>
                     <div className="min-w-0">
                       <h2 className="font-display text-sm sm:text-base font-extrabold text-white truncate">
                         {activeStudentName}
                       </h2>
-                      <p className="text-[11px] sm:text-xs text-slate-300 truncate tabular-nums">
+                      <p className="text-[11px] text-slate-300 truncate tabular-nums">
                         {activeClassSection ? `${activeClassSection} · ` : ''}
                         <span className="font-mono text-[#F6E29D]">{inquiryCode.trim()}</span> ·{' '}
                         {activeYearName}
@@ -1957,7 +1931,7 @@ export function PublicPortal({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
                     <button
                       type="button"
                       disabled={loading}
@@ -1968,10 +1942,10 @@ export function PublicPortal({
                           void runInquiry(inquiryCode, selectedValue);
                         }
                       }}
-                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                      className={`ui-btn-uniform sm:min-w-[116px] cursor-pointer ${
                         !attendanceReport && parentGradesSubTab === 'official'
-                          ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs'
-                          : 'bg-white/10 hover:bg-white/20 text-white'
+                          ? 'bg-[#C59B27] text-[#0B1F3A] border border-[#C59B27]'
+                          : 'bg-white/10 hover:bg-white/20 text-white border border-white/15'
                       }`}
                     >
                       <BookOpen className="w-3.5 h-3.5" />
@@ -1986,10 +1960,10 @@ export function PublicPortal({
                         setInquiryMode('grades');
                         setParentGradesSubTab('daily_evaluation');
                       }}
-                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                      className={`ui-btn-uniform sm:min-w-[116px] cursor-pointer ${
                         !attendanceReport && parentGradesSubTab === 'daily_evaluation'
-                          ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs'
-                          : 'bg-white/10 hover:bg-white/20 text-white'
+                          ? 'bg-[#C59B27] text-[#0B1F3A] border border-[#C59B27]'
+                          : 'bg-white/10 hover:bg-white/20 text-white border border-white/15'
                       }`}
                     >
                       <ClipboardCheck className="w-3.5 h-3.5" />
@@ -2004,10 +1978,10 @@ export function PublicPortal({
                         setParentGradesSubTab('official');
                         void runAttendanceInquiry(inquiryCode);
                       }}
-                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                      className={`ui-btn-uniform sm:min-w-[116px] cursor-pointer ${
                         Boolean(attendanceReport)
-                          ? 'bg-[#C59B27] text-[#0B1F3A] shadow-xs'
-                          : 'bg-white/10 hover:bg-white/20 text-white'
+                          ? 'bg-[#C59B27] text-[#0B1F3A] border border-[#C59B27]'
+                          : 'bg-white/10 hover:bg-white/20 text-white border border-white/15'
                       }`}
                     >
                       <CalendarX2 className="w-3.5 h-3.5" />
@@ -2018,11 +1992,11 @@ export function PublicPortal({
                       <button
                         type="button"
                         onClick={() => void handleParentLogout()}
-                        className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/35 border border-red-300/30 text-red-100 text-xs font-bold cursor-pointer"
+                        className="ui-btn-uniform col-span-3 sm:col-span-1 bg-rose-500/20 hover:bg-rose-500/35 border border-rose-300/30 text-rose-100 cursor-pointer"
                         title="تسجيل الخروج"
                       >
                         <LogOut className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">خروج</span>
+                        <span>خروج</span>
                       </button>
                     )}
                   </div>
@@ -2032,7 +2006,7 @@ export function PublicPortal({
               <div className="min-h-[calc(100vh-64px)] pb-12 print:pb-0">
                 {/* Auto-sync notice inside full-screen view */}
                 {syncNotice && (
-                  <div className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
+                  <div className="no-print w-full max-w-[1600px] mx-auto px-3 sm:px-5 pt-4">
                     <div
                       role="status"
                       className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm"
@@ -2054,7 +2028,7 @@ export function PublicPortal({
                 )}
 
                 {error && (
-                  <div className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
+                  <div className="no-print w-full max-w-[1600px] mx-auto px-3 sm:px-5 pt-4">
                     <div
                       role="alert"
                       className="flex items-start gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm"
@@ -2069,7 +2043,7 @@ export function PublicPortal({
                 {(report || allReport) && objectionNotices.length > 0 && (
                   <section
                     aria-label="نتائج الاعتراضات"
-                    className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-5"
+                    className="no-print w-full max-w-[1600px] mx-auto px-3 sm:px-5 pt-5"
                   >
                     <div className="bg-white border border-amber-300 rounded-xl p-4 sm:p-5 shadow-xs space-y-3">
                       <div className="flex items-center gap-2 text-[#0B1F3A]">
@@ -2128,7 +2102,7 @@ export function PublicPortal({
                   inquiryCode.trim().length > 0 && (
                     <section
                       id="parent-grades-section"
-                      className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6"
+                      className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-5 sm:py-6"
                     >
                       <StudentDailyEvaluationPanel
                         studentNationalId={inquiryCode.trim()}
@@ -2195,7 +2169,7 @@ export function PublicPortal({
 
                 {/* Rendered Individual Report Card */}
                 {parentGradesSubTab === 'official' && report && (
-                  <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
+                  <section className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
                     <ReportCard
                       report={report}
                       pdfParams={{
@@ -2214,7 +2188,7 @@ export function PublicPortal({
                 )}
 
                 {parentGradesSubTab === 'official' && allReport && (
-                  <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
+                  <section className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
                     <AllResultsReportCard
                       allReport={allReport}
                       pdfParams={{
@@ -2228,7 +2202,7 @@ export function PublicPortal({
                 )}
 
                 {attendanceReport && (
-                  <section className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
+                  <section className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-5 sm:py-6 print:p-0 print:m-0 print:max-w-none">
                     <AttendanceReportCard
                       report={attendanceReport}
                       onSwitchToGrades={() => {
@@ -2247,7 +2221,7 @@ export function PublicPortal({
                   publishedExamChoices.length > 0 && (
                     <section
                       aria-label="تقديم اعتراض على درجة"
-                      className="no-print max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pb-10"
+                      className="no-print w-full max-w-[1600px] mx-auto px-3 sm:px-5 pb-10"
                     >
                       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -9,12 +9,12 @@ export type MainAdminSectionKey =
 
 export type AdministrationSubSectionKey =
   | 'general_settings'
-  | 'print_settings'
   | 'school_structure'
   | 'teachers_staff'
   | 'admins_permissions'
   | 'weekly_schedules'
-  | 'exam_schedules';
+  | 'exam_schedules'
+  | 'operations_log';
 
 export type StudentsSubSectionKey = 'list' | 'voice' | 'requests';
 export type GradesSubSectionKey =
@@ -83,12 +83,12 @@ export const MAIN_SECTION_META: Record<MainAdminSectionKey, MainSectionMeta> = {
 
 export const ADMINISTRATION_SUBSECTIONS_ORDER: AdministrationSubSectionKey[] = [
   'general_settings',
-  'print_settings',
   'school_structure',
   'teachers_staff',
   'admins_permissions',
   'weekly_schedules',
   'exam_schedules',
+  'operations_log',
 ];
 
 export const ADMINISTRATION_SUBSECTION_META: Record<
@@ -101,11 +101,11 @@ export const ADMINISTRATION_SUBSECTION_META: Record<
     shortLabel: 'الإعدادات العامة',
     description: 'هوية المدرسة، الشعار، النسخ الاحتياطي، وحساب الدخول',
   },
-  print_settings: {
-    id: 'print_settings',
-    label: 'إعدادات الطباعة والخطوط',
-    shortLabel: 'إعدادات الطباعة',
-    description: 'التحكم الموحد بنوع الخط وأحجام النصوص والأرقام لجميع أوراق A4',
+  operations_log: {
+    id: 'operations_log',
+    label: 'سجل العمليات',
+    shortLabel: 'سجل العمليات',
+    description: 'سجل عمليات الإضافة والإدخال والتعديل والحذف للمدير والمعاونين والأساتذة بالتوقيت الدقيق',
   },
   school_structure: {
     id: 'school_structure',
@@ -166,12 +166,11 @@ export function canAccessAdminSubsection(
     case 'general_settings':
       // Always accessible for own password/avatar; school-wide edits inside check manageSettings
       return true;
-    case 'print_settings':
-      return hasPerm(admin, 'manageSettings');
     case 'school_structure':
       return hasPerm(admin, 'manageStructure');
     case 'teachers_staff':
     case 'admins_permissions':
+    case 'operations_log':
       return hasPerm(admin, 'manageSettings');
     case 'weekly_schedules':
     case 'exam_schedules':
@@ -262,7 +261,6 @@ export interface ResolvedAdminDestination {
   adminSub?: AdministrationSubSectionKey;
   studentsSub?: StudentsSubSectionKey;
   gradesSub?: GradesSubSectionKey;
-  showOverviewSummary?: boolean;
 }
 
 /**
@@ -312,17 +310,18 @@ export function resolveAdminNavigationTarget(
       });
     case 'overview':
     case 'administration:overview':
+    case 'operations_log':
+    case 'administration:operations_log':
       return trySection({
         section: 'administration',
-        adminSub: getDefaultAdminSubsection(admin),
-        showOverviewSummary: true,
+        adminSub: 'operations_log',
       });
     case 'settings':
     case 'administration:general_settings':
       return trySection({ section: 'administration', adminSub: 'general_settings' });
     case 'print_settings':
     case 'administration:print_settings':
-      return trySection({ section: 'administration', adminSub: 'print_settings' });
+      return null;
     case 'structure':
     case 'structure:structure':
     case 'administration:school_structure':

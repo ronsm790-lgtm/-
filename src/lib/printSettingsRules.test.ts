@@ -106,6 +106,22 @@ test('generates isolated print CSS keeping text sizes and number sizes independe
   assert.match(css, /@media print\s*\{[\s\S]*html\s*\{[\s\S]*font-size:\s*16px\s*!important/);
 });
 
+test('defaults print sheets strictly to Times New Roman with enlarged proportional text and numbers', () => {
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.fontPresetId, 'times_new_roman');
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.headingSizePx, 19);
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.textSizePx, 14.5);
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.numberSizePx, 16.5);
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.footerSizePx, 12);
+
+  const css = buildPrintCssDeclaration(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS);
+  assert.match(css, /"Times New Roman"/);
+  assert.match(css, /--print-heading-px:\s*19px/);
+  assert.match(css, /--print-text-px:\s*14\.5px/);
+  assert.match(css, /--print-number-px:\s*16\.5px/);
+  assert.match(css, /--print-footer-px:\s*12px/);
+  assert.match(css, /\.font-mono\s*\{\s*font-family:\s*var\(--print-number-font-family\)\s*!important;/);
+});
+
 test('resolves per-year print settings override only when enabled, otherwise falls back to global', () => {
   const globalDoc = {
     id: 'global',

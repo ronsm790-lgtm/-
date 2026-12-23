@@ -24,7 +24,6 @@ import {
   CircleCheck,
   WifiOff,
   Activity,
-  Printer,
   ArrowRight,
 } from "lucide-react";
 import {
@@ -93,7 +92,7 @@ import {
 } from "../lib/syncLogic.ts";
 import { AttendanceTab } from "./admin/AttendanceTab.tsx";
 import { GradesHubTab } from "./admin/GradesHubTab.tsx";
-import { OverviewTab } from "./admin/OverviewTab.tsx";
+import { OperationsLogTab } from "./admin/OperationsLogTab.tsx";
 import { SchedulesHubTab } from "./admin/SchedulesHubTab.tsx";
 import { SettingsAndUsersTab } from "./admin/SettingsAndUsersTab.tsx";
 import { StructureTab } from "./admin/StructureTab.tsx";
@@ -102,7 +101,7 @@ import { TeachersAndUsersTab } from "./admin/TeachersAndUsersTab.tsx";
 import { HomeFeedSection } from "./HomeFeedSection.tsx";
 import { PrivateInquiryCenter } from "./PrivateInquiryCenter.tsx";
 import { NotificationsCenterDrawer } from "./NotificationsCenterDrawer.tsx";
-import { PrintSettingsTab } from "./admin/PrintSettingsTab.tsx";
+import { UnifiedSubTabs } from "./ui/UnifiedSubTabs.tsx";
 import { useAppearance } from "../lib/appearanceContext.tsx";
 import { usePrintSettings } from "../lib/printSettingsContext.tsx";
 import { UndoProvider } from "../lib/undoManager.tsx";
@@ -131,12 +130,12 @@ var MAIN_SECTION_ICONS = {
 };
 var ADMIN_SUBSECTION_ICONS = {
 	general_settings: Settings,
-	print_settings: Printer,
 	school_structure: BookOpen,
 	teachers_staff: GraduationCap,
 	admins_permissions: UserCog,
 	weekly_schedules: CalendarRange,
-	exam_schedules: CalendarCheck2
+	exam_schedules: CalendarCheck2,
+	operations_log: Activity
 };
 function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdated, onPublicDataChanged, onLogout, onViewPublic }) {
 	const { setNotificationsHandler, setAcademicYearHandler } = useAppearance();
@@ -149,7 +148,6 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	const [activeSection, setActiveSection] = (0, useState)(() => getDefaultMainSection(admin));
 	const [homeSubTab, setHomeSubTab] = (0, useState)("feed");
 	const [adminSubTab, setAdminSubTab] = (0, useState)(() => getDefaultAdminSubsection(admin));
-	const [showOverviewSummary, setShowOverviewSummary] = (0, useState)(false);
 	const [staffAvatarUrl, setStaffAvatarUrl] = (0, useState)(admin.avatarUrl ?? null);
 	const [studentsSubTab, setStudentsSubTab] = (0, useState)("list");
 	const [gradesSubTab, setGradesSubTab] = (0, useState)(isTeacher ? "grades" : "control");
@@ -672,8 +670,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		}
 		if (resolved.section === "administration") {
 			if (resolved.adminSub) setAdminSubTab(resolved.adminSub);
-			setShowOverviewSummary(Boolean(resolved.showOverviewSummary));
-		} else setShowOverviewSummary(false);
+		}
 		if (resolved.studentsSub) setStudentsSubTab(resolved.studentsSub);
 		if (resolved.gradesSub) setGradesSubTab(resolved.gradesSub);
 	}, [admin]);
@@ -734,7 +731,6 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			return isTeacher ? "نشر ومتابعة التبليغات ضمن صفوفي" : "المنشورات والتبليغات الموجهة";
 		}
 		if (activeSection === "administration") {
-			if (showOverviewSummary) return "سجل التعديلات والعمليات";
 			return ADMINISTRATION_SUBSECTION_META[adminSubTab]?.label ?? "";
 		}
 		if (activeSection === "students") {
@@ -755,21 +751,20 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		gradesSubTab,
 		homeSubTab,
 		isTeacher,
-		showOverviewSummary,
 		studentsSubTab
 	]);
 	return /* @__PURE__ */ _jsxs("div", {
 		className: "min-h-[calc(100vh-8rem)] bg-[#F8FAFC] dark:bg-[#071224] flex flex-col lg:flex-row print:block print:bg-white print:min-h-0 transition-colors",
 		children: [
 			/* @__PURE__ */ _jsxs("aside", {
-				className: "no-print hidden lg:flex w-[272px] bg-[#0B1F3A] text-slate-200 shrink-0 flex-col justify-between border-l border-slate-800",
+				className: "no-print hidden lg:flex w-[244px] bg-[#0B1F3A] text-slate-200 shrink-0 flex-col justify-between border-l border-slate-800",
 				children: [/* @__PURE__ */ _jsxs("div", {
-					className: "p-4 pb-8 space-y-5 overflow-y-auto",
+					className: "p-3 pb-6 space-y-4 overflow-y-auto",
 					children: [/* @__PURE__ */ _jsxs("div", {
-						className: "pb-4 border-b border-white/10 space-y-1",
+						className: "pb-3 border-b border-white/10 space-y-0.5",
 						children: [
 							/* @__PURE__ */ _jsx("p", {
-								className: "text-xs font-bold text-[#C59B27]",
+								className: "text-[11px] font-bold text-[#E3B946]",
 								children: roleLabel
 							}),
 							/* @__PURE__ */ _jsx("p", {
@@ -778,13 +773,13 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 							}),
 							/* @__PURE__ */ _jsx("p", {
 								dir: "ltr",
-								className: "font-mono text-xs text-slate-400 truncate text-right",
+								className: "font-mono text-[11px] text-slate-400 truncate text-right",
 								children: admin.username
 							})
 						]
 					}), /* @__PURE__ */ _jsx("nav", {
 						"aria-label": "الأقسام الرئيسية للوحة التحكم",
-						className: "space-y-1.5",
+						className: "space-y-1",
 						children: visibleMainSections.map((sec) => {
 							const Icon = MAIN_SECTION_ICONS[sec.id];
 							const isActive = activeSection === sec.id;
@@ -793,35 +788,35 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								type: "button",
 								"aria-current": isActive ? "page" : void 0,
 								onClick: () => selectMainSection(sec.id),
-								className: `group min-h-[48px] w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-sm font-bold transition-all cursor-pointer text-right ${isActive ? "bg-[#1E4E8C] text-white shadow-sm ring-1 ring-[#C59B27]/50" : "text-slate-300 hover:bg-white/8 hover:text-white"}`,
+								className: `group h-[42px] w-full flex items-center justify-between gap-2 px-2.5 rounded-lg text-[13px] font-bold transition-colors cursor-pointer text-right ${isActive ? "bg-[#1E4E8C] text-white ring-1 ring-[#C59B27]/50" : "text-slate-300 hover:bg-white/8 hover:text-white"}`,
 								children: [/* @__PURE__ */ _jsxs("span", {
-									className: "flex items-center gap-3 min-w-0",
+									className: "flex items-center gap-2.5 min-w-0",
 									children: [/* @__PURE__ */ _jsx("span", {
-										className: `w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${isActive ? "bg-[#C59B27] text-[#0B1F3A]" : "bg-white/8 text-slate-300 group-hover:text-white"}`,
-										children: /* @__PURE__ */ _jsx(Icon, { className: "w-4 h-4" })
+										className: `w-7 h-7 rounded-md flex items-center justify-center shrink-0 transition-colors ${isActive ? "bg-[#C59B27] text-[#0B1F3A]" : "bg-white/8 text-slate-300 group-hover:text-white"}`,
+										children: /* @__PURE__ */ _jsx(Icon, { className: "w-3.5 h-3.5" })
 									}), /* @__PURE__ */ _jsx("span", {
 										className: "truncate",
 										children: sec.label
 									})]
 								}), Boolean(badge && badge > 0) && /* @__PURE__ */ _jsx("span", {
-									className: "px-1.5 py-0.5 rounded-md bg-rose-500 text-white text-[10px] font-extrabold tabular-nums shrink-0",
+									className: "min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums shrink-0",
 									children: badge
 								})]
 							}, sec.id);
 						})
 					})]
 				}), /* @__PURE__ */ _jsxs("div", {
-					className: "p-4 border-t border-white/10 space-y-2",
+					className: "p-3 border-t border-white/10 space-y-1.5",
 					children: [/* @__PURE__ */ _jsx("button", {
 						type: "button",
 						onClick: onViewPublic,
-						className: "min-h-[42px] w-full px-3.5 py-2 text-xs font-bold text-slate-200 bg-white/5 hover:bg-white/10 rounded-lg text-center cursor-pointer",
+						className: "h-[38px] w-full px-3 text-xs font-bold text-slate-200 bg-white/5 hover:bg-white/10 rounded-lg text-center cursor-pointer transition-colors",
 						children: "معاينة البوابة العامة"
 					}), /* @__PURE__ */ _jsxs("button", {
 						type: "button",
 						onClick: onLogout,
-						className: "min-h-[42px] w-full flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-bold text-red-200 bg-red-950/40 hover:bg-red-900/50 rounded-lg cursor-pointer",
-						children: [/* @__PURE__ */ _jsx(LogOut, { className: "w-4 h-4" }), /* @__PURE__ */ _jsx("span", { children: "تسجيل الخروج الآمن" })]
+						className: "h-[38px] w-full flex items-center justify-center gap-1.5 px-3 text-xs font-bold text-red-200 bg-red-950/40 hover:bg-red-900/50 rounded-lg cursor-pointer transition-colors",
+						children: [/* @__PURE__ */ _jsx(LogOut, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ _jsx("span", { children: "تسجيل الخروج الآمن" })]
 					})]
 				})]
 			}),
@@ -829,7 +824,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 				className: "flex-1 min-w-0 flex flex-col",
 				children: [
 					/* @__PURE__ */ _jsxs("header", {
-						className: "no-print bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-8 py-3 flex flex-wrap items-center justify-between gap-3",
+						className: "no-print bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5",
 						children: [/* @__PURE__ */ _jsx("div", {
 							className: "flex items-center gap-3 min-w-0",
 							children: /* @__PURE__ */ _jsxs("div", {
@@ -1064,52 +1059,23 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 						})]
 					}),
 					/* @__PURE__ */ _jsxs("main", {
-						className: "p-4 sm:p-6 lg:p-8 flex-1 print:p-0 pb-24 lg:pb-10",
+						className: "p-3 sm:p-4 lg:p-5 flex-1 w-full min-w-0 print:p-0 pb-20 lg:pb-6",
 						children: [
 							activeSection === "administration" && canAccessMainSection(admin, "administration") && /* @__PURE__ */ _jsxs("div", {
-								className: "space-y-4",
+								className: "space-y-3",
 								children: [
-									/* @__PURE__ */ _jsxs("div", {
-										className: "no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-3",
-										children: [/* @__PURE__ */ _jsxs("div", {
-											className: "flex flex-wrap items-center justify-between gap-2",
-											children: [/* @__PURE__ */ _jsx("h3", {
-												className: "font-display text-sm sm:text-base font-bold text-[#0B1F3A] dark:text-white",
-												children: showOverviewSummary ? "ملخص النظام والسجل" : "أقسام الإدارة"
-											}), /* @__PURE__ */ _jsxs("button", {
-												type: "button",
-												onClick: () => setShowOverviewSummary((v) => !v),
-												className: `min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer border transition-colors ${showOverviewSummary ? "bg-[#0B1F3A] text-white border-[#0B1F3A]" : "bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-100 border-slate-200 dark:border-slate-700"}`,
-												children: [/* @__PURE__ */ _jsx(Activity, { className: `w-4 h-4 ${showOverviewSummary ? "text-[#E3B946]" : "text-[#1E4E8C] dark:text-[#E3B946]"}` }), /* @__PURE__ */ _jsx("span", { children: showOverviewSummary ? "العودة للأقسام" : "ملخص النظام والسجل" })]
-											})]
-										}), /* @__PURE__ */ _jsx("div", {
-											className: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2",
-											children: visibleAdminSubsections.map((sub) => {
-												const Icon = ADMIN_SUBSECTION_ICONS[sub.id];
-												const active = !showOverviewSummary && adminSubTab === sub.id;
-												return /* @__PURE__ */ _jsxs("button", {
-													type: "button",
-													onClick: () => {
-														setAdminSubTab(sub.id);
-														setShowOverviewSummary(false);
-													},
-													className: `min-h-[44px] flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-bold text-right border cursor-pointer transition-colors ${active ? "bg-[#0B1F3A] text-white border-[#0B1F3A]" : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"}`,
-													children: [/* @__PURE__ */ _jsx(Icon, { className: `w-4 h-4 shrink-0 ${active ? "text-[#E3B946]" : "text-[#1E4E8C] dark:text-[#E3B946]"}` }), /* @__PURE__ */ _jsx("span", {
-														className: "leading-snug",
-														children: sub.shortLabel || sub.label
-													})]
-												}, sub.id);
-											})
-										})]
+									/* @__PURE__ */ _jsx(UnifiedSubTabs, {
+										title: "أقسام الإدارة",
+										ariaLabel: "أقسام الإدارة",
+										activeId: adminSubTab,
+										onChange: (nextId) => setAdminSubTab(nextId),
+										items: visibleAdminSubsections.map((sub) => ({
+											id: sub.id,
+											label: sub.shortLabel || sub.label,
+											icon: ADMIN_SUBSECTION_ICONS[sub.id]
+										}))
 									}),
-									showOverviewSummary ? /* @__PURE__ */ _jsx(OverviewTab, {
-										admin,
-										stats,
-										alerts,
-										auditLogs,
-										onRefresh: loadAll,
-										onNavigate: navigateWithTarget
-									}) : /* @__PURE__ */ _jsxs(Fragment, { children: [
+									/* @__PURE__ */ _jsxs(Fragment, { children: [
 									adminSubTab === "general_settings" && canAccessAdminSubsection(admin, "general_settings") && /* @__PURE__ */ _jsx(SettingsAndUsersTab, {
 										currentAdmin: settingsCurrentAdmin,
 										settings,
@@ -1126,11 +1092,10 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 											loadAll();
 										}
 									}),
-									adminSubTab === "print_settings" && canAccessAdminSubsection(admin, "print_settings") && /* @__PURE__ */ _jsx(PrintSettingsTab, {
+									adminSubTab === "operations_log" && canAccessAdminSubsection(admin, "operations_log") && /* @__PURE__ */ _jsx(OperationsLogTab, {
 										admin,
-										settings,
-										academicYears,
-										selectedYearId: effectiveYearId
+										auditLogs,
+										onRefresh: loadAll
 									}),
 									adminSubTab === "school_structure" && canAccessAdminSubsection(admin, "school_structure") && /* @__PURE__ */ _jsx(StructureTab, {
 										classes,

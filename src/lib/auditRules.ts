@@ -232,3 +232,43 @@ export function filterAuditLogs<T extends AuditLog>(
     return true;
   });
 }
+
+export const ALLOWED_OPERATIONS_LOG_ROLES = ['owner', 'supervisor', 'teacher'] as const;
+export const ALLOWED_OPERATIONS_LOG_TYPES = ['add', 'entry', 'edit', 'delete'] as const;
+
+export type StrictOperationType = (typeof ALLOWED_OPERATIONS_LOG_TYPES)[number];
+
+const STRICT_ROLE_SET = new Set<string>(ALLOWED_OPERATIONS_LOG_ROLES);
+const STRICT_TYPE_SET = new Set<string>(ALLOWED_OPERATIONS_LOG_TYPES);
+
+export function resolveStrictOperationCategory(log: Pick<AuditLog, 'operationType' | 'action' | 'summary'>): StrictOperationType | null {
+  const candidate = log.operationType || classifyAuditOperation(log.action, log.summary);
+  if (STRICT_TYPE_SET.has(candidate)) {
+    return candidate as StrictOperationType;
+  }
+  return null;
+}
+
+export function isStrictOperationsLogEntry(log: Pick<AuditLog, 'actorRole' | 'operationType' | 'action' | 'summary'>): boolean {
+  if (!STRICT_ROLE_SET.has(log.actorRole || '')) return false;
+  return resolveStrictOperationCategory(log) !== null;
+}
+
+export function filterStrictOperationsLogs<T extends AuditLog>(
+  logs: T[],
+  filters: {
+    query?: string;
+    category?: StrictOperationType | 'all';
+    role?: (typeof ALLOWED_OPERATIONS_LOG_ROLES)[number] | 'all';
+    dateKey?: string;
+  } = {}
+): T[] {
+  const strictLogs = logs.filter((log) => isStrictOperationsLogEntry(log));
+  return filterAuditLogs(strictLogs, {
+    query: filters.query,
+    category: filters.category || 'all',
+    role: filters.role || 'all',
+    dateKey: filters.dateKey,
+  });
+}
+

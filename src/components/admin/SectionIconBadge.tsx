@@ -11,14 +11,14 @@ export type IconBadgeTone =
   | 'teal';
 
 const TONE_CLASSES: Record<IconBadgeTone, string> = {
-  navy: 'bg-[#0B1F3A] text-[#C59B27] ring-1 ring-[#0B1F3A]/20 shadow-xs',
-  blue: 'bg-sky-50 text-[#1E4E8C] ring-1 ring-sky-200/80 shadow-xs',
-  emerald: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80 shadow-xs',
-  gold: 'bg-amber-50 text-[#9B7514] ring-1 ring-amber-200/90 shadow-xs',
-  indigo: 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200/80 shadow-xs',
-  rose: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200/80 shadow-xs',
-  violet: 'bg-violet-50 text-violet-700 ring-1 ring-violet-200/80 shadow-xs',
-  teal: 'bg-teal-50 text-teal-700 ring-1 ring-teal-200/80 shadow-xs',
+  navy: 'bg-[#0B1F3A] text-[#E3B946] ring-1 ring-[#0B1F3A]/20',
+  blue: 'bg-slate-100 text-[#0B1F3A] ring-1 ring-slate-200 dark:bg-slate-800 dark:text-[#E3B946] dark:ring-slate-700',
+  emerald: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:ring-emerald-800/70',
+  gold: 'bg-amber-50 text-[#9B7514] ring-1 ring-amber-200 dark:bg-amber-950/40 dark:text-[#E3B946] dark:ring-amber-800/60',
+  indigo: 'bg-slate-100 text-[#0B1F3A] ring-1 ring-slate-200 dark:bg-slate-800 dark:text-[#E3B946] dark:ring-slate-700',
+  rose: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:ring-rose-800/70',
+  violet: 'bg-slate-100 text-[#0B1F3A] ring-1 ring-slate-200 dark:bg-slate-800 dark:text-[#E3B946] dark:ring-slate-700',
+  teal: 'bg-slate-100 text-[#0B1F3A] ring-1 ring-slate-200 dark:bg-slate-800 dark:text-[#E3B946] dark:ring-slate-700',
 };
 
 interface SectionIconBadgeProps {
@@ -30,22 +30,22 @@ interface SectionIconBadgeProps {
 
 export function SectionIconBadge({
   icon: Icon,
-  tone = 'blue',
+  tone = 'navy',
   size = 'md',
   className = '',
 }: SectionIconBadgeProps) {
   const boxSize =
     size === 'sm'
-      ? 'w-8 h-8 rounded-lg'
+      ? 'w-7 h-7 rounded-md'
       : size === 'lg'
-        ? 'w-11 h-11 rounded-xl'
-        : 'w-9 h-9 rounded-xl';
-  const iconSize = size === 'sm' ? 'w-4 h-4' : size === 'lg' ? 'w-5 h-5' : 'w-[18px] h-[18px]';
+        ? 'w-9 h-9 rounded-lg'
+        : 'w-8 h-8 rounded-lg';
+  const iconSize = size === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4';
 
   return (
     <span
       aria-hidden="true"
-      className={`inline-flex items-center justify-center shrink-0 transition-transform duration-200 hover:scale-105 ${boxSize} ${TONE_CLASSES[tone]} ${className}`}
+      className={`inline-flex items-center justify-center shrink-0 ${boxSize} ${TONE_CLASSES[tone]} ${className}`}
     >
       <Icon className={iconSize} />
     </span>

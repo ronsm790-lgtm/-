@@ -93,30 +93,30 @@ export function StudentAttendanceSheet({
           </tbody>
         </table>
 
-        {/* Summary Metrics Bar (Compact Single-Line) */}
+        {/* Summary Metrics Bar (Compact Balanced Grid) */}
         <div className="grid grid-cols-4 gap-1.5 text-center">
-          <div className="border-2 border-black bg-[#F9FAFB] px-1.5 py-1.5 flex items-center justify-center gap-1 whitespace-nowrap">
-            <span className="print-text-sm text-[11px] font-bold text-neutral-800">الغياب المحتسب:</span>
-            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-none">
+          <div className="border-2 border-black bg-[#F9FAFB] px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 leading-tight">
+            <span className="print-text-sm text-[11px] font-bold text-neutral-800">الغياب المحتسب</span>
+            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-tight">
               {summary.effectiveAbsentDays} يوم
               {summary.remainingAbsentLessons > 0 ? ` (${summary.remainingAbsentLessons}د)` : ''}
             </span>
           </div>
-          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex items-center justify-center gap-1 whitespace-nowrap">
-            <span className="print-text-sm text-[11px] font-bold text-neutral-800">أيام الغياب الكاملة:</span>
-            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-none">
+          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 leading-tight">
+            <span className="print-text-sm text-[11px] font-bold text-neutral-800">أيام الغياب الكاملة</span>
+            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-tight">
               {summary.fullAbsentDays} يوم
             </span>
           </div>
-          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex items-center justify-center gap-1 whitespace-nowrap">
-            <span className="print-text-sm text-[11px] font-bold text-neutral-800">دروس الغياب:</span>
-            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-none">
+          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 leading-tight">
+            <span className="print-text-sm text-[11px] font-bold text-neutral-800">دروس الغياب</span>
+            <span className="print-number font-display text-[13px] font-extrabold text-black tabular-nums leading-tight">
               {summary.partialAbsentLessonsTotal} درس
             </span>
           </div>
-          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex items-center justify-center gap-1 whitespace-nowrap">
-            <span className="print-text-sm text-[11px] font-bold text-neutral-800">الإجازات:</span>
-            <span className="print-number font-display text-[13px] font-extrabold text-sky-900 tabular-nums leading-none">
+          <div className="border border-black bg-[#F9FAFB] px-1.5 py-1.5 flex flex-col items-center justify-center gap-0.5 leading-tight">
+            <span className="print-text-sm text-[11px] font-bold text-neutral-800">الإجازات</span>
+            <span className="print-number font-display text-[13px] font-extrabold text-sky-900 tabular-nums leading-tight">
               {summary.leaveDaysCount} يوم
               {summary.totalLeaveLessons > 0 ? ` (${summary.totalLeaveLessons}د)` : ''}
             </span>

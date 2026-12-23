@@ -40,21 +40,21 @@ export function Navbar({
 
   return (
     <header className="no-print sticky top-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 transition-colors">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-6">
+      <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2 sm:gap-4">
         {/* Zone 1: Universal Appearance Sidebar Button (For ALL Roles) + School Crest */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
           <button
             type="button"
             onClick={openDrawer}
             data-testid="universal-appearance-sidebar-btn"
             aria-label="القائمة الجانبية والأدوات"
             title="القائمة الجانبية (الإشعارات، العام الدراسي، الخلفية، والمظهر)"
-            className="relative min-h-[42px] min-w-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-[#C59B27] border border-[#C59B27]/40 shadow-xs transition-all cursor-pointer shrink-0"
+            className="relative h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-[#E3B946] border border-[#C59B27]/40 transition-colors cursor-pointer shrink-0"
           >
-            <Menu className="w-5 h-5" />
-            <SlidersHorizontal className="w-4 h-4 hidden sm:block text-white/90" />
+            <Menu className="w-4 h-4" />
+            <SlidersHorizontal className="w-3.5 h-3.5 hidden sm:block text-white/90" />
             {notificationsHandler && notificationsHandler.unreadCount > 0 && (
-              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs tabular-nums">
+              <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                 {notificationsHandler.unreadCount}
               </span>
             )}
@@ -130,9 +130,9 @@ export function Navbar({
               type="button"
               onClick={() => onStudentLogout?.()}
               aria-label="تسجيل الخروج"
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs sm:text-sm font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="ui-btn-uniform text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 whitespace-nowrap shrink-0"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut />
               <span className="hidden sm:inline">تسجيل الخروج</span>
               <span className="sm:hidden">خروج</span>
             </button>
@@ -140,9 +140,9 @@ export function Navbar({
             <button
               type="button"
               onClick={() => handleLink('admin')}
-              className="group min-h-[38px] inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] rounded-xl border border-[#C59B27]/30 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              className="ui-btn-uniform text-white bg-[#0B1F3A] hover:bg-[#1E4E8C] border border-[#C59B27]/30 whitespace-nowrap shrink-0"
             >
-              <ShieldCheck className="w-4 h-4 sm:w-5 sm:h-5 text-[#C59B27] transition-transform duration-200 group-hover:scale-110" />
+              <ShieldCheck className="text-[#E3B946]" />
               <span>لوحة الإدارة</span>
             </button>
           ) : null}
