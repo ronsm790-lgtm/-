@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { FileText, ImageDown, Layers, Printer, RotateCcw } from 'lucide-react';
 import {
   exportElementsAsDocx,
@@ -6,6 +6,7 @@ import {
   exportElementsAsPngFiles,
   printElementsAsImages,
 } from '../lib/exportImage.ts';
+import { computeAllResultsCardLayout } from '../lib/reportCardLayout.ts';
 import type { AllPublishedReportCard, PublicReportCard } from '../types/school.ts';
 import { ActionMenu, type ActionMenuItem } from './ui/ActionMenu.tsx';
 import { ResponsiveSheetFrame } from './ui/ResponsiveSheetFrame.tsx';
@@ -53,7 +54,7 @@ export function PrincipalSignature({
       <p className={`m-0 mt-0.5 font-extrabold ${fontHook}`}>الأستاذ عدي عبدالكاظم</p>
       <div
         className={`w-40 mx-auto border-b border-dashed border-black ${
-          mode === 'roster' ? 'mt-2.5' : mode === 'compact' ? 'mt-4' : 'mt-6'
+          mode === 'roster' ? 'card-sig-line mt-2.5' : mode === 'compact' ? 'mt-4' : 'mt-6'
         }`}
       />
     </div>
@@ -146,7 +147,7 @@ export function OfficialSheetHeader({
 
             <td className={`w-[22%] align-middle text-center ${cellPadClass}`}>
               <div
-                className={`${logoSizeClass} mx-auto rounded-full overflow-hidden border-[1.5px] border-black bg-white`}
+                className={`${logoSizeClass} ${mode === 'roster' ? 'card-logo' : ''} mx-auto rounded-full overflow-hidden border-[1.5px] border-black bg-white`}
               >
                 <img
                   src={emblemUrl}
@@ -380,12 +381,36 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
         ? 'text-[#DC2626]'
         : 'text-black';
 
+  const layout = computeAllResultsCardLayout(iraqiRows.length, isMinisterial);
+  const dynamicCardVars = {
+    '--card-row-h': `${layout.rowHeightPx}px`,
+    '--card-summary-h': `${layout.summaryBarHeightPx}px`,
+    '--card-cell-py': `${layout.cellPadYPx}px`,
+    '--card-thead-py': `${layout.theadPadYPx}px`,
+    '--card-meta-label-fs': `${layout.metaLabelFontPx}px`,
+    '--card-meta-value-fs': `${layout.metaValueFontPx}px`,
+    '--card-th-fs': `${layout.thFontPx}px`,
+    '--card-th-subject-fs': `${layout.thSubjectFontPx}px`,
+    '--card-th-sub-fs': `${layout.thSubFontPx}px`,
+    '--card-subject-fs': `${layout.subjectFontPx}px`,
+    '--card-num-sm-fs': `${layout.numSmFontPx}px`,
+    '--card-num-fs': `${layout.numFontPx}px`,
+    '--card-num-lg-fs': `${layout.numLgFontPx}px`,
+    '--card-note-fs': `${layout.noteFontPx}px`,
+    '--card-summary-fs': `${layout.summaryFontPx}px`,
+    '--card-footer-fs': `${layout.footerFontPx}px`,
+    '--card-logo-size': `${layout.logoSizePx}px`,
+    '--card-sig-gap': `${layout.signatureGapPx}px`,
+  } as CSSProperties;
+
   return (
     <div
       dir="rtl"
+      style={dynamicCardVars}
+      data-subject-count={layout.subjectCount}
       className="print-a4-root print-sheet a4-landscape-sheet all-results-landscape-sheet mx-auto border-2 border-black p-2.5 print:p-2 shadow-md bg-white text-black flex flex-col"
     >
-      <div className="border-[1.5px] border-black px-3 py-2 print:px-2.5 print:py-2 flex-1 flex flex-col justify-between gap-2 print:gap-1.5 bg-white text-black">
+      <div className="border-[1.5px] border-black px-3 py-2 print:px-2.5 print:py-2 flex flex-col gap-2 print:gap-1.5 bg-white text-black">
         <div className="space-y-1.5 print:space-y-1">
           <OfficialSheetHeader
             density="roster"
@@ -426,7 +451,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                 </th>
                 <th
                   rowSpan={2}
-                  className="card-th-subject border border-black px-2 py-1 text-center font-extrabold w-[160px]"
+                  className="card-th-subject border border-black px-1.5 py-1 text-center font-extrabold w-[150px]"
                 >
                   المواد الدراسية
                 </th>
@@ -588,7 +613,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
 
           {isMinisterial ? (
             <div className="w-full pt-1">
-              <div className="card-summary w-full h-[28px] border border-black bg-[#F9FAFB] px-3 flex items-center justify-between font-bold text-black">
+              <div className="card-summary w-full border border-black bg-[#F9FAFB] px-3 flex items-center justify-between font-bold text-black">
                 <span>النتيجة النهائية للتأهيل الوزاري:</span>
                 <span className={`font-extrabold ${ministerialTone}`}>{ministerialText || ''}</span>
                 <span className="w-14" />
@@ -596,7 +621,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
             </div>
           ) : (
             <div className="w-full space-y-1 pt-1">
-              <div className="card-summary w-full h-[26px] border border-black bg-[#F9FAFB] px-3 flex items-center justify-between font-bold text-black">
+              <div className="card-summary w-full border border-black bg-[#F9FAFB] px-3 flex items-center justify-between font-bold text-black">
                 <span>نتيجة الدور الأول:</span>
                 <span className={`font-extrabold ${r1Tone}`}>
                   {iraqiSummary.isGeneralExempt
@@ -605,7 +630,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                 </span>
                 <span className="w-14" />
               </div>
-              <div className="card-summary w-full h-[26px] border border-black bg-white px-3 flex items-center justify-between font-bold text-black">
+              <div className="card-summary w-full border border-black bg-white px-3 flex items-center justify-between font-bold text-black">
                 <span>نتيجة الدور الثاني:</span>
                 <span className="font-extrabold text-amber-900">
                   {iraqiSummary.hasSecondRoundUpdates ? iraqiSummary.standing : ''}

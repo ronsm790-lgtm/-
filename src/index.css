@@ -295,94 +295,127 @@ html.dark .ui-subtab-btn svg.lucide {
   color: #000000;
 }
 
-/* Balanced full-page A4 landscape proportions strictly for AllResultsReportSheet (11-13+ subjects) */
+/* Flexible dynamic A4 landscape proportions strictly for AllResultsReportSheet
+   Sizes scale automatically via CSS custom properties computed from subject count
+   (e.g. 9 for Grade 6, 11 for Grades 4/5, 12-14+) with zero empty gap above the footer. */
 .all-results-landscape-sheet {
-  min-height: 202mm;
+  --card-row-h: 33px;
+  --card-summary-h: 30px;
+  --card-cell-py: 4px;
+  --card-thead-py: 4px;
+  --card-meta-label-fs: 11px;
+  --card-meta-value-fs: 14px;
+  --card-th-fs: 13.5px;
+  --card-th-subject-fs: 15px;
+  --card-th-sub-fs: 12.2px;
+  --card-subject-fs: 15.5px;
+  --card-num-sm-fs: 13px;
+  --card-num-fs: 16px;
+  --card-num-lg-fs: 17.5px;
+  --card-note-fs: 12.5px;
+  --card-summary-fs: 14px;
+  --card-footer-fs: 11.5px;
+  --card-logo-size: 64px;
+  --card-sig-gap: 10px;
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+.all-results-landscape-sheet .card-logo {
+  width: var(--card-logo-size) !important;
+  height: var(--card-logo-size) !important;
+}
+
+.all-results-landscape-sheet .card-sig-line {
+  margin-top: var(--card-sig-gap) !important;
 }
 
 .all-results-landscape-sheet .card-meta-label {
-  font-size: 11px !important;
+  font-size: var(--card-meta-label-fs) !important;
   line-height: 1.2 !important;
 }
 
 .all-results-landscape-sheet .card-meta-value {
-  font-size: 14px !important;
+  font-size: var(--card-meta-value-fs) !important;
   line-height: 1.25 !important;
 }
 
 .all-results-landscape-sheet .card-meta-number {
-  font-size: 14px !important;
+  font-size: var(--card-meta-value-fs) !important;
   font-family: var(--print-number-font-family) !important;
   line-height: 1.2 !important;
 }
 
 .all-results-landscape-sheet .card-th {
-  font-size: 13.5px !important;
-  line-height: 1.18 !important;
+  font-size: var(--card-th-fs) !important;
+  line-height: 1.15 !important;
 }
 
 .all-results-landscape-sheet .card-th-subject {
-  font-size: 15px !important;
-  line-height: 1.18 !important;
+  font-size: var(--card-th-subject-fs) !important;
+  line-height: 1.15 !important;
 }
 
 .all-results-landscape-sheet .card-th-sub {
-  font-size: 12px !important;
+  font-size: var(--card-th-sub-fs) !important;
   line-height: 1.15 !important;
 }
 
 .all-results-landscape-sheet .card-subject {
-  font-size: 14.5px !important;
-  line-height: 1.18 !important;
+  font-size: var(--card-subject-fs) !important;
+  line-height: 1.15 !important;
 }
 
 .all-results-landscape-sheet .card-num-sm {
-  font-size: 12.5px !important;
+  font-size: var(--card-num-sm-fs) !important;
   font-family: var(--print-number-font-family) !important;
   line-height: 1.1 !important;
 }
 
 .all-results-landscape-sheet .card-num {
-  font-size: 15px !important;
+  font-size: var(--card-num-fs) !important;
   font-family: var(--print-number-font-family) !important;
   line-height: 1.1 !important;
 }
 
 .all-results-landscape-sheet .card-num-lg {
-  font-size: 16px !important;
+  font-size: var(--card-num-lg-fs) !important;
   font-family: var(--print-number-font-family) !important;
   line-height: 1.1 !important;
 }
 
 .all-results-landscape-sheet .card-note {
-  font-size: 12px !important;
+  font-size: var(--card-note-fs) !important;
   line-height: 1.15 !important;
 }
 
 .all-results-landscape-sheet .card-summary {
-  font-size: 13.5px !important;
+  height: var(--card-summary-h) !important;
+  min-height: var(--card-summary-h) !important;
+  font-size: var(--card-summary-fs) !important;
   line-height: 1.15 !important;
 }
 
 .all-results-landscape-sheet .card-footer {
-  font-size: 11.5px !important;
+  font-size: var(--card-footer-fs) !important;
   line-height: 1.25 !important;
 }
 
 .all-results-landscape-sheet .card-table thead th {
-  padding-top: 3px !important;
-  padding-bottom: 3px !important;
-  line-height: 1.12 !important;
+  padding-top: var(--card-thead-py) !important;
+  padding-bottom: var(--card-thead-py) !important;
+  line-height: 1.14 !important;
 }
 
 .all-results-landscape-sheet .card-table tbody td {
-  padding-top: 2.5px !important;
-  padding-bottom: 2.5px !important;
-  line-height: 1.12 !important;
+  padding-top: var(--card-cell-py) !important;
+  padding-bottom: var(--card-cell-py) !important;
+  line-height: 1.14 !important;
+  vertical-align: middle !important;
 }
 
 .all-results-landscape-sheet .card-table tbody tr {
-  height: 29px;
+  height: var(--card-row-h) !important;
 }
 
 @page {
