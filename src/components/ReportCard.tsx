@@ -251,8 +251,8 @@ export function SingleReportSheet({ report }: { report: PublicReportCard }) {
                   {report.academicYear}
                 </span>
               </span>,
-              <span key="exam" className="font-semibold text-black print-text-sm">
-                الامتحان: <span className="font-bold text-black print-text-sm">{report.examName}</span>
+              <span key="exam" className="font-semibold text-black print-text">
+                الامتحان: <span className="font-extrabold text-black print-text">{report.examName}</span>
               </span>,
               ...(report.issuedAt
                 ? [
@@ -283,15 +283,15 @@ export function SingleReportSheet({ report }: { report: PublicReportCard }) {
           <table className="w-full border-collapse text-base text-center">
             <thead>
               <tr className="bg-[#E5E7EB] text-black">
-                <th className="print-text border border-black px-2.5 py-3 text-center w-14 font-bold">ت</th>
-                <th className="print-text border border-black px-4 py-3 text-center font-bold">
+                <th className="print-text-lg border border-black px-2.5 py-3 text-center w-14 font-extrabold">ت</th>
+                <th className="print-text-lg border border-black px-4 py-3 text-center font-extrabold">
                   المادة الدراسية
                 </th>
-                <th className="print-text border border-black px-3 py-3 text-center w-32 font-bold">
+                <th className="print-text-lg border border-black px-3 py-3 text-center w-32 font-extrabold">
                   الدرجة
                 </th>
                 {report.hasNotesColumn && (
-                  <th className="print-text border border-black px-3 py-3 text-center font-bold">
+                  <th className="print-text-lg border border-black px-3 py-3 text-center font-extrabold">
                     الملاحظات
                   </th>
                 )}
@@ -303,7 +303,7 @@ export function SingleReportSheet({ report }: { report: PublicReportCard }) {
                   <td className="print-number-sm border border-black px-2.5 py-3 text-center tabular-nums font-bold text-sm">
                     {row.sequence}
                   </td>
-                  <td className="print-text border border-black px-4 py-3 text-center font-extrabold text-black text-[15px] sm:text-base">
+                  <td className="print-text-lg border border-black px-4 py-3 text-center font-extrabold text-black">
                     {row.subjectName}
                   </td>
                   <td className="border border-black px-3 py-3 text-center">
@@ -393,45 +393,45 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
           <table className="w-full border-collapse text-[13px] leading-snug text-center">
             <thead>
               <tr className="bg-[#E5E7EB] text-black">
-                <th rowSpan={2} className="print-text-sm border border-black px-1.5 py-2 text-center w-9 font-extrabold">
+                <th rowSpan={2} className="print-text border border-black px-1.5 py-2 text-center w-9 font-extrabold">
                   ت
                 </th>
                 <th
                   rowSpan={2}
-                  className="print-text border border-black px-2.5 py-2 text-center font-extrabold min-w-[135px] text-[13.5px]"
+                  className="print-text-lg border border-black px-2.5 py-2 text-center font-extrabold min-w-[145px]"
                 >
                   المواد الدراسية
                 </th>
-                <th colSpan={3} className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold">
+                <th colSpan={3} className="print-text border border-black px-1 py-1.5 text-center font-extrabold">
                   الفصل الأول
                 </th>
-                <th rowSpan={2} className="print-text-sm border border-black px-1.5 py-2 text-center font-extrabold w-16">
+                <th rowSpan={2} className="print-text border border-black px-1.5 py-2 text-center font-extrabold w-18">
                   نصف السنة
                 </th>
-                <th colSpan={3} className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold">
+                <th colSpan={3} className="print-text border border-black px-1 py-1.5 text-center font-extrabold">
                   الفصل الثاني
                 </th>
                 <th
                   rowSpan={2}
-                  className="print-text-sm border border-black px-1.5 py-2 text-center font-extrabold w-16 bg-[#D1D5DB]"
+                  className="print-text border border-black px-1.5 py-2 text-center font-extrabold w-18 bg-[#D1D5DB]"
                 >
                   السعي السنوي
                 </th>
                 {isMinisterial ? (
                   <th
                     rowSpan={2}
-                    className="print-text-sm border border-black px-2 py-2 text-center font-extrabold w-24 bg-[#D1D5DB]"
+                    className="print-text border border-black px-2 py-2 text-center font-extrabold w-24 bg-[#D1D5DB]"
                   >
                     التأهيل
                   </th>
                 ) : (
                   <>
-                    <th rowSpan={2} className="print-text-sm border border-black px-1.5 py-2 text-center font-extrabold w-16">
+                    <th rowSpan={2} className="print-text border border-black px-1.5 py-2 text-center font-extrabold w-18">
                       الامتحان النهائي
                     </th>
                     <th
                       rowSpan={2}
-                      className="print-text-sm border border-black px-1.5 py-2 text-center font-extrabold w-16 bg-[#D1D5DB]"
+                      className="print-text border border-black px-1.5 py-2 text-center font-extrabold w-18 bg-[#D1D5DB]"
                     >
                       الدرجة النهائية
                     </th>
@@ -439,28 +439,28 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                 )}
                 <th
                   rowSpan={2}
-                  className="print-text-sm border border-black px-2 py-2 text-center font-extrabold min-w-[90px]"
+                  className="print-text border border-black px-2 py-2 text-center font-extrabold min-w-[92px]"
                 >
                   الملاحظات
                 </th>
               </tr>
-              <tr className="bg-[#F3F4F6] text-black text-xs">
-                <th className="print-text-xs border border-black px-1 py-1.5 text-center font-bold w-14">
+              <tr className="bg-[#F3F4F6] text-black">
+                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-16 leading-tight">
                   الشهر الأول
                 </th>
-                <th className="print-text-xs border border-black px-1 py-1.5 text-center font-bold w-14">
+                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-16 leading-tight">
                   الشهر الثاني
                 </th>
-                <th className="print-text-xs border border-black px-1 py-1.5 text-center font-bold w-16 bg-[#E5E7EB]">
+                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-18 leading-tight bg-[#E5E7EB]">
                   سعي الفصل الأول
                 </th>
-                <th className="print-text-xs border border-black px-1 py-1.5 text-center font-bold w-14">
+                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-16 leading-tight">
                   الشهر الأول
                 </th>
-                <th className="print-text-xs border border-black px-1 py-1.5 text-center font-bold w-14">
+                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-16 leading-tight">
                   الشهر الثاني
                 </th>
-                <th className="print-text-xs border border-black px-1 py-1.5 text-center font-bold w-16 bg-[#E5E7EB]">
+                <th className="print-text-sm border border-black px-1 py-1.5 text-center font-extrabold w-18 leading-tight bg-[#E5E7EB]">
                   سعي الفصل الثاني
                 </th>
               </tr>
@@ -482,7 +482,7 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                     <td className="print-number-sm border border-black px-1.5 py-2 print:py-1 text-center tabular-nums font-bold">
                       {row.sequence}
                     </td>
-                    <td className="print-text border border-black px-2.5 py-2 print:py-1 text-center font-extrabold text-black text-[13.5px]">
+                    <td className="print-text-lg border border-black px-2.5 py-2 print:py-1 text-center font-extrabold text-black">
                       {row.subjectName}
                     </td>
                     <td className="border border-black px-1 py-2 print:py-1 text-center">

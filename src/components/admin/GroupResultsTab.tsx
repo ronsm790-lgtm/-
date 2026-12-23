@@ -935,23 +935,23 @@ export function GroupResultsTab({
                                 {roster.academicYear}
                               </span>
                             </span>,
-                            <span key="exam" className="print-dense-text font-semibold text-black">
-                              الامتحان: <span className="font-bold">{examTitle}</span>
+                            <span key="exam" className="print-dense-text font-bold text-black">
+                              الامتحان: <span className="font-extrabold">{examTitle}</span>
                             </span>,
-                            <span key="cls" className="print-dense-text font-semibold text-black">
+                            <span key="cls" className="print-dense-text font-bold text-black">
                               الصف:{' '}
-                              <span className="font-bold">
+                              <span className="font-extrabold">
                                 {roster.className} ({roster.sectionLabel})
                               </span>
                             </span>,
-                            <span key="sub" className="print-dense-text font-semibold text-black">
-                              المادة: <span className="font-bold">{roster.subjectLabel}</span>
+                            <span key="sub" className="print-dense-text font-bold text-black">
+                              المادة: <span className="font-extrabold">{roster.subjectLabel}</span>
                             </span>,
                           ]}
                         />
 
-                        <div className="text-center py-0.5 bg-[#F3F4F6] border border-black">
-                          <h2 className="print-dense-heading font-display text-[11px] print:text-[10px] font-extrabold text-black text-center m-0 leading-snug">
+                        <div className="text-center py-1 bg-[#F3F4F6] border border-black">
+                          <h2 className="print-dense-heading font-display font-extrabold text-black text-center m-0 leading-snug">
                             قائمة نتائج الطلبة الجماعية — {examTitle} — {roster.className} (
                             {roster.sectionLabel}) — {roster.subjectLabel}
                             {rosterPages.length > 1
@@ -966,16 +966,16 @@ export function GroupResultsTab({
                           >
                             <thead>
                               <tr className="bg-[#E5E7EB] text-black">
-                                <th className={`print-dense-text border border-black text-center align-middle font-bold ${seqColClass} px-0.5 py-1.5 print:py-1`}>
+                                <th className={`print-dense-text border border-black text-center align-middle font-extrabold ${seqColClass} px-0.5 py-1.5 print:py-1`}>
                                   ت
                                 </th>
-                                <th className={`print-dense-text border border-black text-center align-middle font-bold ${nameColClass} px-1.5 py-1.5 print:py-1`}>
+                                <th className={`print-dense-text border border-black text-center align-middle font-extrabold ${nameColClass} px-1.5 py-1.5 print:py-1`}>
                                   اسم الطالب
                                 </th>
                                 {roster.subjects.map((sub) => (
                                   <th
                                     key={sub.id}
-                                    className={`print-dense-text border border-black text-center align-middle font-bold ${scoreColClass} py-1.5 print:py-1 break-words`}
+                                    className={`print-dense-text border border-black text-center align-middle font-extrabold ${scoreColClass} py-1.5 print:py-1 break-words leading-tight`}
                                   >
                                     {sub.name}
                                   </th>

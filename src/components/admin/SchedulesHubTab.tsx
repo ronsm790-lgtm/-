@@ -2187,31 +2187,33 @@ export function SchedulesHubTab({
       {/* SUB-TAB 2: EXAM SCHEDULES OR EXAM SEATING SYSTEM                  */}
       {/* ================================================================= */}
       {subTab === 'exams' && isManager && (
-        <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2 inline-flex flex-wrap items-center gap-1.5 shadow-xs">
+        <div
+          role="tablist"
+          aria-label="أقسام جداول الامتحانات"
+          className="no-print ui-subtab-bar grid-cols-2 w-full sm:w-[460px]"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={examsWorkspaceMode === 'schedules'}
+            data-active={examsWorkspaceMode === 'schedules' ? 'true' : 'false'}
             onClick={() => setExamsWorkspaceMode('schedules')}
-            className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer transition-colors ${
-              examsWorkspaceMode === 'schedules'
-                ? 'bg-[#0B1F3A] text-white shadow-xs'
-                : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
+            className="ui-subtab-btn"
           >
-            <CalendarCheck2 className={`w-4 h-4 ${examsWorkspaceMode === 'schedules' ? 'text-[#C59B27]' : ''}`} />
+            <CalendarCheck2 className="w-3.5 h-3.5 shrink-0" />
             <span>جداول الامتحانات ومواد الامتحان</span>
           </button>
 
           <button
             type="button"
+            role="tab"
+            aria-selected={examsWorkspaceMode === 'seating'}
+            data-active={examsWorkspaceMode === 'seating' ? 'true' : 'false'}
             onClick={() => setExamsWorkspaceMode('seating')}
-            className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold cursor-pointer transition-colors ${
-              examsWorkspaceMode === 'seating'
-                ? 'bg-[#0B1F3A] text-white shadow-xs'
-                : 'text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
+            className="ui-subtab-btn"
           >
-            <Armchair className={`w-4 h-4 ${examsWorkspaceMode === 'seating' ? 'text-[#C59B27]' : ''}`} />
-            <span>أماكن الجلوس الامتحانية والقاعات</span>
+            <Armchair className="w-3.5 h-3.5 shrink-0" />
+            <span>أماكن الجلوس والقاعات</span>
           </button>
         </div>
       )}

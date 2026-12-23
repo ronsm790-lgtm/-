@@ -96,6 +96,12 @@ test('attendance remains independent while inquiry and communication/schedule ta
     adminSub: 'operations_log',
   });
   assert.equal(resolveAdminNavigationTarget('print_settings', owner), null);
+  assert.equal(resolveAdminNavigationTarget('students:voice', owner), null);
+  assert.equal(resolveAdminNavigationTarget('grades:voice', owner), null);
+  assert.deepEqual(resolveAdminNavigationTarget('exam_seating', owner), {
+    section: 'administration',
+    adminSub: 'exam_schedules',
+  });
 });
 
 test('supervisor RBAC permissions control access to main sections and administration subsections', () => {

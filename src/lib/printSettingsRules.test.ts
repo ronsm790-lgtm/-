@@ -108,17 +108,17 @@ test('generates isolated print CSS keeping text sizes and number sizes independe
 
 test('defaults print sheets strictly to Times New Roman with enlarged proportional text and numbers', () => {
   assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.fontPresetId, 'times_new_roman');
-  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.headingSizePx, 19);
-  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.textSizePx, 14.5);
-  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.numberSizePx, 16.5);
-  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.footerSizePx, 12);
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.headingSizePx, 20);
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.textSizePx, 16);
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.numberSizePx, 17);
+  assert.equal(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS.footerSizePx, 12.5);
 
   const css = buildPrintCssDeclaration(DEFAULT_PRINT_TYPOGRAPHY_SETTINGS);
   assert.match(css, /"Times New Roman"/);
-  assert.match(css, /--print-heading-px:\s*19px/);
-  assert.match(css, /--print-text-px:\s*14\.5px/);
-  assert.match(css, /--print-number-px:\s*16\.5px/);
-  assert.match(css, /--print-footer-px:\s*12px/);
+  assert.match(css, /--print-heading-px:\s*20px/);
+  assert.match(css, /--print-text-px:\s*16px/);
+  assert.match(css, /--print-number-px:\s*17px/);
+  assert.match(css, /--print-footer-px:\s*12\.5px/);
   assert.match(css, /\.font-mono\s*\{\s*font-family:\s*var\(--print-number-font-family\)\s*!important;/);
 });
 

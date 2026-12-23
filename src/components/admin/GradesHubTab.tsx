@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
-  Armchair,
   ClipboardCheck,
   FileSpreadsheet,
   Layers,
   MessageSquareWarning,
-  Mic,
   QrCode,
 } from 'lucide-react';
 import type {
@@ -20,20 +18,16 @@ import type {
 } from '../../types/school.ts';
 import { ControlTab } from './ControlTab.tsx';
 import { DailyEvaluationTab } from './DailyEvaluationTab.tsx';
-import { ExamSeatingTab } from './ExamSeatingTab.tsx';
 import { GradesTab } from './GradesTab.tsx';
 import { GroupResultsTab } from './GroupResultsTab.tsx';
 import { ObjectionsTab } from './ObjectionsTab.tsx';
-import { VoiceGradeWorkspace } from './VoiceGradeWorkspace.tsx';
 import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 
 export type GradesHubSubTab =
   | 'control'
   | 'grades'
-  | 'voice'
   | 'daily_evaluation'
   | 'group_results'
-  | 'exam_seating'
   | 'objections';
 
 interface GradesHubTabProps {
@@ -62,7 +56,6 @@ export function GradesHubTab({
   subjects,
   exams,
   students = [],
-  settings,
   selectedYearId,
   selectedYear,
   isReadOnlyArchiveYear = false,
@@ -98,9 +91,7 @@ export function GradesHubTab({
       ? 'daily_evaluation'
       : initialSubTab === 'group_results'
         ? 'group_results'
-        : initialSubTab === 'voice'
-          ? 'voice'
-          : 'grades'
+        : 'grades'
     : initialSubTab || (canManageControl ? 'control' : 'grades');
 
   const [subTab, setSubTab] = useState<GradesHubSubTab>(defaultTab);
@@ -110,7 +101,6 @@ export function GradesHubTab({
       if (
         isTeacher &&
         initialSubTab !== 'grades' &&
-        initialSubTab !== 'voice' &&
         initialSubTab !== 'daily_evaluation' &&
         initialSubTab !== 'group_results'
       ) {
@@ -146,12 +136,6 @@ export function GradesHubTab({
       visible: true,
     },
     {
-      id: 'voice',
-      label: 'الإدخال الصوتي',
-      icon: Mic,
-      visible: canEditGrades,
-    },
-    {
       id: 'daily_evaluation',
       label: 'التقييم اليومي',
       icon: ClipboardCheck,
@@ -162,12 +146,6 @@ export function GradesHubTab({
       label: isTeacher ? 'قوائم النتائج والطباعة' : 'قوائم الطلاب والبطاقات',
       icon: Layers,
       visible: true,
-    },
-    {
-      id: 'exam_seating',
-      label: 'أماكن الجلوس',
-      icon: Armchair,
-      visible: !isTeacher && Boolean(settings),
     },
     {
       id: 'objections',
@@ -222,19 +200,6 @@ export function GradesHubTab({
         />
       )}
 
-      {subTab === 'voice' && canEditGrades && (
-        <VoiceGradeWorkspace
-          currentAdmin={currentAdmin}
-          classes={classes}
-          sections={sections}
-          subjects={subjects}
-          exams={exams}
-          selectedYearId={selectedYearId}
-          canPublish={canPublishGrades}
-          onChanged={onChanged}
-        />
-      )}
-
       {subTab === 'daily_evaluation' && (
         <DailyEvaluationTab
           currentAdmin={currentAdmin}
@@ -256,17 +221,6 @@ export function GradesHubTab({
           sections={sections}
           subjects={subjects}
           exams={exams}
-        />
-      )}
-
-      {subTab === 'exam_seating' && !isTeacher && settings && (
-        <ExamSeatingTab
-          currentAdmin={currentAdmin}
-          classes={classes}
-          sections={sections}
-          students={students}
-          selectedYearId={selectedYearId}
-          settings={settings}
         />
       )}
 

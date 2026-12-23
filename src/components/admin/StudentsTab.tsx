@@ -10,7 +10,6 @@ import {
   GraduationCap,
   History,
   Link2Off,
-  Mic,
   Pencil,
   Plus,
   Search,
@@ -55,7 +54,6 @@ import { ActionMenu } from '../ui/ActionMenu.tsx';
 import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 import { AccountRequestsTab } from './AccountRequestsTab.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
-import { VoiceStudentWorkspace } from './VoiceStudentWorkspace.tsx';
 import {
   ValidationFeedbackPanel,
   ValidationOverrideAuditModal,
@@ -69,7 +67,7 @@ interface StudentsTabProps {
   exams: Exam[];
   selectedYearId?: number | null;
   canManage: boolean;
-  initialSubTab?: 'list' | 'voice' | 'requests';
+  initialSubTab?: 'list' | 'requests';
   pendingAccountRequestsCount?: number;
   onPendingAccountRequestsChange?: (count: number) => void;
   onStudentDeleted?: (student: Student) => void;
@@ -92,7 +90,7 @@ export function StudentsTab({
 }: StudentsTabProps) {
   const { pushUndo } = useUndo();
 
-  const [studentsSubTab, setStudentsSubTab] = useState<'list' | 'voice' | 'requests'>(initialSubTab);
+  const [studentsSubTab, setStudentsSubTab] = useState<'list' | 'requests'>(initialSubTab);
   const [portalAccountsMap, setPortalAccountsMap] = useState<Record<string, PortalUserDoc>>({});
   const [googleFilter, setGoogleFilter] = useState<'all' | 'linked' | 'unlinked'>('all');
   const [confirmUnlinkCode, setConfirmUnlinkCode] = useState<string | null>(null);
@@ -676,7 +674,7 @@ export function StudentsTab({
   };
 
   const studentTabs: Array<{
-    id: 'list' | 'voice' | 'requests';
+    id: 'list' | 'requests';
     label: string;
     icon: typeof UsersRound;
     badge?: number;
@@ -686,15 +684,6 @@ export function StudentsTab({
       label: `سجل الطلبة (${visibleStudents.length})`,
       icon: UsersRound,
     },
-    ...(canManage
-      ? [
-          {
-            id: 'voice' as const,
-            label: 'الإدخال الصوتي',
-            icon: Mic,
-          },
-        ]
-      : []),
     ...(currentAdmin && (currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor')
       ? [
           {
@@ -725,24 +714,6 @@ export function StudentsTab({
         <AccountRequestsTab
           currentAdmin={currentAdmin}
           onPendingCountChanged={onPendingAccountRequestsChange}
-        />
-      ) : studentsSubTab === 'voice' && canManage ? (
-        <VoiceStudentWorkspace
-          students={visibleStudents}
-          classes={classes}
-          sections={sections}
-          selectedYearId={selectedYearId}
-          actorRole={currentAdmin?.role}
-          canManage={canManage}
-          onJumpToStudentSearch={(nameQuery) => {
-            setQuery(nameQuery);
-            setStudentsSubTab('list');
-          }}
-          onEditStudent={(st) => {
-            setStudentsSubTab('list');
-            openEdit(st);
-          }}
-          onChanged={onChanged}
         />
       ) : (
         <div className="space-y-3">

@@ -94,10 +94,10 @@ export const PRINT_FONT_PRESETS: PrintFontPresetSpec[] = [
 ];
 
 export const PRINT_TYPOGRAPHY_LIMITS = {
-  headingSizePx: { min: 12, max: 28, default: 19, step: 0.5 },
-  textSizePx: { min: 9, max: 20, default: 14.5, step: 0.5 },
-  numberSizePx: { min: 10, max: 26, default: 16.5, step: 0.5 },
-  footerSizePx: { min: 8, max: 16, default: 12, step: 0.5 },
+  headingSizePx: { min: 12, max: 28, default: 20, step: 0.5 },
+  textSizePx: { min: 9, max: 22, default: 16, step: 0.5 },
+  numberSizePx: { min: 10, max: 26, default: 17, step: 0.5 },
+  footerSizePx: { min: 8, max: 16, default: 12.5, step: 0.5 },
   overallScale: { min: 0.85, max: 1.2, default: 1.0, step: 0.01 },
 } as const;
 
@@ -387,13 +387,13 @@ export function buildPrintCssDeclaration(rawSettings: PrintTypographySettings): 
   const s = settings.overallScale;
 
   const headingPx = settings.headingSizePx * s;
-  const subheadingPx = Math.max(10, settings.headingSizePx * 0.86) * s;
+  const subheadingPx = Math.max(10.5, settings.headingSizePx * 0.88) * s;
   const textPx = settings.textSizePx * s;
-  const textSmPx = Math.max(8, settings.textSizePx * 0.88) * s;
-  const textXsPx = Math.max(7.5, settings.textSizePx * 0.8) * s;
-  const textLgPx = Math.max(10, settings.textSizePx * 1.08) * s;
+  const textSmPx = Math.max(9, settings.textSizePx * 0.92) * s;
+  const textXsPx = Math.max(8.5, settings.textSizePx * 0.85) * s;
+  const textLgPx = Math.max(11, settings.textSizePx * 1.1) * s;
   const numberPx = settings.numberSizePx * s;
-  const numberSmPx = Math.max(8.5, settings.numberSizePx * 0.84) * s;
+  const numberSmPx = Math.max(9, settings.numberSizePx * 0.86) * s;
   const numberLgPx = settings.numberSizePx * 1.32 * s;
   const footerPx = settings.footerSizePx * s;
 
@@ -512,29 +512,29 @@ export function buildPrintCssDeclaration(rawSettings: PrintTypographySettings): 
 
 /* Dense fixed-pagination rosters (50-row grades, 32-row attendance, 4x5 QR cards, seating maps) */
 :is(${PRINT_SCOPE_SELECTOR}) .print-dense-heading {
-  font-size: calc(11px * var(--print-heading-scale)) !important;
+  font-size: calc(12px * var(--print-heading-scale)) !important;
   font-family: var(--print-font-family) !important;
 }
 :is(${PRINT_SCOPE_SELECTOR}) .print-dense-text {
-  font-size: calc(9.5px * var(--print-text-scale)) !important;
+  font-size: calc(10.5px * var(--print-text-scale)) !important;
   font-family: var(--print-font-family) !important;
 }
 :is(${PRINT_SCOPE_SELECTOR}) .print-dense-text-xs {
-  font-size: calc(8px * var(--print-text-scale)) !important;
+  font-size: calc(9px * var(--print-text-scale)) !important;
   font-family: var(--print-font-family) !important;
 }
 :is(${PRINT_SCOPE_SELECTOR}) .print-dense-number {
-  font-size: calc(10.2px * var(--print-number-scale)) !important;
+  font-size: calc(10.8px * var(--print-number-scale)) !important;
   font-family: var(--print-number-font-family) !important;
   font-variant-numeric: tabular-nums !important;
 }
 :is(${PRINT_SCOPE_SELECTOR}) .print-dense-number-sm {
-  font-size: calc(8.6px * var(--print-number-scale)) !important;
+  font-size: calc(9.2px * var(--print-number-scale)) !important;
   font-family: var(--print-number-font-family) !important;
   font-variant-numeric: tabular-nums !important;
 }
 :is(${PRINT_SCOPE_SELECTOR}) .print-dense-footer {
-  font-size: calc(9.5px * var(--print-footer-scale)) !important;
+  font-size: calc(10px * var(--print-footer-scale)) !important;
   font-family: var(--print-font-family) !important;
 }
 
