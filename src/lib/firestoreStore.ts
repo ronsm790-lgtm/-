@@ -541,6 +541,26 @@ export async function loadSchoolStructure(): Promise<StoredStructure> {
   return structureInitPromise;
 }
 
+function resolveActiveActorUsername(explicit?: string | null): string {
+  const clean = String(explicit || '').trim().toLowerCase();
+  if (clean) return clean;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const tok =
+        window.localStorage.getItem('montazar_admin_session_token') ||
+        window.localStorage.getItem('admin_session_token') ||
+        null;
+      const offline = loadOfflineAdminSession(tok);
+      if (offline?.username) return offline.username.trim().toLowerCase();
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const email = (auth.currentUser?.email || '').trim().toLowerCase();
+  if (email.includes('@')) return email.split('@')[0] || 'admin';
+  return 'admin';
+}
+
 export async function saveSchoolStructure(structure: StoredStructure): Promise<void> {
   const now = new Date().toISOString();
   setLocalKv('school_structure_v1', structure);
@@ -548,6 +568,7 @@ export async function saveSchoolStructure(structure: StoredStructure): Promise<v
     doc(db, 'school_state', 'structure'),
     {
       payloadJson: serializeStructureForFirestore(structure),
+      updatedBy: resolveActiveActorUsername(),
       updatedAt: now,
     },
     { merge: true }
@@ -613,10 +634,12 @@ export async function loadSchoolSettings(): Promise<SchoolSettings> {
       return merged;
     }
 
-    if (!cached) {
-      await setDoc(doc(db, 'school_state', 'settings'), DEFAULT_SCHOOL_SETTINGS, { merge: true }).catch(
-        () => {}
-      );
+    if (!cached && auth.currentUser?.emailVerified) {
+      await setDoc(
+        doc(db, 'school_state', 'settings'),
+        { ...DEFAULT_SCHOOL_SETTINGS, updatedBy: resolveActiveActorUsername() },
+        { merge: true }
+      ).catch(() => {});
     }
   }
 
@@ -632,6 +655,7 @@ export async function saveSchoolSettings(next: SchoolSettings): Promise<SchoolSe
   setLocalKv('school_settings_v1', clean);
   await setDoc(doc(db, 'school_state', 'settings'), {
     ...clean,
+    updatedBy: resolveActiveActorUsername(),
     updatedAt: now,
   });
   const nextMeta = await bumpSyncMetaSection('settings').catch(() => null);
@@ -954,8 +978,13 @@ export async function syncPublicTeachersIndex(adminsInput?: StoredAdminRecord[])
       avatarUrl: a.avatarUrl ?? null,
       assignments: a.assignments ?? [],
     }));
-  const payload = { teachers, updatedAt: new Date().toISOString() };
+  const payload = {
+    teachers,
+    updatedBy: resolveActiveActorUsername(),
+    updatedAt: new Date().toISOString(),
+  };
   setLocalKv('public_teachers_v1', payload);
+  if (!auth.currentUser?.emailVerified) return;
   await setDoc(doc(db, 'school_state', 'public_teachers'), payload, { merge: true }).catch(() => {});
 }
 
@@ -1808,6 +1837,7 @@ export async function upsertStudentDocInFirestore(params: {
     isActive: params.isActive,
     ...(cleanWhatsapp !== undefined ? { parentWhatsapp: cleanWhatsapp } : {}),
     notes: params.notes.trim(),
+    updatedBy: resolveActiveActorUsername(),
     updatedAt: now,
   };
 
@@ -2228,7 +2258,7 @@ export async function saveGradesBatchToFirestore(params: {
           score: entry.score,
           status: entry.status,
           notes: entry.notes,
-          updatedBy: params.updatedBy,
+          updatedBy: resolveActiveActorUsername(params.updatedBy),
           updatedAt: now,
           publishedAt: entry.status === 'published' ? now : null,
         },
@@ -2416,6 +2446,7 @@ export async function saveGrade6QualificationsToFirestore(
           studentId: r.studentId,
           overallQualification: r.overall,
           subjectQualifications: r.subjects,
+          updatedBy: resolveActiveActorUsername(),
           updatedAt: now,
         },
         { merge: true }
@@ -2577,6 +2608,7 @@ export async function saveExemptionsToFirestore(
           studentId: r.studentId,
           overallExemption: r.overall,
           subjectExemptions: r.subjects,
+          updatedBy: resolveActiveActorUsername(),
           updatedAt: now,
         },
         { merge: true }
@@ -2741,7 +2773,7 @@ export async function saveDailyAttendanceBatchToFirestore(params: {
           reason: (l.reason || '').trim(),
           notes: (entry.notes || '').trim(),
           publishStatus,
-          updatedBy: params.actorUsername,
+          updatedBy: resolveActiveActorUsername(params.actorUsername),
           updatedAt: now,
           publishedAt: params.publishNow ? now : null,
         };
@@ -2756,7 +2788,7 @@ export async function saveDailyAttendanceBatchToFirestore(params: {
           reason: payload.reason,
           notes: payload.notes,
           publishStatus,
-          updatedBy: params.actorUsername,
+          updatedBy: resolveActiveActorUsername(params.actorUsername),
           updatedAt: now,
           publishedAt: params.publishNow ? now : null,
         });
@@ -2938,7 +2970,7 @@ export async function saveDirectAttendanceToFirestoreStore(params: {
             leaveDays: entry.leaveDays,
             notes: entry.notes.trim(),
             publishStatus,
-            updatedBy: params.actorUsername,
+            updatedBy: resolveActiveActorUsername(params.actorUsername),
             updatedAt: now,
             publishedAt: params.publishNow ? now : null,
           },
@@ -2953,7 +2985,7 @@ export async function saveDirectAttendanceToFirestoreStore(params: {
           leaveDays: entry.leaveDays,
           notes: entry.notes.trim(),
           publishStatus,
-          updatedBy: params.actorUsername,
+          updatedBy: resolveActiveActorUsername(params.actorUsername),
           updatedAt: now,
           publishedAt: params.publishNow ? now : null,
         });

@@ -19,6 +19,7 @@ import {
   setFirebaseIdToken,
 } from '../lib/api.ts';
 import { googleAdminGateSignIn } from '../lib/firebase.ts';
+import { formatFirebaseAuthErrorArabic } from '../lib/pwaAuthRules.ts';
 import type { AdminUser, SchoolSettings } from '../types/school.ts';
 
 interface AdminLoginProps {
@@ -118,9 +119,22 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
       return;
     }
     const msg = String(err?.message || '');
-    if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
+    const code = String(err?.code || '').toLowerCase();
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/popup-blocked' ||
+      msg.includes('popup-closed-by-user') ||
+      msg.includes('popup-blocked')
+    ) {
       setPendingNotice(
         'اضغط على زر الدخول واسمح بالنافذة المنبثقة لاختيار حساب Google وإتمام التسجيل.'
+      );
+    } else if (code.startsWith('auth/') || msg.includes('auth/')) {
+      setError(
+        formatFirebaseAuthErrorArabic(err, {
+          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+          online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        })
       );
     } else {
       setError(msg || 'تعذر التحقق من بيانات الدخول.');
@@ -226,6 +240,13 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     } catch (err: any) {
       if (err instanceof ApiError && err.data?.pendingApproval) {
         setPendingNotice(err.message);
+      } else if (String(err?.code || '').toLowerCase().startsWith('auth/') || String(err?.message || '').includes('auth/')) {
+        setError(
+          formatFirebaseAuthErrorArabic(err, {
+            hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+            online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+          })
+        );
       } else {
         setError(err?.message || 'تعذر إتمام تسجيل الدخول باستخدام حساب Google.');
       }

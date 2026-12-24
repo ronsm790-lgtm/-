@@ -32,6 +32,10 @@ import {
 } from '../../lib/staffAvatarService.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
 import { uploadTeacherAvatarImage } from '../../lib/firebase.ts';
+import {
+  runPortalDiagnostics,
+  type PortalDiagnosticsReport,
+} from '../../lib/portalDiagnostics.ts';
 import { syncStaffUserToFirestoreUsers } from '../../lib/superAppService.ts';
 import { evaluateValidationGate, validateTeacherAssignments } from '../../lib/validationRules.ts';
 import type {
@@ -100,6 +104,8 @@ export function TeachersAndUsersTab({
   const [error, setError] = useState<string | null>(null);
   const [teacherSearch, setTeacherSearch] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
+  const [diagReport, setDiagReport] = useState<PortalDiagnosticsReport | null>(null);
 
   // Teacher create/edit state with integrated multi-class/subject/section assignments & permissions
   const teacherFormRef = useRef<HTMLFormElement | null>(null);
@@ -484,6 +490,13 @@ export function TeachersAndUsersTab({
           ...(u.role === 'teacher' ? { assignments: u.assignments ?? [] } : {}),
         }),
       });
+      await syncStaffUserToFirestoreUsers({
+        username: u.username,
+        fullName: u.fullName,
+        role: u.role,
+        isActive: !u.isActive,
+        googleEmail: u.googleEmail ?? null,
+      }).catch(() => {});
       setMessage(
         `${!u.isActive ? 'تم تنشيط' : 'تم تعطيل'} حساب ${u.role === 'teacher' ? 'المدرس' : 'المعاون'} (${u.fullName}).`
       );
@@ -642,6 +655,71 @@ export function TeachersAndUsersTab({
       {error && (
         <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-bold">
           {error}
+        </div>
+      )}
+
+      {currentAdmin.role === 'owner' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#0B1F3A]">
+              <ShieldCheck className="w-4 h-4 text-[#1E4E8C] shrink-0" />
+              <span>فحص الشبكة والصلاحيات (للمدير)</span>
+            </div>
+            <button
+              type="button"
+              disabled={diagRunning}
+              onClick={async () => {
+                setDiagRunning(true);
+                try {
+                  const report = await runPortalDiagnostics({
+                    username: currentAdmin.username,
+                    role: currentAdmin.role,
+                  });
+                  setDiagReport(report);
+                } finally {
+                  setDiagRunning(false);
+                }
+              }}
+              className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              {diagRunning ? 'جاري الفحص...' : 'تشغيل الفحص السريع'}
+            </button>
+          </div>
+          {diagReport && (
+            <div
+              className={`rounded-lg border p-3 text-xs space-y-2 ${
+                diagReport.category === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-amber-50 border-amber-200 text-amber-950'
+              }`}
+            >
+              <p className="font-extrabold">{diagReport.headline}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {diagReport.checks.map((c) => (
+                  <div
+                    key={c.id}
+                    className="flex items-start justify-between gap-2 bg-white/80 border border-slate-200 rounded-md px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#0B1F3A]">{c.label}</p>
+                      <p className="text-[11px] text-slate-600 break-words">{c.detail}</p>
+                    </div>
+                    <span
+                      className={`shrink-0 font-extrabold text-[11px] ${
+                        c.status === 'pass'
+                          ? 'text-emerald-700'
+                          : c.status === 'warn'
+                            ? 'text-amber-700'
+                            : 'text-rose-700'
+                      }`}
+                    >
+                      {c.status === 'pass' ? 'سليم' : c.status === 'warn' ? 'تنبيه' : 'خطأ'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

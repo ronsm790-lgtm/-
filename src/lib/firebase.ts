@@ -50,6 +50,7 @@ import {
   uploadBytesResumable,
 } from 'firebase/storage';
 import { setFirebaseIdToken } from './api.ts';
+import { formatFirebaseAuthErrorArabic } from './pwaAuthRules.ts';
 
 export const firebaseConfig = {
   apiKey: "AIzaSyDTGSx37dSpEhqYam465e3sncRBslNqpAU",
@@ -238,10 +239,63 @@ export async function firestoreCommitOfflineSafe(
 
 export const db = createPersistentFirestore();
 export const auth = getAuth(app);
-setPersistence(auth, browserLocalPersistence).catch(() => {
+const authPersistencePromise = setPersistence(auth, browserLocalPersistence).catch(() => {
   // Ignore persistence error in restricted private modes
 });
 export const storage = getStorage(app);
+
+export async function ensureAuthReady(): Promise<void> {
+  await authPersistencePromise;
+  try {
+    await auth.authStateReady();
+  } catch {
+    // ignore if browser restricts persistence
+  }
+}
+
+function createFriendlyAuthError(error: unknown): Error & { code?: string } {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const friendly = new Error(
+    formatFirebaseAuthErrorArabic(error, { hostname, online })
+  ) as Error & { code?: string };
+  if (code) friendly.code = code;
+  return friendly;
+}
+
+function isTransientAuthNetworkError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return code === 'auth/network-request-failed' || msg.includes('network-request-failed');
+}
+
+async function signInWithPopupWithRetry(provider: GoogleAuthProvider) {
+  if (isClientOffline()) {
+    throw createFriendlyAuthError({ code: 'auth/network-request-failed' });
+  }
+  await ensureAuthReady();
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await signInWithPopup(auth, provider);
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0 && isTransientAuthNetworkError(err) && !isClientOffline()) {
+        await new Promise((r) => setTimeout(r, 700));
+        continue;
+      }
+      throw createFriendlyAuthError(err);
+    }
+  }
+  throw createFriendlyAuthError(lastErr);
+}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('https://www.googleapis.com/auth/spreadsheets');
@@ -708,7 +762,7 @@ export async function googleWorkspaceSignIn(): Promise<{
 }> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, googleProvider);
+    const result = await signInWithPopupWithRetry(googleProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('لم يتم الحصول على رمز الوصول إلى Google Sheets.');
@@ -746,7 +800,7 @@ export async function googleAdminGateSignIn(): Promise<{
 }> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, googleGateProvider);
+    const result = await signInWithPopupWithRetry(googleGateProvider);
     const idToken = await result.user.getIdToken(true);
     if (!idToken || !result.user.email) {
       throw new Error('تعذر التحقق من حساب Google الخاص بك.');
@@ -780,7 +834,7 @@ export async function googleDriveBackupSignIn(): Promise<{
   driveProvider.setCustomParameters({ prompt: 'select_account' });
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, driveProvider);
+    const result = await signInWithPopupWithRetry(driveProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('لم يتم الحصول على صلاحية الوصول إلى Google Drive.');
@@ -805,7 +859,7 @@ export async function googleDriveSeparateAuthSignIn(): Promise<{
   driveOnlyProvider.setCustomParameters({ prompt: 'select_account' });
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, driveOnlyProvider);
+    const result = await signInWithPopupWithRetry(driveOnlyProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('لم تُمنح صلاحية الوصول إلى مجلد النسخ الاحتياطي في Google Drive.');

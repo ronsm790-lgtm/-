@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'almuntadhar-pwa-v5';
+const CACHE_VERSION = 'almuntadhar-pwa-v6';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -20,9 +20,18 @@ const BYPASS_HOSTS = [
   'identitytoolkit.googleapis.com',
   'securetoken.googleapis.com',
   'firebasestorage.googleapis.com',
-  'accounts.google.com',
-  'www.googleapis.com',
   'firebaseinstallations.googleapis.com',
+  'firebase.googleapis.com',
+  'firebaseapp.com',
+  'web.app',
+  'accounts.google.com',
+  'apis.google.com',
+  'oauth2.googleapis.com',
+  'www.googleapis.com',
+  'www.gstatic.com',
+  'ssl.gstatic.com',
+  'clients2.google.com',
+  'play.google.com',
 ];
 
 function extractShellAssetUrls(htmlText) {
@@ -171,6 +180,14 @@ function shouldBypassRequest(request, url) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return true;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws/')) return true;
   if (BYPASS_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`))) {
+    return true;
+  }
+  // Bypass ALL cross-origin requests except Google Fonts so Auth/API requests never fail via SW
+  if (
+    url.origin !== self.location.origin &&
+    url.hostname !== 'fonts.googleapis.com' &&
+    url.hostname !== 'fonts.gstatic.com'
+  ) {
     return true;
   }
   // NEVER cache Vite dev server bundles, node_modules, source code, or versioned module requests

@@ -1,11 +1,6 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global default-deny safety net
-    match /{document=**} {
-      allow read, write: if false;
-    }
-
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -636,11 +631,12 @@ service cloud.firestore {
     }
 
     function isInquiryTeacherOwner(data) {
-      return isVerifiedUser() &&
-        data.recipientType == 'teacher' &&
-        data.teacherUsername is string &&
-        exists(/databases/$(database)/documents/users/$(('staff_' + data.teacherUsername))) &&
-        get(/databases/$(database)/documents/users/$(('staff_' + data.teacherUsername))).data.linkedGoogleUid == request.auth.uid;
+      return data.recipientType == 'teacher' &&
+        ('teacherUsername' in data) &&
+        isStaffMemberWithRole(
+          data.teacherUsername,
+          ['owner', 'admin', 'principal', 'supervisor', 'assistant', 'vice_principal', 'teacher']
+        );
     }
 
     function canAccessInquiryParent(inquiryId) {
@@ -653,12 +649,10 @@ service cloud.firestore {
     }
 
     function isDailyStaffOwner(username) {
-      return isVerifiedUser() &&
-        username is string &&
-        username.size() >= 1 &&
-        username.size() <= 80 &&
-        exists(/databases/$(database)/documents/users/$(('staff_' + username))) &&
-        get(/databases/$(database)/documents/users/$(('staff_' + username))).data.linkedGoogleUid == request.auth.uid;
+      return isStaffMemberWithRole(
+        username,
+        ['owner', 'admin', 'principal', 'supervisor', 'assistant', 'vice_principal', 'teacher']
+      );
     }
 
     function isDailyStudentOwner(nationalId) {
@@ -888,6 +882,50 @@ service cloud.firestore {
         (!('isManualSeatNumber' in data) || data.isManualSeatNumber == null || data.isManualSeatNumber is bool) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 80 &&
         data.updatedAt is string && data.updatedAt.size() >= 8 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidPrintSettingsPayload(s) {
+      return s is map &&
+        s.keys().hasAll([
+          'fontPresetId', 'customFontName', 'customFontUrl', 'customFontFormat',
+          'headingSizePx', 'textSizePx', 'numberSizePx', 'footerSizePx',
+          'overallScale', 'numberFontMode'
+        ]) &&
+        s.fontPresetId in [
+          'cairo', 'tajawal', 'ibm_plex_sans_arabic', 'noto_naskh_arabic', 'amiri',
+          'traditional_arabic', 'simplified_arabic', 'arial', 'times_new_roman', 'custom'
+        ] &&
+        s.customFontName is string && s.customFontName.size() <= 80 &&
+        s.customFontUrl is string && s.customFontUrl.size() <= 900000 &&
+        s.customFontFormat in ['woff2', 'ttf', 'otf'] &&
+        s.headingSizePx is number && s.headingSizePx >= 12 && s.headingSizePx <= 28 &&
+        s.textSizePx is number && s.textSizePx >= 9 && s.textSizePx <= 20 &&
+        s.numberSizePx is number && s.numberSizePx >= 10 && s.numberSizePx <= 26 &&
+        s.footerSizePx is number && s.footerSizePx >= 8 && s.footerSizePx <= 16 &&
+        s.overallScale is number && s.overallScale >= 0.85 && s.overallScale <= 1.2 &&
+        s.numberFontMode in ['inherit_print', 'tabular_sans', 'mono_tabular'];
+    }
+
+    function isValidPrintSettingsDoc(data) {
+      return data.keys().hasAll([
+          'id', 'scopeMode', 'enabled', 'settings', 'updatedByUsername', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'scopeMode', 'academicYearId', 'enabled', 'settings',
+          'updatedByUsername', 'updatedByName', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.scopeMode in ['global', 'per_year'] &&
+        (!('academicYearId' in data) || data.academicYearId == null || data.academicYearId is number) &&
+        data.enabled is bool &&
+        isValidPrintSettingsPayload(data.settings) &&
+        data.updatedByUsername is string && data.updatedByUsername.size() >= 1 && data.updatedByUsername.size() <= 80 &&
+        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 160)) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isPrintSettingsManager(actorUsername) {
+      return isManagementActorOrAdmin(actorUsername);
     }
 
     // Connection test probe path (read-only health check)
@@ -1251,12 +1289,7 @@ service cloud.firestore {
     match /import_file_history/{historyId} {
       allow get: if isValidId(historyId) && isVerifiedUser();
       allow list: if isVerifiedUser() && resource.data.importType in ['students', 'grades'];
-      allow create: if isValidId(historyId) && isVerifiedUser() && isValidImportFileRecord(incoming()) && incoming().id == historyId && (
-        isAdmin() || (
-          exists(/databases/$(database)/documents/users/$(('staff_' + incoming().importedByUsername))) &&
-          get(/databases/$(database)/documents/users/$(('staff_' + incoming().importedByUsername))).data.linkedGoogleUid == request.auth.uid
-        )
-      );
+      allow create: if isValidId(historyId) && isVerifiedUser() && isValidImportFileRecord(incoming()) && incoming().id == historyId && isStaffActorOrAdmin(incoming().importedByUsername);
       allow update, delete: if false;
     }
 
@@ -1360,58 +1393,6 @@ service cloud.firestore {
       allow delete: if isValidId(assignmentId) && isAdmin();
     }
 
-    function isValidPrintSettingsPayload(s) {
-      return s is map &&
-        s.keys().hasAll([
-          'fontPresetId', 'customFontName', 'customFontUrl', 'customFontFormat',
-          'headingSizePx', 'textSizePx', 'numberSizePx', 'footerSizePx',
-          'overallScale', 'numberFontMode'
-        ]) &&
-        s.fontPresetId in [
-          'cairo', 'tajawal', 'ibm_plex_sans_arabic', 'noto_naskh_arabic', 'amiri',
-          'traditional_arabic', 'simplified_arabic', 'arial', 'times_new_roman', 'custom'
-        ] &&
-        s.customFontName is string && s.customFontName.size() <= 80 &&
-        s.customFontUrl is string && s.customFontUrl.size() <= 900000 &&
-        s.customFontFormat in ['woff2', 'ttf', 'otf'] &&
-        s.headingSizePx is number && s.headingSizePx >= 12 && s.headingSizePx <= 28 &&
-        s.textSizePx is number && s.textSizePx >= 9 && s.textSizePx <= 20 &&
-        s.numberSizePx is number && s.numberSizePx >= 10 && s.numberSizePx <= 26 &&
-        s.footerSizePx is number && s.footerSizePx >= 8 && s.footerSizePx <= 16 &&
-        s.overallScale is number && s.overallScale >= 0.85 && s.overallScale <= 1.2 &&
-        s.numberFontMode in ['inherit_print', 'tabular_sans', 'mono_tabular'];
-    }
-
-    function isValidPrintSettingsDoc(data) {
-      return data.keys().hasAll([
-          'id', 'scopeMode', 'enabled', 'settings', 'updatedByUsername', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'scopeMode', 'academicYearId', 'enabled', 'settings',
-          'updatedByUsername', 'updatedByName', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        data.scopeMode in ['global', 'per_year'] &&
-        (!('academicYearId' in data) || data.academicYearId == null || data.academicYearId is number) &&
-        data.enabled is bool &&
-        isValidPrintSettingsPayload(data.settings) &&
-        data.updatedByUsername is string && data.updatedByUsername.size() >= 1 && data.updatedByUsername.size() <= 80 &&
-        (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 160)) &&
-        data.updatedAt is string && data.updatedAt.size() <= 64;
-    }
-
-    function isPrintSettingsManager(actorUsername) {
-      return isAdmin() || (
-        isVerifiedUser() &&
-        actorUsername is string &&
-        actorUsername.size() >= 1 &&
-        exists(/databases/$(database)/documents/users/$(('staff_' + actorUsername))) &&
-        get(/databases/$(database)/documents/users/$(('staff_' + actorUsername))).data.linkedGoogleUid == request.auth.uid &&
-        get(/databases/$(database)/documents/users/$(('staff_' + actorUsername))).data.isActive == true &&
-        get(/databases/$(database)/documents/users/$(('staff_' + actorUsername))).data.role in ['admin', 'assistant']
-      );
-    }
-
     // Unified A4 Print Typography & Font Isolation Settings (publicly readable, strictly management-editable)
     match /print_settings/{scopeId} {
       allow get, list: if true;
@@ -1456,7 +1437,27 @@ service cloud.firestore {
       allow update, delete: if isVerifiedUser() && isOwnerAdmin();
     }
     match /school_admins/{adminId} {
-      allow get, list: if isVerifiedUser() && isAdmin();
+      allow get: if isVerifiedUser() && (
+        isAdmin() ||
+        isStaffActorOrAdmin(adminId) ||
+        (
+          ('googleEmail' in existing()) &&
+          existing().googleEmail is string &&
+          ('email' in request.auth.token) &&
+          request.auth.token.email is string &&
+          existing().googleEmail.lower() == request.auth.token.email.lower()
+        )
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        (
+          ('googleEmail' in resource.data) &&
+          resource.data.googleEmail is string &&
+          ('email' in request.auth.token) &&
+          request.auth.token.email is string &&
+          resource.data.googleEmail.lower() == request.auth.token.email.lower()
+        )
+      );
       allow create, update, delete: if isVerifiedUser() && isOwnerAdmin();
     }
     match /school_sessions/{sessionId} {
@@ -1528,6 +1529,11 @@ service cloud.firestore {
         isAdmin() || (('resolvedBy' in incoming()) && isManagementActorOrAdmin(incoming().resolvedBy))
       );
       allow delete: if isVerifiedUser() && isAdmin();
+    }
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

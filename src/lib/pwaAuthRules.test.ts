@@ -11,6 +11,7 @@ import {
   pickBestApprovedStudentRecord,
   validateAccountChangeRequestInput,
   evaluateAnnouncementPublishReadiness,
+  formatFirebaseAuthErrorArabic,
   formatFirestorePermissionErrorArabic,
   getArabicRoleLabel,
   isManagementPortalRole,
@@ -268,4 +269,26 @@ test('formatFirestorePermissionErrorArabic replaces raw Firebase English errors 
   assert.equal(unauthMsg.includes('جلسة حساب Google'), true);
 });
 
+test('formatFirebaseAuthErrorArabic translates network and domain auth errors into clear Arabic guidance', () => {
+  const netMsg = formatFirebaseAuthErrorArabic(
+    Object.assign(new Error('Firebase: Error (auth/network-request-failed).'), {
+      code: 'auth/network-request-failed',
+    }),
+    { hostname: 'montazar-portal.ronsm790.workers.dev', online: true }
+  );
+  assert.equal(netMsg.includes('auth/network-request-failed'), true);
+  assert.equal(netMsg.includes('montazar-portal.ronsm790.workers.dev'), true);
+  assert.equal(netMsg.includes('VPN'), true);
 
+  const domainMsg = formatFirebaseAuthErrorArabic(
+    Object.assign(new Error('Firebase: Error (auth/unauthorized-domain).'), {
+      code: 'auth/unauthorized-domain',
+    }),
+    { hostname: 'montazar-portal.ronsm790.workers.dev', online: true }
+  );
+  assert.equal(domainMsg.includes('Authorized domains'), true);
+  assert.equal(domainMsg.includes('montazar-portal.ronsm790.workers.dev'), true);
+
+  const popupMsg = formatFirebaseAuthErrorArabic({ code: 'auth/popup-blocked' });
+  assert.equal(popupMsg.includes('المنبثقة'), true);
+});

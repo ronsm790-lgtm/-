@@ -9,6 +9,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
   handleFirestoreError,
   OperationType,
@@ -50,8 +51,17 @@ export interface FirestoreStudentDoc {
   isActive?: boolean;
   parentWhatsapp?: string;
   notes?: string;
+  updatedBy?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+function resolveServiceActor(explicit?: string | null): string {
+  const clean = String(explicit || '').trim().toLowerCase();
+  if (clean) return clean;
+  const email = (auth.currentUser?.email || '').trim().toLowerCase();
+  if (email.includes('@')) return email.split('@')[0] || 'admin';
+  return 'admin';
 }
 
 export interface FirestoreGradeDoc {
@@ -79,6 +89,7 @@ export interface FirestoreAttendanceDirectDoc {
   leaveDays: number;
   notes?: string;
   publishStatus?: 'draft' | 'published';
+  updatedBy?: string;
   updatedAt?: string;
 }
 
@@ -92,6 +103,7 @@ export interface FirestoreAttendanceLessonDoc {
   reason?: string;
   notes?: string;
   publishStatus?: 'draft' | 'published';
+  updatedBy?: string;
   updatedAt?: string;
 }
 
@@ -245,6 +257,7 @@ export async function saveStudentToFirestore(studentData: {
     isActive: studentData.isActive !== false,
     ...(studentData.parentWhatsapp !== undefined ? { parentWhatsapp: cleanWhatsapp } : {}),
     notes: String(studentData.notes || '').trim(),
+    updatedBy: resolveServiceActor(),
     updatedAt: now,
   };
 
@@ -444,7 +457,7 @@ export async function saveGradesToFirestore(
           score: g.score !== null && g.score !== undefined ? Number(g.score) : null,
           status: g.status,
           notes: g.notes || '',
-          updatedBy: g.updatedBy || '',
+          updatedBy: resolveServiceActor(g.updatedBy),
           updatedAt: now,
           publishedAt: g.status === 'published' ? now : null,
         };
@@ -518,6 +531,7 @@ export async function saveDirectAttendanceToFirestore(
       docRef,
       {
         ...attendance,
+        updatedBy: resolveServiceActor(attendance.updatedBy),
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
@@ -543,7 +557,12 @@ export async function saveDirectAttendanceBatchToFirestore(
       if (!code) continue;
       batch.set(
         doc(db, 'attendance_direct', code),
-        { ...item, inquiryCode: code, updatedAt: now },
+        {
+          ...item,
+          inquiryCode: code,
+          updatedBy: resolveServiceActor(item.updatedBy),
+          updatedAt: now,
+        },
         { merge: true }
       );
     }
@@ -572,7 +591,12 @@ export async function saveDailyAttendanceToFirestore(
         const docId = `${code}_${item.date}_${item.lessonNumber}`;
         batch.set(
           doc(db, 'attendance', docId),
-          { ...item, inquiryCode: code, updatedAt: now },
+          {
+            ...item,
+            inquiryCode: code,
+            updatedBy: resolveServiceActor(item.updatedBy),
+            updatedAt: now,
+          },
           { merge: true }
         );
       }

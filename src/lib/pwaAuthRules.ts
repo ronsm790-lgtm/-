@@ -313,6 +313,71 @@ export function formatFirestorePermissionErrorArabic(
   return `تعذر ${actionLabel}${roleLabel}. يرجى إعادة المحاولة بعد التأكد من الاتصال وحالة جلسة حساب Google.`;
 }
 
+export function formatFirebaseAuthErrorArabic(
+  error: unknown,
+  context?: { hostname?: string | null; online?: boolean }
+): string {
+  const rawCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const rawMsg = error instanceof Error ? error.message : String(error || '');
+  const lowerMsg = rawMsg.toLowerCase();
+  const host = String(context?.hostname || '').trim() || 'montazar-portal.ronsm790.workers.dev';
+
+  if (
+    context?.online === false ||
+    rawCode === 'auth/network-request-failed' ||
+    lowerMsg.includes('auth/network-request-failed') ||
+    lowerMsg.includes('network-request-failed')
+  ) {
+    return `تعذر الاتصال بخدمة تسجيل الدخول من Google (auth/network-request-failed). يرجى التحقق من اتصال الإنترنت، وإيقاف أي VPN أو حظر DNS مؤقتاً، ثم التأكد من تحديث الصفحة (لتحديث ذاكرة الخدمة Service Worker) وإضافة النطاق (${host}) ضمن Authorized Domains في Firebase Authentication.`;
+  }
+
+  if (rawCode === 'auth/unauthorized-domain' || lowerMsg.includes('unauthorized-domain')) {
+    return `النطاق الحالي (${host}) غير مُصرّح به لتسجيل الدخول بـ Google. يرجى إضافته في Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+
+  if (rawCode === 'auth/popup-blocked' || lowerMsg.includes('popup-blocked')) {
+    return 'تم حظر نافذة تسجيل الدخول المنبثقة من المتصفح. يرجى السماح بالنوافذ المنبثقة لهذا الموقع ثم إعادة المحاولة.';
+  }
+
+  if (
+    rawCode === 'auth/popup-closed-by-user' ||
+    rawCode === 'auth/cancelled-popup-request' ||
+    lowerMsg.includes('popup-closed-by-user') ||
+    lowerMsg.includes('cancelled-popup-request')
+  ) {
+    return 'تم إغلاق نافذة اختيار حساب Google قبل إتمام التحقق. يرجى إعادة المحاولة واختيار الحساب.';
+  }
+
+  if (rawCode === 'auth/configuration-not-found' || lowerMsg.includes('configuration_not_found')) {
+    return 'يرجى تفعيل مزود تسجيل الدخول بـ Google في إعدادات Firebase Authentication للمشروع أولاً.';
+  }
+
+  if (rawCode === 'auth/user-disabled' || lowerMsg.includes('user-disabled')) {
+    return 'تم تعطيل حساب Google هذا في نظام المصادقة. يرجى مراجعة مدير المدرسة.';
+  }
+
+  if (rawCode === 'auth/operation-not-allowed' || lowerMsg.includes('operation-not-allowed')) {
+    return 'تسجيل الدخول بـ Google غير مفعّل حالياً في Firebase Console. يرجى تفعيله من Authentication → Sign-in method.';
+  }
+
+  if (rawCode === 'auth/too-many-requests' || lowerMsg.includes('too-many-requests')) {
+    return 'تم تنفيذ محاولات دخول متكررة خلال وقت قصير. يرجى الانتظار دقيقة ثم إعادة المحاولة.';
+  }
+
+  if (rawCode === 'auth/invalid-credential' || lowerMsg.includes('invalid-credential')) {
+    return 'بيانات التحقق من حساب Google غير صالحة أو منتهية الصلاحية. يرجى إعادة تسجيل الدخول.';
+  }
+
+  if (rawMsg && !/^[a-z0-9_.\s/:()-]+$/i.test(rawMsg.trim())) {
+    return rawMsg;
+  }
+
+  return 'تعذر إتمام تسجيل الدخول بحساب Google. يرجى التحقق من اتصال الإنترنت وإعادة المحاولة.';
+}
+
 export function isPlaceholderStudentName(name?: string | null): boolean {
   const clean = String(name || '').trim();
   if (!clean || clean.length < 2) return true;

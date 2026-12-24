@@ -39,6 +39,7 @@ import {
   getStudentFromFirestore,
 } from '../lib/firestoreService.ts';
 import { loadSchoolStructure } from '../lib/firestoreStore.ts';
+import { formatFirebaseAuthErrorArabic } from '../lib/pwaAuthRules.ts';
 import {
   buildAllPublishedReportCard,
   buildComputedSingleExamReportCard,
@@ -317,9 +318,22 @@ export function PublicPortal({
       await completeStaffPasswordAndGoogleLogin(chosen);
     } catch (err: any) {
       const msg = String(err?.message || '');
-      if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
+      const code = String(err?.code || '').toLowerCase();
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/popup-blocked' ||
+        msg.includes('popup-closed-by-user') ||
+        msg.includes('popup-blocked')
+      ) {
         setStaffNotice(
           'اضغط على زر «عرض حسابات Google والمتابعة بالربط» أدناه لاختيار حساب Google وإتمام التسجيل.'
+        );
+      } else if (code.startsWith('auth/') || msg.includes('auth/')) {
+        setStaffError(
+          formatFirebaseAuthErrorArabic(err, {
+            hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+            online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+          })
         );
       } else {
         setStaffError(msg || 'تعذر التحقق من حساب Google.');
@@ -426,9 +440,17 @@ export function PublicPortal({
         setStaffNotice(err.message);
       } else {
         const msg = String(err?.message || '');
-        if (msg.includes('CONFIGURATION_NOT_FOUND')) {
+        const code = String(err?.code || '').toLowerCase();
+        if (code === 'auth/configuration-not-found' || msg.includes('CONFIGURATION_NOT_FOUND')) {
           setStaffError(
             'يرجى تفعيل Google Sign-In في Firebase Authentication أو الدخول باسم المستخدم وكلمة المرور.'
+          );
+        } else if (code.startsWith('auth/') || msg.includes('auth/')) {
+          setStaffError(
+            formatFirebaseAuthErrorArabic(err, {
+              hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+              online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+            })
           );
         } else {
           setStaffError(msg || 'تعذر تسجيل الدخول عبر Google.');

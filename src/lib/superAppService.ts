@@ -182,24 +182,32 @@ export async function syncStaffUserToFirestoreUsers(staff: {
   try {
     const refDoc = doc(db, 'users', docId);
     const snap = await resilientGetDoc(refDoc).catch(() => null);
-    if (!snap || !snap.exists()) {
+    const existingData = snap?.exists() ? (snap.data() as Record<string, unknown>) : null;
+    if (!existingData) {
       payload.createdAt = now;
     }
     await setDoc(refDoc, payload, { merge: true });
 
+    const effectiveUid =
+      String(staff.googleUid || '').trim() ||
+      String(existingData?.linkedGoogleUid || '').trim();
+    const effectiveEmail =
+      String(staff.googleEmail || '').trim().toLowerCase() ||
+      String(existingData?.linkedGoogleEmail || '').trim().toLowerCase();
+
     if (
       (staff.role === 'owner' || staff.role === 'supervisor') &&
-      staff.googleUid &&
-      staff.googleEmail &&
+      effectiveUid &&
+      effectiveEmail &&
       (fbUser.email || '').trim().toLowerCase() === BOOTSTRAPPED_OWNER_EMAIL
     ) {
-      const adminRef = doc(db, 'admins', staff.googleUid);
+      const adminRef = doc(db, 'admins', effectiveUid);
       const adminSnap = await resilientGetDoc(adminRef).catch(() => null);
       const adminRole = staff.role === 'owner' ? 'owner' : 'supervisor';
       if (!adminSnap || !adminSnap.exists()) {
         await setDoc(adminRef, {
-          uid: staff.googleUid,
-          email: staff.googleEmail.trim().toLowerCase(),
+          uid: effectiveUid,
+          email: effectiveEmail,
           role: adminRole,
           active: staff.isActive !== false,
         }).catch(() => {});
@@ -207,7 +215,8 @@ export async function syncStaffUserToFirestoreUsers(staff: {
         await setDoc(
           adminRef,
           {
-            email: staff.googleEmail.trim().toLowerCase(),
+            uid: effectiveUid,
+            email: effectiveEmail,
             role: adminRole,
             active: staff.isActive !== false,
           },

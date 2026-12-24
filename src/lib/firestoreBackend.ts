@@ -5233,11 +5233,12 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       subjectName: publishedSubjects.length === 1 ? publishedSubjects[0] : null,
       examId: ex.id,
       examName: ex.name,
-      createdBy: admin.username,
+      createdBy: admin.username.trim().toLowerCase(),
       createdAt: new Date().toISOString(),
     };
     await setDoc(doc(db, 'publish_links', String(id)), {
       ...link,
+      updatedBy: admin.username.trim().toLowerCase(),
       updatedAt: link.createdAt,
     });
 
