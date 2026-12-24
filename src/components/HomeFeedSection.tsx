@@ -41,7 +41,13 @@ import {
   updateHomeAnnouncement,
   uploadHomePostFile,
   uploadHomePostVoiceNote,
+  verifyAnnouncementPublishAccess,
 } from '../lib/announcementsService.ts';
+import { auth } from '../lib/firebase.ts';
+import {
+  formatFirestorePermissionErrorArabic,
+  type PublishReadinessResult,
+} from '../lib/pwaAuthRules.ts';
 import { formatFileSizeArabic } from '../lib/voiceUtils.ts';
 import type {
   AdminRole,
@@ -161,6 +167,37 @@ export function HomeFeedSection({
   const [publishing, setPublishing] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [publishReadiness, setPublishReadiness] = useState<PublishReadinessResult | null>(null);
+
+  const actorUsername = actor.kind === 'student' ? '' : actor.username;
+
+  useEffect(() => {
+    if (!canPublish || !actorUsername) {
+      setPublishReadiness(null);
+      return;
+    }
+    let active = true;
+    const checkAccess = () => {
+      verifyAnnouncementPublishAccess({
+        role: actor.role as AdminRole,
+        username: actorUsername,
+      })
+        .then((res) => {
+          if (active) setPublishReadiness(res);
+        })
+        .catch(() => {
+          if (active) setPublishReadiness(null);
+        });
+    };
+    checkAccess();
+    const unsubAuth = auth.onAuthStateChanged(() => {
+      checkAccess();
+    });
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, [canPublish, actor.role, actorUsername]);
 
   // Edit / Delete inline states (no window.alert/window.confirm)
   const [editingPostId, setEditingPostId] = useState<number | null>(null);
@@ -466,7 +503,12 @@ export function HomeFeedSection({
       setFormSuccess('تم نشر المنشور في الصفحة الرئيسية وإشعار الفئة المستهدفة بنجاح.');
       window.setTimeout(() => setFormSuccess(null), 5000);
     } catch (err: any) {
-      setFormError(err?.message || 'تعذر نشر المنشور في الصفحة الرئيسية.');
+      setFormError(
+        formatFirestorePermissionErrorArabic(err, {
+          action: 'نشر المنشور',
+          role: actor.role,
+        })
+      );
     } finally {
       setPublishing(false);
     }
@@ -502,7 +544,12 @@ export function HomeFeedSection({
       });
       setEditingPostId(null);
     } catch (err: any) {
-      setFormError(err?.message || 'تعذر حفظ التعديلات.');
+      setFormError(
+        formatFirestorePermissionErrorArabic(err, {
+          action: 'حفظ التعديلات',
+          role: actor.role,
+        })
+      );
     } finally {
       setSavingEdit(false);
     }
@@ -520,7 +567,12 @@ export function HomeFeedSection({
       });
       setConfirmDeleteId(null);
     } catch (err: any) {
-      setFormError(err?.message || 'تعذر حذف المنشور.');
+      setFormError(
+        formatFirestorePermissionErrorArabic(err, {
+          action: 'حذف المنشور',
+          role: actor.role,
+        })
+      );
     } finally {
       setDeletingId(null);
     }
@@ -647,15 +699,44 @@ export function HomeFeedSection({
                 </div>
               </div>
 
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-[#0B1F3A] text-[11px] font-bold">
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                  publishReadiness && !publishReadiness.ready
+                    ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                    : 'bg-slate-100 text-[#0B1F3A]'
+                }`}
+              >
                 {actor.kind === 'management' ? (
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#1E4E8C]" />
+                  <ShieldCheck
+                    className={`w-3.5 h-3.5 ${
+                      publishReadiness && !publishReadiness.ready ? 'text-amber-700' : 'text-[#1E4E8C]'
+                    }`}
+                  />
                 ) : (
-                  <UserCheck className="w-3.5 h-3.5 text-[#1E4E8C]" />
+                  <UserCheck
+                    className={`w-3.5 h-3.5 ${
+                      publishReadiness && !publishReadiness.ready ? 'text-amber-700' : 'text-[#1E4E8C]'
+                    }`}
+                  />
                 )}
-                <span>{actor.kind === 'management' ? 'صلاحية الإدارة' : 'صلاحية الأستاذ'}</span>
+                <span>
+                  {publishReadiness && !publishReadiness.ready
+                    ? 'يلزم توثيق جلسة Google'
+                    : actor.kind === 'management'
+                      ? 'صلاحية الإدارة'
+                      : 'صلاحية الأستاذ'}
+                </span>
               </span>
             </div>
+
+            {publishReadiness && !publishReadiness.ready && publishReadiness.message && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900"
+              >
+                {publishReadiness.message}
+              </div>
+            )}
 
             {formError && (
               <div

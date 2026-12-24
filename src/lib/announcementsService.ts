@@ -10,13 +10,20 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
   deleteAnnouncementStorageFile,
   firestoreCommitOfflineSafe,
   isClientOffline,
+  resilientGetDoc,
   resilientGetDocs,
   uploadAnnouncementMediaFile,
 } from './firebase.ts';
+import {
+  evaluateAnnouncementPublishReadiness,
+  formatFirestorePermissionErrorArabic,
+  type PublishReadinessResult,
+} from './pwaAuthRules.ts';
 import {
   GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
   getGenericNotificationTitle,
@@ -140,6 +147,7 @@ function normalizeFirestoreAnnouncement(
     authorSignature: data.authorSignature
       ? String(data.authorSignature)
       : resolveAuthorSignature(authorRole, data.authorFullName ? String(data.authorFullName) : null),
+    authorUid: data.authorUid ? String(data.authorUid) : null,
     audienceMode: (data.audienceMode ? String(data.audienceMode) : 'all') as AudienceTargetMode,
     audienceTargets,
     audienceTargetKeys: audienceTargetKeys.length > 0 ? audienceTargetKeys : ['all'],
@@ -373,6 +381,68 @@ export async function uploadHomePostVoiceNote(params: {
   };
 }
 
+const BOOTSTRAPPED_OWNER_EMAIL = 'ronsm799@gmail.com';
+
+export async function verifyAnnouncementPublishAccess(actor: {
+  role: AdminRole;
+  username: string;
+}): Promise<PublishReadinessResult> {
+  if (isClientOffline()) {
+    return evaluateAnnouncementPublishReadiness({
+      role: actor.role,
+      username: actor.username,
+      offline: true,
+    });
+  }
+
+  try {
+    await auth.authStateReady();
+  } catch {
+    // ignore authStateReady error
+  }
+
+  const fbUser = auth.currentUser;
+  const email = (fbUser?.email || '').trim().toLowerCase();
+  const isBootstrappedOwner = Boolean(fbUser?.emailVerified && email === BOOTSTRAPPED_OWNER_EMAIL);
+  const cleanUsername = String(actor.username || '').trim().toLowerCase();
+
+  let adminDoc: { active?: boolean; role?: string | null } | null = null;
+  let staffDoc: { role?: string | null; isActive?: boolean; linkedGoogleUid?: string | null } | null = null;
+
+  if (fbUser?.uid && fbUser.emailVerified && !isBootstrappedOwner) {
+    const [adminSnap, staffSnap] = await Promise.all([
+      resilientGetDoc(doc(db, 'admins', fbUser.uid)).catch(() => null),
+      cleanUsername ? resilientGetDoc(doc(db, 'users', `staff_${cleanUsername}`)).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (adminSnap?.exists()) {
+      const d = adminSnap.data() as Record<string, unknown>;
+      adminDoc = {
+        active: d.active === true,
+        role: d.role ? String(d.role) : null,
+      };
+    }
+    if (staffSnap?.exists()) {
+      const d = staffSnap.data() as Record<string, unknown>;
+      staffDoc = {
+        role: d.role ? String(d.role) : null,
+        isActive: d.isActive !== false,
+        linkedGoogleUid: d.linkedGoogleUid ? String(d.linkedGoogleUid) : null,
+      };
+    }
+  }
+
+  return evaluateAnnouncementPublishReadiness({
+    role: actor.role,
+    username: cleanUsername,
+    authUid: fbUser?.uid || null,
+    emailVerified: Boolean(fbUser?.emailVerified),
+    isBootstrappedOwner,
+    adminDoc,
+    staffDoc,
+    offline: false,
+  });
+}
+
 export async function createHomeAnnouncement(params: {
   cacheScopeKey: string;
   actor: {
@@ -417,9 +487,19 @@ export async function createHomeAnnouncement(params: {
     throw new Error(audienceCheck.error || 'الفئة المستهدفة غير صرح بها.');
   }
 
+  const publishAccess = await verifyAnnouncementPublishAccess(params.actor);
+  if (!publishAccess.ready) {
+    throw new Error(
+      publishAccess.message ||
+        'تعذر التحقق من صلاحية النشر الحالية لحسابك. يرجى إعادة تسجيل الدخول بحساب Google المرتبط.'
+    );
+  }
+
   const now = new Date().toISOString();
   const id = Date.now();
   const authorSignature = resolveAuthorSignature(params.actor.role, params.actor.fullName);
+  const cleanUsername = String(params.actor.username || '').trim().toLowerCase();
+  const currentUid = auth.currentUser?.uid || null;
 
   const entry: Announcement = {
     id,
@@ -432,27 +512,36 @@ export async function createHomeAnnouncement(params: {
     attachments,
     voiceNote,
     authorRole: params.actor.role,
-    authorUsername: params.actor.username,
+    authorUsername: cleanUsername || params.actor.username,
     authorFullName: params.actor.fullName,
     authorSignature,
+    ...(currentUid ? { authorUid: currentUid } : {}),
     audienceMode: audienceCheck.audienceMode,
     audienceTargets: audienceCheck.audienceTargets,
     audienceTargetKeys: audienceCheck.audienceTargetKeys,
     audienceSummary: audienceCheck.audienceSummary,
-    createdBy: params.actor.username,
+    createdBy: cleanUsername || params.actor.username,
     createdAt: now,
     updatedAt: now,
   };
 
-  // Update IndexedDB cache optimistically so UI renders instantly
+  try {
+    await firestoreCommitOfflineSafe(setDoc(doc(db, 'announcements', String(id)), entry));
+  } catch (err) {
+    throw new Error(
+      formatFirestorePermissionErrorArabic(err, {
+        action: 'نشر الإعلان',
+        role: params.actor.role,
+      })
+    );
+  }
+
   const existingCache = loadOfflineHomeAnnouncements(params.cacheScopeKey) ?? [];
   saveOfflineHomeAnnouncements(
     params.cacheScopeKey,
     sortHomeAnnouncements([entry, ...existingCache.filter((item) => item.id !== entry.id)])
   );
   dispatchAnnouncementsUpdated();
-
-  await firestoreCommitOfflineSafe(setDoc(doc(db, 'announcements', String(id)), entry));
   bumpSyncMetaSection('announcements');
 
   // Emit targeted in-app notification pointing directly to 'home' (generic title only, no content details)
@@ -504,6 +593,14 @@ export async function updateHomeAnnouncement(params: {
     throw new Error(contentCheck.error || 'تعذر تحديث المنشور.');
   }
 
+  const publishAccess = await verifyAnnouncementPublishAccess(params.actor);
+  if (!publishAccess.ready) {
+    throw new Error(
+      publishAccess.message ||
+        'تعذر التحقق من صلاحية التعديل الحالية لحسابك. يرجى إعادة تسجيل الدخول بحساب Google المرتبط.'
+    );
+  }
+
   const now = new Date().toISOString();
   const updated: Announcement = {
     ...params.existing,
@@ -514,16 +611,25 @@ export async function updateHomeAnnouncement(params: {
     updatedAt: now,
   };
 
+  try {
+    await firestoreCommitOfflineSafe(
+      setDoc(doc(db, 'announcements', String(updated.id)), updated, { merge: true })
+    );
+  } catch (err) {
+    throw new Error(
+      formatFirestorePermissionErrorArabic(err, {
+        action: 'تعديل الإعلان',
+        role: params.actor.role,
+      })
+    );
+  }
+
   const existingCache = loadOfflineHomeAnnouncements(params.cacheScopeKey) ?? [];
   saveOfflineHomeAnnouncements(
     params.cacheScopeKey,
     sortHomeAnnouncements([updated, ...existingCache.filter((item) => item.id !== updated.id)])
   );
   dispatchAnnouncementsUpdated();
-
-  await firestoreCommitOfflineSafe(
-    setDoc(doc(db, 'announcements', String(updated.id)), updated, { merge: true })
-  );
   bumpSyncMetaSection('announcements');
 
   return updated;
@@ -538,6 +644,25 @@ export async function deleteHomeAnnouncement(params: {
     throw new Error('لا تملك صلاحية حذف هذا المنشور.');
   }
 
+  const publishAccess = await verifyAnnouncementPublishAccess(params.actor);
+  if (!publishAccess.ready) {
+    throw new Error(
+      publishAccess.message ||
+        'تعذر التحقق من صلاحية الحذف الحالية لحسابك. يرجى إعادة تسجيل الدخول بحساب Google المرتبط.'
+    );
+  }
+
+  try {
+    await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'announcements', String(params.post.id))));
+  } catch (err) {
+    throw new Error(
+      formatFirestorePermissionErrorArabic(err, {
+        action: 'حذف الإعلان',
+        role: params.actor.role,
+      })
+    );
+  }
+
   addDeletedAnnouncementId(params.post.id);
   const existingCache = loadOfflineHomeAnnouncements(params.cacheScopeKey) ?? [];
   saveOfflineHomeAnnouncements(
@@ -545,8 +670,6 @@ export async function deleteHomeAnnouncement(params: {
     existingCache.filter((item) => item.id !== params.post.id)
   );
   dispatchAnnouncementsUpdated();
-
-  await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'announcements', String(params.post.id))));
   bumpSyncMetaSection('announcements', [String(params.post.id)]);
 
   for (const att of params.post.attachments || []) {

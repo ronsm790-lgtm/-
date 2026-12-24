@@ -546,6 +546,7 @@ export interface Announcement {
   authorUsername?: string;
   authorFullName?: string;
   authorSignature?: string;
+  authorUid?: string | null;
   audienceMode?: AudienceTargetMode;
   audienceTargets?: AudienceScopeTarget[];
   audienceTargetKeys?: string[];

@@ -10,6 +10,12 @@ import {
   normalizeNationalIdInput,
   pickBestApprovedStudentRecord,
   validateAccountChangeRequestInput,
+  evaluateAnnouncementPublishReadiness,
+  formatFirestorePermissionErrorArabic,
+  getArabicRoleLabel,
+  isManagementPortalRole,
+  mapAdminRoleToUsersRole,
+  normalizePortalRole,
   validateApprovedStudentCandidate,
 } from './pwaAuthRules.ts';
 
@@ -140,4 +146,126 @@ test('pickBestApprovedStudentRecord prefers active and newest academic year or e
   assert.equal(pickBestApprovedStudentRecord([olderInactive, newerActive], 99), null);
   assert.equal(pickBestApprovedStudentRecord([]), null);
 });
+
+test('unified RBAC role normalization and users role mapping cover all portal aliases', () => {
+  assert.equal(normalizePortalRole('owner'), 'owner');
+  assert.equal(normalizePortalRole('admin'), 'owner');
+  assert.equal(normalizePortalRole('principal'), 'owner');
+  assert.equal(normalizePortalRole('supervisor'), 'assistant');
+  assert.equal(normalizePortalRole('assistant'), 'assistant');
+  assert.equal(normalizePortalRole('vice_principal'), 'assistant');
+  assert.equal(normalizePortalRole('teacher'), 'teacher');
+  assert.equal(normalizePortalRole('student'), 'student');
+  assert.equal(normalizePortalRole('guest'), 'unknown');
+
+  assert.equal(isManagementPortalRole('owner'), true);
+  assert.equal(isManagementPortalRole('assistant'), true);
+  assert.equal(isManagementPortalRole('supervisor'), true);
+  assert.equal(isManagementPortalRole('teacher'), false);
+  assert.equal(isManagementPortalRole('student'), false);
+
+  assert.equal(mapAdminRoleToUsersRole('owner'), 'admin');
+  assert.equal(mapAdminRoleToUsersRole('principal'), 'admin');
+  assert.equal(mapAdminRoleToUsersRole('supervisor'), 'assistant');
+  assert.equal(mapAdminRoleToUsersRole('vice_principal'), 'assistant');
+  assert.equal(mapAdminRoleToUsersRole('teacher'), 'teacher');
+  assert.equal(getArabicRoleLabel('supervisor'), 'المعاون');
+});
+
+test('evaluateAnnouncementPublishReadiness verifies real auth and Firestore role linkage before publishing', () => {
+  assert.equal(
+    evaluateAnnouncementPublishReadiness({
+      role: 'supervisor',
+      username: 'vp1',
+      authUid: null,
+      emailVerified: false,
+    }).reason,
+    'unauthenticated'
+  );
+
+  assert.equal(
+    evaluateAnnouncementPublishReadiness({
+      role: 'supervisor',
+      username: 'vp1',
+      authUid: 'uid-vp1',
+      emailVerified: false,
+    }).reason,
+    'email_unverified'
+  );
+
+  // Assistant authorized via users/staff_{username} even if admins/{uid} doc is missing
+  const viaStaff = evaluateAnnouncementPublishReadiness({
+    role: 'supervisor',
+    username: 'vp1',
+    authUid: 'uid-vp1',
+    emailVerified: true,
+    adminDoc: null,
+    staffDoc: { role: 'assistant', isActive: true, linkedGoogleUid: 'uid-vp1' },
+  });
+  assert.equal(viaStaff.ready, true);
+  assert.equal(viaStaff.verifiedVia, 'staff_doc');
+
+  // Inactive staff account blocked
+  const inactive = evaluateAnnouncementPublishReadiness({
+    role: 'supervisor',
+    username: 'vp1',
+    authUid: 'uid-vp1',
+    emailVerified: true,
+    staffDoc: { role: 'assistant', isActive: false, linkedGoogleUid: 'uid-vp1' },
+  });
+  assert.equal(inactive.ready, false);
+  assert.equal(inactive.reason, 'inactive_account');
+
+  // Mismatched Google UID blocked
+  const mismatch = evaluateAnnouncementPublishReadiness({
+    role: 'teacher',
+    username: 't1',
+    authUid: 'uid-other',
+    emailVerified: true,
+    staffDoc: { role: 'teacher', isActive: true, linkedGoogleUid: 'uid-t1' },
+  });
+  assert.equal(mismatch.ready, false);
+  assert.equal(mismatch.reason, 'google_link_mismatch');
+
+  // Missing both admins and staff docs blocked clearly
+  const missingDoc = evaluateAnnouncementPublishReadiness({
+    role: 'supervisor',
+    username: 'vp2',
+    authUid: 'uid-vp2',
+    emailVerified: true,
+    adminDoc: null,
+    staffDoc: null,
+  });
+  assert.equal(missingDoc.ready, false);
+  assert.equal(missingDoc.reason, 'missing_role_doc');
+
+  // Student always rejected
+  assert.equal(
+    evaluateAnnouncementPublishReadiness({
+      role: 'student',
+      authUid: 'uid-s1',
+      emailVerified: true,
+    }).reason,
+    'unauthorized_role'
+  );
+});
+
+test('formatFirestorePermissionErrorArabic replaces raw Firebase English errors with clear Arabic guidance', () => {
+  const permErr = Object.assign(new Error('Missing or insufficient permissions.'), {
+    code: 'permission-denied',
+  });
+  const msg = formatFirestorePermissionErrorArabic(permErr, {
+    action: 'نشر الإعلان',
+    role: 'supervisor',
+  });
+  assert.equal(msg.includes('Missing or insufficient permissions'), false);
+  assert.equal(msg.includes('المعاون'), true);
+  assert.equal(msg.includes('Google'), true);
+
+  const unauthMsg = formatFirestorePermissionErrorArabic(
+    Object.assign(new Error('unauthenticated'), { code: 'unauthenticated' })
+  );
+  assert.equal(unauthMsg.includes('جلسة حساب Google'), true);
+});
+
 

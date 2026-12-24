@@ -30,12 +30,56 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.token.email == 'ronsm799@gmail.com';
     }
 
+    function isManagementRoleName(roleName) {
+      return roleName in ['owner', 'admin', 'principal', 'supervisor', 'assistant', 'vice_principal'];
+    }
+
+    function isOwnerRoleName(roleName) {
+      return roleName in ['owner', 'admin', 'principal'];
+    }
+
+    function isStaffIdentityMatch(staffData) {
+      return (
+        ('linkedGoogleUid' in staffData) &&
+        staffData.linkedGoogleUid is string &&
+        staffData.linkedGoogleUid.size() > 0 &&
+        staffData.linkedGoogleUid == request.auth.uid
+      ) || (
+        (
+          !('linkedGoogleUid' in staffData) ||
+          staffData.linkedGoogleUid == null ||
+          staffData.linkedGoogleUid == ''
+        ) &&
+        ('linkedGoogleEmail' in staffData) &&
+        staffData.linkedGoogleEmail is string &&
+        staffData.linkedGoogleEmail.size() > 3 &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email is string &&
+        staffData.linkedGoogleEmail.lower() == request.auth.token.email.lower()
+      );
+    }
+
+    function isStaffMemberWithRole(username, allowedRoles) {
+      return isVerifiedUser() &&
+        username is string &&
+        username.size() >= 1 &&
+        username.size() <= 80 &&
+        exists(/databases/$(database)/documents/users/$(('staff_' + username.lower()))) &&
+        get(/databases/$(database)/documents/users/$(('staff_' + username.lower()))).data.isActive == true &&
+        get(/databases/$(database)/documents/users/$(('staff_' + username.lower()))).data.role in allowedRoles &&
+        isStaffIdentityMatch(get(/databases/$(database)/documents/users/$(('staff_' + username.lower()))).data);
+    }
+
     function isAdmin() {
       return isVerifiedUser() && (
         isBootstrappedOwner() ||
         (
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
+          (
+            !('role' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data) ||
+            isManagementRoleName(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role)
+          )
         )
       );
     }
@@ -46,7 +90,7 @@ service cloud.firestore {
         (
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
-          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'owner'
+          isOwnerRoleName(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role)
         )
       );
     }
@@ -56,7 +100,7 @@ service cloud.firestore {
         data.keys().hasOnly(['uid', 'email', 'role', 'active', 'createdAt']) &&
         isValidId(data.uid) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
-        data.role in ['owner', 'supervisor'] &&
+        isManagementRoleName(data.role) &&
         data.active is bool &&
         (!('createdAt' in data) || data.createdAt is timestamp);
     }
@@ -84,11 +128,11 @@ service cloud.firestore {
         (!('category' in data) || (data.category is string && data.category.size() >= 1 && data.category.size() <= 80)) &&
         (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 20)) &&
         (!('voiceNote' in data) || data.voiceNote == null || data.voiceNote is map) &&
-        (!('authorRole' in data) || data.authorRole in ['owner', 'supervisor', 'teacher']) &&
+        (!('authorRole' in data) || data.authorRole in ['owner', 'admin', 'principal', 'supervisor', 'assistant', 'vice_principal', 'teacher']) &&
         (!('authorUsername' in data) || (data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 80)) &&
         (!('authorFullName' in data) || (data.authorFullName is string && data.authorFullName.size() <= 200)) &&
         (!('authorSignature' in data) || (data.authorSignature is string && data.authorSignature.size() <= 200)) &&
-        (!('authorUid' in data) || (data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128)) &&
+        (!('authorUid' in data) || data.authorUid == null || (data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128)) &&
         (!('audienceMode' in data) || data.audienceMode in ['all', 'class', 'section', 'class_section', 'custom', 'multi']) &&
         (!('audienceTargets' in data) || (data.audienceTargets is list && data.audienceTargets.size() <= 40)) &&
         (!('audienceTargetKeys' in data) || (data.audienceTargetKeys is list && data.audienceTargetKeys.size() <= 40 && (data.audienceTargetKeys.size() == 0 || data.audienceTargetKeys[0] is string))) &&
@@ -543,23 +587,45 @@ service cloud.firestore {
         data.createdAt is string && data.createdAt.size() >= 8 && data.createdAt.size() <= 64;
     }
 
-    function isHomeStaffPublisher() {
+    function isHomeManagementPublisher(data) {
       return isAdmin() || (
-        isVerifiedUser() &&
-        ('authorUsername' in incoming()) &&
-        incoming().authorUsername is string &&
-        exists(/databases/$(database)/documents/users/$(('staff_' + incoming().authorUsername))) &&
-        get(/databases/$(database)/documents/users/$(('staff_' + incoming().authorUsername))).data.linkedGoogleUid == request.auth.uid &&
-        get(/databases/$(database)/documents/users/$(('staff_' + incoming().authorUsername))).data.role in ['admin', 'assistant', 'teacher']
+        ('authorUsername' in data) &&
+        isStaffMemberWithRole(
+          data.authorUsername,
+          ['owner', 'admin', 'principal', 'supervisor', 'assistant', 'vice_principal']
+        )
       );
     }
 
+    function isHomeTeacherPublisher(data) {
+      return ('authorUsername' in data) &&
+        isStaffMemberWithRole(data.authorUsername, ['teacher']) &&
+        ('authorRole' in data) &&
+        data.authorRole == 'teacher' &&
+        (!('audienceMode' in data) || data.audienceMode != 'all') &&
+        (!('audienceTargetKeys' in data) || !data.audienceTargetKeys.hasAny(['all']));
+    }
+
     function isHomePostOwner(data) {
-      return isVerifiedUser() &&
-        ('authorUsername' in data) &&
-        data.authorUsername is string &&
-        exists(/databases/$(database)/documents/users/$(('staff_' + data.authorUsername))) &&
-        get(/databases/$(database)/documents/users/$(('staff_' + data.authorUsername))).data.linkedGoogleUid == request.auth.uid;
+      return ('authorUsername' in data) &&
+        isStaffMemberWithRole(
+          data.authorUsername,
+          ['owner', 'admin', 'principal', 'supervisor', 'assistant', 'vice_principal', 'teacher']
+        );
+    }
+
+    function isStaffActorOrAdmin(username) {
+      return isAdmin() || isStaffMemberWithRole(
+        username,
+        ['owner', 'admin', 'principal', 'supervisor', 'assistant', 'vice_principal', 'teacher']
+      );
+    }
+
+    function isManagementActorOrAdmin(username) {
+      return isAdmin() || isStaffMemberWithRole(
+        username,
+        ['owner', 'admin', 'principal', 'supervisor', 'assistant', 'vice_principal']
+      );
     }
 
     function isInquiryStudentOwner(data) {
@@ -829,25 +895,59 @@ service cloud.firestore {
       allow get: if true;
     }
 
-    // Admins RBAC registry
+    // Admins RBAC registry (strictly owner-managed; admins may read own record)
     match /admins/{uid} {
-      allow get, list, create, update, delete: if isSignedIn();
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isOwnerAdmin() && isValidAdminUser(incoming()) && incoming().uid == uid;
+      allow update: if isValidId(uid) && isValidAdminUser(incoming()) && incoming().uid == uid && (
+        isOwnerAdmin() || (
+          isVerifiedUser() &&
+          request.auth.uid == uid &&
+          incoming().role == existing().role &&
+          incoming().active == existing().active &&
+          incoming().email.lower() == request.auth.token.email.lower()
+        )
+      );
+      allow delete: if isValidId(uid) && isOwnerAdmin();
     }
 
     // Unified portal users registry (admins, assistants, teachers, students)
     match /users/{userId} {
-      allow get, list, delete: if isSignedIn();
-      allow create: if isSignedIn() && (
-        !userId.matches('^student_.*') || isValidStudentPortalUser(incoming())
+      allow get: if isValidId(userId) && isVerifiedUser();
+      allow list: if isAdmin() || (
+        isVerifiedUser() && resource.data.linkedGoogleUid == request.auth.uid
       );
-      allow update: if isSignedIn() && (
-        !userId.matches('^student_.*') || (
+      allow create: if isValidId(userId) && isVerifiedUser() && (
+        isAdmin() || (
+          userId.matches('^student_.*') &&
+          isValidStudentPortalUser(incoming()) &&
+          (!('linkedGoogleUid' in incoming()) || incoming().linkedGoogleUid == null || incoming().linkedGoogleUid == request.auth.uid)
+        )
+      );
+      allow update: if isValidId(userId) && isVerifiedUser() && (
+        isAdmin() || (
+          userId.matches('^student_.*') &&
           isValidPortalUser(incoming()) &&
           incoming().role == 'student' &&
           incoming().nationalId is string && incoming().nationalId.size() >= 2 &&
-          incoming().fullName != 'طالب' && incoming().fullName != 'طالب جديد'
+          incoming().fullName != 'طالب' && incoming().fullName != 'طالب جديد' &&
+          (
+            !('linkedGoogleUid' in existing()) ||
+            existing().linkedGoogleUid == null ||
+            existing().linkedGoogleUid == '' ||
+            existing().linkedGoogleUid == request.auth.uid
+          )
+        ) || (
+          userId.matches('^staff_.*') &&
+          isValidPortalUser(incoming()) &&
+          incoming().role == existing().role &&
+          incoming().isActive == existing().isActive &&
+          isStaffIdentityMatch(existing()) &&
+          (!('linkedGoogleUid' in incoming()) || incoming().linkedGoogleUid == null || incoming().linkedGoogleUid == request.auth.uid)
         )
       );
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     // Student Google account change verification requests
@@ -1008,25 +1108,22 @@ service cloud.firestore {
       allow delete: if isValidId(tokenId) && isVerifiedUser() && existing().uid == request.auth.uid;
     }
 
-    // Unified Home Feed ("الصفحة الرئيسية"): published visible to target viewers; management publishes all/scoped, teachers scoped only
+    // Unified Home Feed ("الصفحة الرئيسية"): published visible to target viewers; owner/admin/assistant publish all or scoped, teachers scoped only
     match /announcements/{announcementId} {
       allow get: if isValidId(announcementId) && (
         existing().status == 'published' ||
-        isAdmin() ||
+        isHomeManagementPublisher(existing()) ||
         isHomePostOwner(existing())
       );
       allow list: if true;
       allow create: if isValidId(announcementId) && isVerifiedUser() && isValidAnnouncement(incoming()) && (
-        isAdmin() ||
-        (
-          isHomeStaffPublisher() &&
-          ('authorRole' in incoming()) && incoming().authorRole == 'teacher' &&
-          (!('audienceMode' in incoming()) || incoming().audienceMode != 'all') &&
-          (!('audienceTargetKeys' in incoming()) || !incoming().audienceTargetKeys.hasAny(['all']))
-        )
+        !('authorUid' in incoming()) || incoming().authorUid == null || incoming().authorUid == request.auth.uid
+      ) && (
+        isHomeManagementPublisher(incoming()) ||
+        isHomeTeacherPublisher(incoming())
       );
       allow update: if isValidId(announcementId) && isVerifiedUser() && isValidAnnouncement(incoming()) && (
-        isAdmin() ||
+        isHomeManagementPublisher(existing()) ||
         (
           isHomePostOwner(existing()) &&
           (!('authorUsername' in incoming()) || !('authorUsername' in existing()) || incoming().authorUsername == existing().authorUsername) &&
@@ -1035,7 +1132,7 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(announcementId) && isVerifiedUser() && (
-        isAdmin() ||
+        isHomeManagementPublisher(existing()) ||
         isHomePostOwner(existing())
       );
     }
@@ -1327,58 +1424,110 @@ service cloud.firestore {
 
     match /school_state/{docId} {
       allow get, list: if true;
-      allow create, update: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
       allow delete: if false;
     }
     match /publish_links/{linkId} {
       allow get, list: if true;
-      allow create, update, delete: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('createdBy' in incoming()) && isManagementActorOrAdmin(incoming().createdBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
     match /admin_notes/{noteId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if isVerifiedUser() && isAdmin();
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
     match /sync_events/{eventId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if true;
+      allow create: if isVerifiedUser() && (
+        isAdmin() || (('actorUsername' in incoming()) && isStaffActorOrAdmin(incoming().actorUsername))
+      );
+      allow update, delete: if isVerifiedUser() && isOwnerAdmin();
     }
     match /audit_logs/{logId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser();
+      allow update, delete: if isVerifiedUser() && isOwnerAdmin();
     }
     match /school_admins/{adminId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if isVerifiedUser() && isAdmin();
+      allow create, update, delete: if isVerifiedUser() && isOwnerAdmin();
     }
     match /school_sessions/{sessionId} {
-      allow get, list, create, update, delete: if true;
+      allow get: if isValidId(sessionId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create, update, delete: if isVerifiedUser();
     }
     match /school_backups/{backupId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list, create, update, delete: if isVerifiedUser() && isAdmin();
     }
     match /google_access_requests/{reqId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if isVerifiedUser() && isAdmin();
+      allow create: if isVerifiedUser();
+      allow update, delete: if isVerifiedUser() && isAdmin();
     }
     match /students/{studentId} {
       allow get, list: if true;
-      allow create: if isValidStudentRecord(incoming());
-      allow update: if isValidStudentRecord(incoming()) ||
-        incoming().diff(existing()).affectedKeys().hasOnly(['parentWhatsapp', 'updatedAt']);
-      allow delete: if true;
+      allow create: if isVerifiedUser() && isValidStudentRecord(incoming()) && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
+      allow update: if isVerifiedUser() && (
+        (
+          isValidStudentRecord(incoming()) &&
+          (isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy)))
+        ) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['parentWhatsapp', 'updatedAt'])
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
     match /grades/{gradeId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isStaffActorOrAdmin(incoming().updatedBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
     match /attendance/{attId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
     match /attendance_direct/{attId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
     match /exemptions/{exId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
     match /grade6_qualifications/{qId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
     match /objections/{objId} {
-      allow get, list, create, update, delete: if true;
+      allow get, list: if true;
+      allow create: if isVerifiedUser();
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (('resolvedBy' in incoming()) && isManagementActorOrAdmin(incoming().resolvedBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
     }
   }
 }

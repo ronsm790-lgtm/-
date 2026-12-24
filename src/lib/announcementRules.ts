@@ -142,13 +142,14 @@ export function sanitizeTargetIdSegment(raw: string): string {
 }
 
 export function resolveAuthorSignature(
-  role: AdminRole | 'public',
+  role: AdminRole | 'public' | string,
   fullName?: string | null
 ): string {
-  if (role === 'owner' || role === 'supervisor') {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'owner' || r === 'admin' || r === 'principal' || r === 'supervisor' || r === 'assistant' || r === 'vice_principal') {
     return SCHOOL_SIGNATURE;
   }
-  if (role === 'teacher') {
+  if (r === 'teacher') {
     return String(fullName || '').trim() || 'أستاذ المادة';
   }
   return SCHOOL_SIGNATURE;
@@ -649,11 +650,14 @@ export function canViewerSeeHomePost(
 }
 
 export function canManageHomePost(
-  actor: { role: AdminRole; username: string },
+  actor: { role: AdminRole | string; username: string },
   post: Pick<Announcement, 'authorUsername' | 'createdBy'>
 ): boolean {
-  if (actor.role === 'owner' || actor.role === 'supervisor') return true;
-  if (actor.role === 'teacher') {
+  const r = String(actor.role || '').trim().toLowerCase();
+  if (r === 'owner' || r === 'admin' || r === 'principal' || r === 'supervisor' || r === 'assistant' || r === 'vice_principal') {
+    return true;
+  }
+  if (r === 'teacher') {
     const postAuthor = String(post.authorUsername || post.createdBy || '').trim().toLowerCase();
     return Boolean(postAuthor) && postAuthor === actor.username.trim().toLowerCase();
   }

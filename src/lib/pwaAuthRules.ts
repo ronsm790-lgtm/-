@@ -103,14 +103,214 @@ export function formatArabicRequestStatus(status: AccountChangeRequestStatus): s
   return 'مرفوض';
 }
 
-export function mapAdminRoleToUsersRole(role: AdminRole): FirestoreUserRole {
-  if (role === 'owner') return 'admin';
-  if (role === 'supervisor') return 'assistant';
+export type NormalizedPortalRole = 'owner' | 'assistant' | 'teacher' | 'student' | 'unknown';
+
+export function normalizePortalRole(rawRole?: string | null): NormalizedPortalRole {
+  const clean = String(rawRole || '').trim().toLowerCase();
+  if (clean === 'owner' || clean === 'admin' || clean === 'principal') return 'owner';
+  if (clean === 'supervisor' || clean === 'assistant' || clean === 'vice_principal') return 'assistant';
+  if (clean === 'teacher') return 'teacher';
+  if (clean === 'student') return 'student';
+  return 'unknown';
+}
+
+export function isManagementPortalRole(rawRole?: string | null): boolean {
+  const role = normalizePortalRole(rawRole);
+  return role === 'owner' || role === 'assistant';
+}
+
+export function getArabicRoleLabel(rawRole?: string | null): string {
+  const role = normalizePortalRole(rawRole);
+  if (role === 'owner') return 'المدير';
+  if (role === 'assistant') return 'المعاون';
+  if (role === 'teacher') return 'المدرس';
+  if (role === 'student') return 'الطالب';
+  return 'المستخدم';
+}
+
+export function mapAdminRoleToUsersRole(role: AdminRole | string): FirestoreUserRole {
+  const normalized = normalizePortalRole(role);
+  if (normalized === 'owner') return 'admin';
+  if (normalized === 'assistant') return 'assistant';
+  if (normalized === 'student') return 'student';
   return 'teacher';
 }
 
-export function canAccessAttendanceFeature(role: AdminRole | 'student' | 'parent'): boolean {
-  return role === 'owner' || role === 'supervisor';
+export function mapRoleToAdminDocRole(role: AdminRole | string): 'owner' | 'supervisor' {
+  return normalizePortalRole(role) === 'owner' ? 'owner' : 'supervisor';
+}
+
+export function canAccessAttendanceFeature(role: AdminRole | 'student' | 'parent' | string): boolean {
+  return isManagementPortalRole(role);
+}
+
+export type PublishReadinessReason =
+  | 'ready'
+  | 'offline_queued'
+  | 'unauthenticated'
+  | 'email_unverified'
+  | 'inactive_account'
+  | 'google_link_mismatch'
+  | 'missing_role_doc'
+  | 'unauthorized_role';
+
+export interface PublishReadinessResult {
+  ready: boolean;
+  reason: PublishReadinessReason;
+  verifiedVia?: 'owner' | 'admins_doc' | 'staff_doc' | 'offline';
+  message?: string;
+}
+
+/**
+ * Verifies real Firebase Auth & Firestore RBAC readiness before publishing an announcement
+ * so the UI never relies solely on a cosmetic badge like "صلاحية الإدارة".
+ */
+export function evaluateAnnouncementPublishReadiness(params: {
+  role?: string | null;
+  username?: string | null;
+  authUid?: string | null;
+  emailVerified?: boolean;
+  isBootstrappedOwner?: boolean;
+  adminDoc?: { active?: boolean; role?: string | null } | null;
+  staffDoc?: {
+    role?: string | null;
+    isActive?: boolean;
+    linkedGoogleUid?: string | null;
+  } | null;
+  offline?: boolean;
+}): PublishReadinessResult {
+  const normalizedRole = normalizePortalRole(params.role);
+  if (normalizedRole !== 'owner' && normalizedRole !== 'assistant' && normalizedRole !== 'teacher') {
+    return {
+      ready: false,
+      reason: 'unauthorized_role',
+      message: 'هذا الحساب لا يملك صلاحية النشر في الصفحة الرئيسية.',
+    };
+  }
+
+  if (params.offline) {
+    return {
+      ready: true,
+      reason: 'offline_queued',
+      verifiedVia: 'offline',
+    };
+  }
+
+  const uid = String(params.authUid || '').trim();
+  if (!uid) {
+    return {
+      ready: false,
+      reason: 'unauthenticated',
+      message:
+        'جلسة حساب Google غير نشطة حالياً. يرجى تسجيل الدخول بحساب Google المرتبط بحسابك ثم إعادة المحاولة.',
+    };
+  }
+
+  if (!params.emailVerified) {
+    return {
+      ready: false,
+      reason: 'email_unverified',
+      message:
+        'بريد حساب Google الحالي غير موثق. يرجى تسجيل الدخول بحساب Google موثق ثم إعادة المحاولة.',
+    };
+  }
+
+  if (params.isBootstrappedOwner) {
+    return {
+      ready: true,
+      reason: 'ready',
+      verifiedVia: 'owner',
+    };
+  }
+
+  // Active admins/{uid} doc authorizes owner/assistant immediately
+  if (params.adminDoc && params.adminDoc.active === true) {
+    const adminDocRole = normalizePortalRole(params.adminDoc.role);
+    if (adminDocRole === 'owner' || adminDocRole === 'assistant') {
+      return {
+        ready: true,
+        reason: 'ready',
+        verifiedVia: 'admins_doc',
+      };
+    }
+  }
+
+  // Otherwise check trusted users/staff_{username} record linked to the current Google UID
+  if (params.staffDoc) {
+    if (params.staffDoc.isActive === false) {
+      return {
+        ready: false,
+        reason: 'inactive_account',
+        message: 'حسابك الوظيفي معطّل حالياً في النظام. يرجى مراجعة مدير المدرسة لتفعيله.',
+      };
+    }
+    const staffRole = normalizePortalRole(params.staffDoc.role);
+    const linkedUid = String(params.staffDoc.linkedGoogleUid || '').trim();
+    if (!linkedUid || linkedUid !== uid) {
+      return {
+        ready: false,
+        reason: 'google_link_mismatch',
+        message:
+          'حساب Google المسجل حالياً غير مرتبط أو غير مطابق لحسابك الوظيفي. يرجى ربط حساب Google من إعدادات الدخول أو مراجعة مدير المدرسة.',
+      };
+    }
+    if (staffRole === 'owner' || staffRole === 'assistant' || staffRole === 'teacher') {
+      return {
+        ready: true,
+        reason: 'ready',
+        verifiedVia: 'staff_doc',
+      };
+    }
+  }
+
+  return {
+    ready: false,
+    reason: 'missing_role_doc',
+    message:
+      'بيانات الصلاحية لحسابك غير مكتملة في قاعدة البيانات (لم يتم ربط الدور بحساب Google بعد). يرجى إعادة تسجيل الدخول بحساب Google المرتبط أو التواصل مع مدير المدرسة لتحديث الحساب.',
+  };
+}
+
+export function formatFirestorePermissionErrorArabic(
+  error: unknown,
+  context?: { action?: string; role?: string | null }
+): string {
+  const rawCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const rawMsg = error instanceof Error ? error.message : String(error || '');
+  const lowerMsg = rawMsg.toLowerCase();
+  const actionLabel = context?.action || 'تنفيذ العملية';
+  const roleLabel = context?.role ? ` (${getArabicRoleLabel(context.role)})` : '';
+
+  if (rawCode === 'unauthenticated' || lowerMsg.includes('unauthenticated')) {
+    return 'انتهت جلسة حساب Google أو لم يتم تسجيل الدخول بها. يرجى إعادة تسجيل الدخول بحساب Google المرتبط ثم إعادة المحاولة.';
+  }
+
+  if (
+    rawCode === 'permission-denied' ||
+    lowerMsg.includes('missing or insufficient permissions') ||
+    lowerMsg.includes('permission_denied') ||
+    lowerMsg.includes('permission-denied') ||
+    lowerMsg.includes('insufficient permissions')
+  ) {
+    return `تعذر ${actionLabel}${roleLabel} بسبب عدم اكتمال صلاحية الوصول في قاعدة البيانات أو عدم مطابقة حساب Google المرتبط بالحساب الوظيفي. يرجى التأكد من تسجيل الدخول بحساب Google الصحيح المرتبط بحسابك، وإذا استمرت المشكلة فاطلب من مدير المدرسة تحديث ربط حسابك وتفعيل الدور.`;
+  }
+
+  if (rawCode === 'resource-exhausted' || lowerMsg.includes('quota exceeded')) {
+    return 'تم تجاوز حصة القراءة/الكتابة اليومية لقاعدة البيانات مؤقتاً. يرجى المحاولة لاحقاً.';
+  }
+
+  if (rawCode === 'unavailable' || lowerMsg.includes('client is offline') || lowerMsg.includes('network')) {
+    return 'الاتصال بالإنترنت غير متوفر حالياً. يرجى التحقق من الشبكة والمحاولة مرة أخرى.';
+  }
+
+  if (rawMsg && !/^[a-z0-9_.\s-]+$/i.test(rawMsg.trim())) {
+    return rawMsg;
+  }
+
+  return `تعذر ${actionLabel}${roleLabel}. يرجى إعادة المحاولة بعد التأكد من الاتصال وحالة جلسة حساب Google.`;
 }
 
 export function isPlaceholderStudentName(name?: string | null): boolean {

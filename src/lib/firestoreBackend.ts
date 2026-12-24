@@ -22,7 +22,7 @@ import {
   validateHomePostInput,
 } from './announcementRules.ts';
 import { ApiError } from './apiError.ts';
-import { db } from './firebase.ts';
+import { auth, db } from './firebase.ts';
 import {
   evaluateStaffGoogleBinding,
   maskEmailForDisplay,
@@ -38,7 +38,12 @@ import {
   purgeYearOfflineCaches,
 } from './offlineCache.ts';
 import { resolveDefaultAcademicYear } from './academicYearRules.ts';
-import { validateApprovedStudentCandidate } from './pwaAuthRules.ts';
+import {
+  formatFirestorePermissionErrorArabic,
+  mapAdminRoleToUsersRole,
+  mapRoleToAdminDocRole,
+  validateApprovedStudentCandidate,
+} from './pwaAuthRules.ts';
 import {
   base64ToUtf8,
   decodeJwtPayloadUnsafe,
@@ -774,16 +779,34 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       doc(db, 'users', `staff_${key}`),
       {
         id: `staff_${key}`,
-        role: found.role === 'owner' ? 'admin' : found.role === 'supervisor' ? 'assistant' : 'teacher',
+        role: mapAdminRoleToUsersRole(found.role),
         fullName: found.fullName,
         username: key,
-        isActive: true,
+        isActive: found.isActive !== false,
         ...(effectiveGoogleEmail ? { linkedGoogleEmail: effectiveGoogleEmail } : {}),
         ...(incomingGoogleUid ? { linkedGoogleUid: incomingGoogleUid } : {}),
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
     ).catch(() => {});
+    if (
+      (found.role === 'owner' || found.role === 'supervisor') &&
+      incomingGoogleUid &&
+      effectiveGoogleEmail &&
+      auth.currentUser?.emailVerified &&
+      auth.currentUser.uid === incomingGoogleUid
+    ) {
+      await setDoc(
+        doc(db, 'admins', incomingGoogleUid),
+        {
+          uid: incomingGoogleUid,
+          email: effectiveGoogleEmail,
+          role: mapRoleToAdminDocRole(found.role),
+          active: found.isActive !== false,
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
 
     const structure = await loadSchoolStructure();
     const uiAdmin = hydrateAdminForUi(found, structure);
@@ -834,16 +857,33 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       doc(db, 'users', `staff_${key}`),
       {
         id: `staff_${key}`,
-        role: matchedAdmin.role === 'owner' ? 'admin' : matchedAdmin.role === 'supervisor' ? 'assistant' : 'teacher',
+        role: mapAdminRoleToUsersRole(matchedAdmin.role),
         fullName: matchedAdmin.fullName,
         username: key,
-        isActive: true,
+        isActive: matchedAdmin.isActive,
         linkedGoogleEmail: email,
         ...(uid ? { linkedGoogleUid: uid } : {}),
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
     ).catch(() => {});
+    if (
+      (matchedAdmin.role === 'owner' || matchedAdmin.role === 'supervisor') &&
+      uid &&
+      auth.currentUser?.emailVerified &&
+      auth.currentUser.uid === uid
+    ) {
+      await setDoc(
+        doc(db, 'admins', uid),
+        {
+          uid,
+          email,
+          role: mapRoleToAdminDocRole(matchedAdmin.role),
+          active: matchedAdmin.isActive,
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
 
     const structure = await loadSchoolStructure();
     return {
@@ -944,16 +984,33 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       doc(db, 'users', `staff_${key}`),
       {
         id: `staff_${key}`,
-        role: updated.role === 'owner' ? 'admin' : updated.role === 'supervisor' ? 'assistant' : 'teacher',
+        role: mapAdminRoleToUsersRole(updated.role),
         fullName: updated.fullName,
         username: key,
-        isActive: true,
+        isActive: updated.isActive !== false,
         linkedGoogleEmail: binding.nextGoogleEmail,
         ...(incomingUid ? { linkedGoogleUid: incomingUid } : {}),
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
     ).catch(() => {});
+    if (
+      (updated.role === 'owner' || updated.role === 'supervisor') &&
+      incomingUid &&
+      auth.currentUser?.emailVerified &&
+      auth.currentUser.uid === incomingUid
+    ) {
+      await setDoc(
+        doc(db, 'admins', incomingUid),
+        {
+          uid: incomingUid,
+          email: binding.nextGoogleEmail,
+          role: mapRoleToAdminDocRole(updated.role),
+          active: updated.isActive !== false,
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
 
     await appendAuditLogToFirestore({
       actorUsername: updated.username,
@@ -5025,12 +5082,20 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       authorUsername: admin.username,
       authorFullName: admin.fullName,
       authorSignature,
+      ...(auth.currentUser?.uid ? { authorUid: auth.currentUser.uid } : {}),
       audienceMode: audienceCheck.audienceMode,
       audienceTargets: audienceCheck.audienceTargets,
       audienceTargetKeys: audienceCheck.audienceTargetKeys,
       audienceSummary: audienceCheck.audienceSummary,
     };
-    await setDoc(doc(db, 'announcements', String(id)), entry);
+    try {
+      await setDoc(doc(db, 'announcements', String(id)), entry);
+    } catch (err) {
+      throw new ApiError(
+        formatFirestorePermissionErrorArabic(err, { action: 'نشر الإعلان', role: admin.role }),
+        403
+      );
+    }
     await bumpSyncMetaSection('announcements').catch(() => {});
     await emitFirestoreSyncEvent({
       academicYearId: 1,
@@ -5063,30 +5128,44 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const audienceTargetKeys = buildAudienceTargetKeys(audienceMode, audienceTargets);
     const audienceSummary = formatAudienceSummaryArabic(audienceMode, audienceTargets);
     const now = new Date().toISOString();
-    await setDoc(
-      doc(db, 'announcements', String(id)),
-      {
-        id,
-        title: contentCheck.resolvedTitle,
-        customTitle: contentCheck.customTitle || null,
-        body: contentCheck.cleanBody,
-        publishDate: String(body.publishDate || now.slice(0, 10)),
-        status: (body.status as Announcement['status']) || 'published',
-        category: contentCheck.category,
-        audienceMode,
-        audienceTargets,
-        audienceTargetKeys,
-        audienceSummary,
-        updatedAt: now,
-      },
-      { merge: true }
-    );
+    try {
+      await setDoc(
+        doc(db, 'announcements', String(id)),
+        {
+          id,
+          title: contentCheck.resolvedTitle,
+          customTitle: contentCheck.customTitle || null,
+          body: contentCheck.cleanBody,
+          publishDate: String(body.publishDate || now.slice(0, 10)),
+          status: (body.status as Announcement['status']) || 'published',
+          category: contentCheck.category,
+          audienceMode,
+          audienceTargets,
+          audienceTargetKeys,
+          audienceSummary,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      throw new ApiError(
+        formatFirestorePermissionErrorArabic(err, { action: 'تعديل الإعلان', role: admin.role }),
+        403
+      );
+    }
     await bumpSyncMetaSection('announcements').catch(() => {});
     return { ok: true } as T;
   }
 
   if (annIdMatch && method === 'DELETE') {
-    await deleteDoc(doc(db, 'announcements', annIdMatch[1]));
+    try {
+      await deleteDoc(doc(db, 'announcements', annIdMatch[1]));
+    } catch (err) {
+      throw new ApiError(
+        formatFirestorePermissionErrorArabic(err, { action: 'حذف الإعلان', role: admin.role }),
+        403
+      );
+    }
     await bumpSyncMetaSection('announcements', [annIdMatch[1]]).catch(() => {});
     return { ok: true } as T;
   }
@@ -5175,22 +5254,34 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (body.createAnnouncement) {
       const annId = Date.now() + 1;
       const nowIso = new Date().toISOString();
-      await setDoc(doc(db, 'announcements', String(annId)), {
-        id: annId,
-        title,
-        body: announcementBody,
-        publishDate: nowIso.slice(0, 10),
-        status: 'published',
-        category: 'إعلان',
-        audienceMode: 'all',
-        audienceTargets: [],
-        audienceTargetKeys: ['all'],
-        audienceSummary: 'الجميع',
-        createdBy: admin.username,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      });
-      announcementCreated = true;
+      try {
+        await setDoc(doc(db, 'announcements', String(annId)), {
+          id: annId,
+          title,
+          body: announcementBody,
+          publishDate: nowIso.slice(0, 10),
+          status: 'published',
+          category: 'إعلان',
+          authorRole: admin.role,
+          authorUsername: admin.username,
+          authorFullName: admin.fullName,
+          authorSignature: resolveAuthorSignature(admin.role, admin.fullName),
+          ...(auth.currentUser?.uid ? { authorUid: auth.currentUser.uid } : {}),
+          audienceMode: 'all',
+          audienceTargets: [],
+          audienceTargetKeys: ['all'],
+          audienceSummary: 'الجميع',
+          createdBy: admin.username,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        announcementCreated = true;
+      } catch (err) {
+        throw new ApiError(
+          formatFirestorePermissionErrorArabic(err, { action: 'نشر إعلان النتائج', role: admin.role }),
+          403
+        );
+      }
     }
     await bumpSyncMetaSection('announcements').catch(() => {});
 

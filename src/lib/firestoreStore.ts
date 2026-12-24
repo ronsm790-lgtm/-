@@ -34,6 +34,8 @@ import {
 import { sortStudentsAlphabetically } from './gradeRules.ts';
 import {
   isPlaceholderStudentName,
+  mapAdminRoleToUsersRole,
+  mapRoleToAdminDocRole,
   pickBestApprovedStudentRecord,
   validateApprovedStudentCandidate,
 } from './pwaAuthRules.ts';
@@ -1322,7 +1324,7 @@ export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> 
     { ...record, googleEmail: normalizedGoogleEmail },
     { merge: true }
   );
-  const mappedRole = record.role === 'owner' ? 'admin' : record.role === 'supervisor' ? 'assistant' : 'teacher';
+  const mappedRole = mapAdminRoleToUsersRole(record.role);
   await setDoc(
     doc(db, 'users', `staff_${key}`),
     {
@@ -1337,6 +1339,27 @@ export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> 
     },
     { merge: true }
   ).catch(() => {});
+
+  // Keep admins/{uid} synchronized when the signed-in user is the owner saving an owner/supervisor with matching email
+  const fbUser = auth.currentUser;
+  const currentEmail = (fbUser?.email || '').trim().toLowerCase();
+  if (
+    fbUser?.emailVerified &&
+    normalizedGoogleEmail &&
+    currentEmail === normalizedGoogleEmail &&
+    (record.role === 'owner' || record.role === 'supervisor')
+  ) {
+    await setDoc(
+      doc(db, 'admins', fbUser.uid),
+      {
+        uid: fbUser.uid,
+        email: normalizedGoogleEmail,
+        role: mapRoleToAdminDocRole(record.role),
+        active: record.isActive !== false,
+      },
+      { merge: true }
+    ).catch(() => {});
+  }
 
   const prevAdmins = getLocalBucketSync<StoredAdminRecord>('school_admins_v1') ?? [];
   const nextAdmins = prevAdmins
