@@ -31,6 +31,7 @@ import {
   computeCombinedAbsenceTotals,
   formatAbsenceDurationArabic,
   getArabicDayName,
+  resolveStrictAttendanceScope,
 } from '../../lib/attendanceRules.ts';
 import {
   exportElementsAsDocx,
@@ -159,9 +160,10 @@ export function AttendanceTab({
 }: AttendanceTabProps) {
   const [subTab, setSubTab] = useState<'daily' | 'direct' | 'summary' | 'settings'>('daily');
 
-  // Shared scope filters
-  const [classId, setClassId] = useState<string>('');
-  const [sectionId, setSectionId] = useState<string>('all');
+  // Shared strict scope filters (always a single concrete class + section — no "all" mode)
+  const initialScope = resolveStrictAttendanceScope(classes, sections, '', '');
+  const [classId, setClassId] = useState<string>(initialScope.classId);
+  const [sectionId, setSectionId] = useState<string>(initialScope.sectionId);
   const [search, setSearch] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
@@ -237,13 +239,26 @@ export function AttendanceTab({
   const rosterPageRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const availableSections = useMemo(
-    () => sections.filter((s) => !classId || String(s.classId) === classId),
+    () => sections.filter((s) => Boolean(classId) && String(s.classId) === classId),
     [sections, classId]
   );
 
+  const hasValidScope = useMemo(
+    () =>
+      Boolean(
+        classId &&
+          sectionId &&
+          sectionId !== 'all' &&
+          availableSections.some((s) => String(s.id) === sectionId)
+      ),
+    [classId, sectionId, availableSections]
+  );
+
   useEffect(() => {
-    setSectionId('all');
-  }, [classId]);
+    const next = resolveStrictAttendanceScope(classes, sections, classId, sectionId);
+    if (next.classId !== classId) setClassId(next.classId);
+    if (next.sectionId !== sectionId) setSectionId(next.sectionId);
+  }, [classes, sections, classId, sectionId]);
 
   useEffect(() => {
     if (!selectedStudentReport) return;
@@ -274,6 +289,12 @@ export function AttendanceTab({
   }, [selectedYearId]);
 
   const loadDaily = useCallback(async () => {
+    if (!hasValidScope) {
+      setDailyRows([]);
+      setDailyDirty(false);
+      setLoadingDaily(false);
+      return;
+    }
     setLoadingDaily(true);
     const cacheKey = buildAttendanceDailyCacheKey({
       yearId: selectedYearId,
@@ -285,10 +306,12 @@ export function AttendanceTab({
     if (cached && Array.isArray(cached.rows)) {
       setConfig(cached.config);
       setDailyRows(
-        cached.rows.map((r) => ({
-          ...r,
-          cumulative: r.cumulative || DEFAULT_CUMULATIVE,
-        }))
+        cached.rows
+          .filter((r) => String(r.classId) === classId && String(r.sectionId) === sectionId)
+          .map((r) => ({
+            ...r,
+            cumulative: r.cumulative || DEFAULT_CUMULATIVE,
+          }))
       );
     }
 
@@ -296,23 +319,25 @@ export function AttendanceTab({
       const params = new URLSearchParams();
       if (selectedYearId) params.set('yearId', String(selectedYearId));
       params.set('date', selectedDate);
-      if (classId) params.set('classId', classId);
-      if (sectionId && sectionId !== 'all') params.set('sectionId', sectionId);
+      params.set('classId', classId);
+      params.set('sectionId', sectionId);
       const data = await apiFetch<{
         date: string;
         config: AttendanceConfig;
         rows: DailyRowState[];
       }>(`/api/admin/attendance/daily?${params.toString()}`);
       setConfig(data.config);
-      const normalized = (data.rows || []).map((r) => ({
-        ...r,
-        cumulative: r.cumulative || DEFAULT_CUMULATIVE,
-        lessons: (r.lessons || []).map((l) => ({
-          lessonNumber: l.lessonNumber,
-          status: l.status,
-          reason: l.reason || '',
-        })),
-      }));
+      const normalized = (data.rows || [])
+        .filter((r) => String(r.classId) === classId && String(r.sectionId) === sectionId)
+        .map((r) => ({
+          ...r,
+          cumulative: r.cumulative || DEFAULT_CUMULATIVE,
+          lessons: (r.lessons || []).map((l) => ({
+            lessonNumber: l.lessonNumber,
+            status: l.status,
+            reason: l.reason || '',
+          })),
+        }));
       setDailyRows(normalized);
       saveOfflineScopedData(cacheKey, { config: data.config, rows: normalized });
       setDailyDirty(false);
@@ -323,9 +348,24 @@ export function AttendanceTab({
     } finally {
       setLoadingDaily(false);
     }
-  }, [selectedYearId, selectedDate, classId, sectionId]);
+  }, [hasValidScope, selectedYearId, selectedDate, classId, sectionId]);
 
   const loadSummary = useCallback(async () => {
+    if (!hasValidScope) {
+      setSummaries([]);
+      setSummaryStats({
+        totalStudents: 0,
+        studentsWithAbsence: 0,
+        warning1Count: 0,
+        warning2Count: 0,
+        warning3Count: 0,
+        warnedTotalCount: 0,
+        totalLeavesStudents: 0,
+        draftCount: 0,
+      });
+      setLoadingSummary(false);
+      return;
+    }
     setLoadingSummary(true);
     const cacheKey = buildAttendanceSummaryCacheKey({
       yearId: selectedYearId,
@@ -340,15 +380,19 @@ export function AttendanceTab({
     }>(cacheKey);
     if (cached) {
       setConfig(cached.config);
-      setSummaries(cached.summaries);
+      setSummaries(
+        (cached.summaries || []).filter(
+          (s) => String(s.classId) === classId && String(s.sectionId) === sectionId
+        )
+      );
       setSummaryStats(cached.stats);
     }
 
     try {
       const params = new URLSearchParams();
       if (selectedYearId) params.set('yearId', String(selectedYearId));
-      if (classId) params.set('classId', classId);
-      if (sectionId && sectionId !== 'all') params.set('sectionId', sectionId);
+      params.set('classId', classId);
+      params.set('sectionId', sectionId);
       if (warningFilter && warningFilter !== 'all') params.set('warningFilter', warningFilter);
       if (search.trim()) params.set('search', search.trim());
 
@@ -357,11 +401,14 @@ export function AttendanceTab({
         summaries: StudentAttendanceSummary[];
         stats: typeof summaryStats;
       }>(`/api/admin/attendance/summary?${params.toString()}`);
+      const scopedSummaries = (data.summaries || []).filter(
+        (s) => String(s.classId) === classId && String(s.sectionId) === sectionId
+      );
       setConfig(data.config);
-      setSummaries(data.summaries);
+      setSummaries(scopedSummaries);
       setSummaryStats(data.stats);
       if (!search.trim()) {
-        saveOfflineScopedData(cacheKey, data);
+        saveOfflineScopedData(cacheKey, { ...data, summaries: scopedSummaries });
       }
     } catch (err: any) {
       if (!cached) {
@@ -370,9 +417,16 @@ export function AttendanceTab({
     } finally {
       setLoadingSummary(false);
     }
-  }, [selectedYearId, classId, sectionId, warningFilter, search]);
+  }, [hasValidScope, selectedYearId, classId, sectionId, warningFilter, search]);
 
   const loadDirect = useCallback(async () => {
+    if (!hasValidScope) {
+      setDirectRows([]);
+      setDirectRawDrafts({});
+      setDirectDirty(false);
+      setLoadingDirect(false);
+      return;
+    }
     setLoadingDirect(true);
     const cacheKey = buildAttendanceDirectCacheKey({
       yearId: selectedYearId,
@@ -385,21 +439,28 @@ export function AttendanceTab({
     }>(cacheKey);
     if (cached) {
       setConfig(cached.config);
-      setDirectRows(cached.rows);
+      setDirectRows(
+        (cached.rows || []).filter(
+          (r) => String(r.classId) === classId && String(r.sectionId) === sectionId
+        )
+      );
     }
 
     try {
       const params = new URLSearchParams();
       if (selectedYearId) params.set('yearId', String(selectedYearId));
-      if (classId) params.set('classId', classId);
-      if (sectionId && sectionId !== 'all') params.set('sectionId', sectionId);
+      params.set('classId', classId);
+      params.set('sectionId', sectionId);
       const data = await apiFetch<{
         config: AttendanceConfig;
         rows: DirectRowState[];
       }>(`/api/admin/attendance/direct?${params.toString()}`);
+      const scopedRows = (data.rows || []).filter(
+        (r) => String(r.classId) === classId && String(r.sectionId) === sectionId
+      );
       setConfig(data.config);
-      setDirectRows(data.rows);
-      saveOfflineScopedData(cacheKey, data);
+      setDirectRows(scopedRows);
+      saveOfflineScopedData(cacheKey, { config: data.config, rows: scopedRows });
       setDirectRawDrafts({});
       setDirectDirty(false);
     } catch (err: any) {
@@ -409,7 +470,7 @@ export function AttendanceTab({
     } finally {
       setLoadingDirect(false);
     }
-  }, [selectedYearId, classId, sectionId]);
+  }, [hasValidScope, selectedYearId, classId, sectionId]);
 
   useEffect(() => {
     void loadConfig();
@@ -438,16 +499,24 @@ export function AttendanceTab({
   }, [syncVersion, subTab, savingDaily, savingDirect, loadConfig, loadDaily, loadDirect, loadSummary]);
 
   const filteredDailyRows = useMemo(() => {
+    if (!hasValidScope) return [];
     const q = search.trim();
-    if (!q) return dailyRows;
-    return dailyRows.filter((r) => r.fullName.includes(q) || r.inquiryCode.includes(q));
-  }, [dailyRows, search]);
+    const scoped = dailyRows.filter(
+      (r) => String(r.classId) === classId && String(r.sectionId) === sectionId
+    );
+    if (!q) return scoped;
+    return scoped.filter((r) => r.fullName.includes(q) || r.inquiryCode.includes(q));
+  }, [hasValidScope, dailyRows, classId, sectionId, search]);
 
   const filteredDirectRows = useMemo(() => {
+    if (!hasValidScope) return [];
     const q = search.trim();
-    if (!q) return directRows;
-    return directRows.filter((r) => r.fullName.includes(q) || r.inquiryCode.includes(q));
-  }, [directRows, search]);
+    const scoped = directRows.filter(
+      (r) => String(r.classId) === classId && String(r.sectionId) === sectionId
+    );
+    if (!q) return scoped;
+    return scoped.filter((r) => r.fullName.includes(q) || r.inquiryCode.includes(q));
+  }, [hasValidScope, directRows, classId, sectionId, search]);
 
   // Daily row lesson interactions
   const cycleLessonStatus = (studentId: number, lessonNumber: number) => {
@@ -607,13 +676,17 @@ export function AttendanceTab({
 
   // Excel template & import handlers
   const handleDownloadTemplate = async () => {
+    if (!hasValidScope) {
+      setFeedback({ type: 'error', message: 'يرجى اختيار الصف الدراسي والشعبة أولاً.' });
+      return;
+    }
     setFeedback(null);
     try {
       const params = new URLSearchParams();
       if (selectedYearId) params.set('yearId', String(selectedYearId));
       params.set('date', selectedDate);
-      if (classId) params.set('classId', classId);
-      if (sectionId && sectionId !== 'all') params.set('sectionId', sectionId);
+      params.set('classId', classId);
+      params.set('sectionId', sectionId);
       await apiDownload(
         `/api/admin/attendance/template.xlsx?${params.toString()}`,
         `قالب_غياب_${selectedDate}.xlsx`
@@ -808,12 +881,16 @@ export function AttendanceTab({
   };
 
   const handleDownloadDirectTemplate = async () => {
+    if (!hasValidScope) {
+      setFeedback({ type: 'error', message: 'يرجى اختيار الصف الدراسي والشعبة أولاً.' });
+      return;
+    }
     setFeedback(null);
     try {
       const params = new URLSearchParams();
       if (selectedYearId) params.set('yearId', String(selectedYearId));
-      if (classId) params.set('classId', classId);
-      if (sectionId && sectionId !== 'all') params.set('sectionId', sectionId);
+      params.set('classId', classId);
+      params.set('sectionId', sectionId);
       await apiDownload(
         `/api/admin/attendance/direct/template.xlsx?${params.toString()}`,
         'قالب_رفع_الغياب_المباشر.xlsx'
@@ -894,6 +971,10 @@ export function AttendanceTab({
     onlyWarned?: 'all_warned' | 'warning1' | 'warning2' | 'warning3';
     studentIds?: number[];
   }) => {
+    if (!hasValidScope) {
+      setFeedback({ type: 'error', message: 'يرجى اختيار الصف الدراسي والشعبة أولاً.' });
+      return;
+    }
     setFeedback(null);
     setPublishingBusy(true);
     try {
@@ -903,7 +984,7 @@ export function AttendanceTab({
           method: 'POST',
           body: JSON.stringify({
             ...(selectedYearId ? { yearId: selectedYearId } : {}),
-            ...(classId ? { classId: Number(classId) } : {}),
+            classId: Number(classId),
             sectionId,
             publishStatus: opts.publishStatus,
             onlyWarned: opts.onlyWarned,
@@ -1010,23 +1091,27 @@ export function AttendanceTab({
   }, [summaries]);
 
   const scopeLabel = useMemo(() => {
-    const clsName = classId ? classes.find((c) => String(c.id) === classId)?.name || '' : 'جميع الصفوف';
-    const secName =
-      sectionId !== 'all'
-        ? availableSections.find((s) => String(s.id) === sectionId)?.name || ''
-        : 'جميع الشعب';
-    return `${clsName} (${secName})`;
+    const clsName = classId ? classes.find((c) => String(c.id) === classId)?.name || '' : '';
+    const secName = sectionId
+      ? availableSections.find((s) => String(s.id) === sectionId)?.name || ''
+      : '';
+    if (!clsName) return 'اختر الصف والشعبة';
+    return secName ? `${clsName} (شعبة ${secName})` : clsName;
   }, [classId, sectionId, classes, availableSections]);
 
   const runRosterExport = async (kind: 'print' | 'pdf' | 'docx' | 'png' | 'xlsx') => {
+    if (!hasValidScope) {
+      setFeedback({ type: 'error', message: 'يرجى اختيار الصف الدراسي والشعبة أولاً.' });
+      return;
+    }
     setFeedback(null);
     if (kind === 'xlsx') {
       setExportingKind('xlsx');
       try {
         const params = new URLSearchParams();
         if (selectedYearId) params.set('yearId', String(selectedYearId));
-        if (classId) params.set('classId', classId);
-        if (sectionId && sectionId !== 'all') params.set('sectionId', sectionId);
+        params.set('classId', classId);
+        params.set('sectionId', sectionId);
         await apiDownload(
           `/api/admin/attendance/export.xlsx?${params.toString()}`,
           `سجل_الغيابات_والإنذارات.xlsx`
@@ -1233,14 +1318,18 @@ export function AttendanceTab({
                   id="att-class"
                   value={classId}
                   onChange={(e) => setClassId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                  disabled={classes.length === 0}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
                 >
-                  <option value="">جميع الصفوف</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
+                  {classes.length === 0 ? (
+                    <option value="">لا توجد صفوف</option>
+                  ) : (
+                    classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
@@ -1252,14 +1341,18 @@ export function AttendanceTab({
                   id="att-section"
                   value={sectionId}
                   onChange={(e) => setSectionId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                  disabled={availableSections.length === 0}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
                 >
-                  <option value="all">جميع الشعب</option>
-                  {availableSections.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
+                  {availableSections.length === 0 ? (
+                    <option value="">لا توجد شعب لهذا الصف</option>
+                  ) : (
+                    availableSections.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        شعبة {s.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
@@ -1495,9 +1588,13 @@ export function AttendanceTab({
               <div className="p-8 text-center text-sm text-slate-500">
                 جاري تحميل كشف الغياب اليومي...
               </div>
+            ) : !hasValidScope ? (
+              <div className="p-8 text-center text-sm font-semibold text-slate-600">
+                يرجى اختيار الصف الدراسي والشعبة لعرض طلبة الاختيار.
+              </div>
             ) : filteredDailyRows.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
-                لا يوجد طلبة ضمن النطاق المحدد.
+                لا يوجد طلبة في هذا الصف وهذه الشعبة.
               </div>
             ) : (
               <>
@@ -1760,14 +1857,18 @@ export function AttendanceTab({
                   id="dir-class"
                   value={classId}
                   onChange={(e) => setClassId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                  disabled={classes.length === 0}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
                 >
-                  <option value="">جميع الصفوف</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
+                  {classes.length === 0 ? (
+                    <option value="">لا توجد صفوف</option>
+                  ) : (
+                    classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
               <div>
@@ -1778,14 +1879,18 @@ export function AttendanceTab({
                   id="dir-section"
                   value={sectionId}
                   onChange={(e) => setSectionId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                  disabled={availableSections.length === 0}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
                 >
-                  <option value="all">جميع الشعب</option>
-                  {availableSections.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
+                  {availableSections.length === 0 ? (
+                    <option value="">لا توجد شعب لهذا الصف</option>
+                  ) : (
+                    availableSections.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        شعبة {s.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
               <div>
@@ -2014,9 +2119,13 @@ export function AttendanceTab({
               <div className="p-8 text-center text-sm text-slate-500">
                 جاري تحميل بيانات الرفع المباشر...
               </div>
+            ) : !hasValidScope ? (
+              <div className="p-8 text-center text-sm font-semibold text-slate-600">
+                يرجى اختيار الصف الدراسي والشعبة لعرض طلبة الاختيار.
+              </div>
             ) : filteredDirectRows.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
-                لا يوجد طلبة ضمن النطاق المحدد.
+                لا يوجد طلبة في هذا الصف وهذه الشعبة.
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -2306,14 +2415,18 @@ export function AttendanceTab({
                   id="sum-class"
                   value={classId}
                   onChange={(e) => setClassId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                  disabled={classes.length === 0}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
                 >
-                  <option value="">جميع الصفوف</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
+                  {classes.length === 0 ? (
+                    <option value="">لا توجد صفوف</option>
+                  ) : (
+                    classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
               <div>
@@ -2324,14 +2437,18 @@ export function AttendanceTab({
                   id="sum-sec"
                   value={sectionId}
                   onChange={(e) => setSectionId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+                  disabled={availableSections.length === 0}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
                 >
-                  <option value="all">جميع الشعب</option>
-                  {availableSections.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
+                  {availableSections.length === 0 ? (
+                    <option value="">لا توجد شعب لهذا الصف</option>
+                  ) : (
+                    availableSections.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        شعبة {s.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
               <div>
@@ -2495,9 +2612,13 @@ export function AttendanceTab({
               <div className="p-8 text-center text-sm text-slate-500">
                 جاري تحميل خلاصة الغياب والإنذارات...
               </div>
+            ) : !hasValidScope ? (
+              <div className="p-8 text-center text-sm font-semibold text-slate-600">
+                يرجى اختيار الصف الدراسي والشعبة لعرض طلبة الاختيار.
+              </div>
             ) : summaries.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
-                لا يوجد طلبة مطابقون للتصفية الحالية.
+                لا يوجد طلبة في هذا الصف وهذه الشعبة مطابقون للتصفية الحالية.
               </div>
             ) : (
               <div className="overflow-x-auto">

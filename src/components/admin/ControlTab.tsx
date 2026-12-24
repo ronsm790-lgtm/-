@@ -1,36 +1,33 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import QRCode from 'qrcode';
 import {
   Camera,
   CheckCircle2,
-  ClipboardCheck,
-  Edit3,
+  ClipboardList,
   FileText,
+  IdCard,
   ImageDown,
-  Layers,
   Printer,
   QrCode,
   RefreshCw,
-  ScanLine,
   Save,
+  ScanLine,
   Search,
   Send,
   SwitchCamera,
-  Upload,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
 import { groupControlEntriesByClassAndSection } from '../../lib/controlGrouping.ts';
 import {
-  computeControlScopeStats,
+  buildUnifiedControlClassRows,
+  filterControlExams,
   normalizeControlScoreInput,
   resolveSubjectForStudentClass,
   shouldAcceptCameraScan,
 } from '../../lib/controlRules.ts';
-import { SectionIconBadge } from './SectionIconBadge.tsx';
-import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 import {
   exportElementsAsDocx,
   exportElementsAsPdf,
@@ -43,10 +40,12 @@ import {
   normalizeArabicText,
   validateScoreInput,
 } from '../../lib/gradeRules.ts';
-import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts';
-import type { Exam, SchoolClass, Section, Student, Subject } from '../../types/school.ts';
+import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
+import type { Exam, GradeStatus, SchoolClass, Section, Student, Subject } from '../../types/school.ts';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
+import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
+import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface ControlTabProps {
   classes: SchoolClass[];
@@ -84,11 +83,42 @@ interface PersistedControlGrade {
   examId: number;
   examName: string;
   score: number;
-  status: 'draft' | 'in_review' | 'ready' | 'published';
+  status: GradeStatus;
   notes: string;
   updatedBy?: string;
   updatedAt?: string;
   offlineQueued?: boolean;
+}
+
+interface PublishConfirmTarget {
+  label: string;
+  description: string;
+  classId?: number;
+  subjectId?: number;
+  subjectName?: string;
+  pendingCount: number;
+}
+
+function getStatusBadgeInfo(status: GradeStatus): { label: string; className: string } {
+  if (status === 'published') {
+    return {
+      label: 'منشورة',
+      className:
+        'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800',
+    };
+  }
+  if (status === 'ready') {
+    return {
+      label: 'جاهزة للنشر',
+      className:
+        'bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950/50 dark:text-sky-200 dark:border-sky-800',
+    };
+  }
+  return {
+    label: 'مسودة',
+    className:
+      'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700',
+  };
 }
 
 export function ControlTab({
@@ -100,44 +130,70 @@ export function ControlTab({
   canPublish = false,
   onChanged,
 }: ControlTabProps) {
-  const [subTab, setSubTab] = useState<'cards' | 'scanner'>('cards');
-  const [classId, setClassId] = useState<string>(classes[0] ? String(classes[0].id) : '');
-  const [sectionId, setSectionId] = useState<string>('all');
+  const [subTab, setSubTab] = useState<'recorded' | 'scanner' | 'cards'>('recorded');
 
-  // Cards state
-  const [cards, setCards] = useState<ControlStudentCard[]>([]);
-  const [loadingCards, setLoadingCards] = useState(false);
-  const [exportMode, setExportMode] = useState<'print' | 'pdf' | 'word' | 'png' | null>(null);
-  const qrPageRefs = useRef<Array<HTMLDivElement | null>>([]);
+  // Control is strictly dedicated to Midyear (نصف السنة) and Final (الامتحان النهائي) exams only
+  const controlExams = useMemo(() => filterControlExams(exams), [exams]);
 
-  // Scanner & explicit save state
-  const [allYearStudents, setAllYearStudents] = useState<ControlStudentCard[]>([]);
-  const [scannerClassId, setScannerClassId] = useState<string>('');
   const [examId, setExamId] = useState<string>(() => {
-    const mid = exams.find((e) => e.name.includes('نصف السنة'));
-    return mid ? String(mid.id) : exams[0] ? String(exams[0].id) : '';
+    const mid = controlExams.find((e) => e.name.includes('نصف السنة'));
+    return mid ? String(mid.id) : controlExams[0] ? String(controlExams[0].id) : '';
   });
-  const [subjectId, setSubjectId] = useState<string>('');
+
+  useEffect(() => {
+    if (controlExams.length === 0) {
+      if (examId) setExamId('');
+      return;
+    }
+    if (!controlExams.some((e) => String(e.id) === examId)) {
+      const mid = controlExams.find((e) => e.name.includes('نصف السنة'));
+      setExamId(mid ? String(mid.id) : String(controlExams[0].id));
+    }
+  }, [controlExams, examId]);
+
+  const activeExam = useMemo(
+    () => controlExams.find((e) => String(e.id) === examId) ?? null,
+    [controlExams, examId]
+  );
+
+  // Shared year students & recorded grades
+  const [allYearStudents, setAllYearStudents] = useState<ControlStudentCard[]>([]);
+  const [allExamGrades, setAllExamGrades] = useState<PersistedControlGrade[]>([]);
+  const [offlineQueuedGrades, setOfflineQueuedGrades] = useState<PersistedControlGrade[]>([]);
+  const [loadingRecorded, setLoadingRecorded] = useState(false);
+
+  // Recorded Grades List sub-tab filters
+  const [recordedClassId, setRecordedClassId] = useState<string>(classes[0] ? String(classes[0].id) : '');
+  const [recordedSectionId, setRecordedSectionId] = useState<string>('all');
+  const [recordedSubjectId, setRecordedSubjectId] = useState<string>('all');
+  const [recordedSearch, setRecordedSearch] = useState('');
+  const [publishingControl, setPublishingControl] = useState(false);
+  const [publishConfirm, setPublishConfirm] = useState<PublishConfirmTarget | null>(null);
+
+  // Simplified Scanner & National ID Entry state
+  const [scannerSubjectId, setScannerSubjectId] = useState<string>('');
   const [fullscreenScannerOpen, setFullscreenScannerOpen] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
   const [availableCameras, setAvailableCameras] = useState<Array<{ id: string; label: string }>>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
-  const [manualInput, setManualInput] = useState('');
+  const [nationalIdInput, setNationalIdInput] = useState('');
   const [resolvingStudent, setResolvingStudent] = useState(false);
   const [resolvedStudent, setResolvedStudent] = useState<Student | null>(null);
-  const [resolvedExistingStatus, setResolvedExistingStatus] = useState<string | null>(null);
+  const [resolvedExistingScore, setResolvedExistingScore] = useState<{
+    score: number;
+    status: string;
+  } | null>(null);
   const [scoreInput, setScoreInput] = useState('');
-  const [notesInput, setNotesInput] = useState('');
   const [savingScan, setSavingScan] = useState(false);
-  const [publishingControl, setPublishingControl] = useState(false);
 
-  // Persisted grades list & filters
-  const [persistedGrades, setPersistedGrades] = useState<PersistedControlGrade[]>([]);
-  const [offlineQueuedGrades, setOfflineQueuedGrades] = useState<PersistedControlGrade[]>([]);
-  const [loadingGrades, setLoadingGrades] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'ready' | 'published'>('all');
-  const [listSearchQuery, setListSearchQuery] = useState('');
+  // 4x5 QR Cards state
+  const [cardsClassId, setCardsClassId] = useState<string>(classes[0] ? String(classes[0].id) : '');
+  const [cardsSectionId, setCardsSectionId] = useState<string>('all');
+  const [cards, setCards] = useState<ControlStudentCard[]>([]);
+  const [loadingCards, setLoadingCards] = useState(false);
+  const [exportMode, setExportMode] = useState<'print' | 'pdf' | 'word' | 'png' | null>(null);
+  const qrPageRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -145,130 +201,272 @@ export function ControlTab({
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scoreFieldRef = useRef<HTMLInputElement | null>(null);
   const overlayScoreFieldRef = useRef<HTMLInputElement | null>(null);
-  const manualInputRef = useRef<HTMLInputElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const overlayFileInputRef = useRef<HTMLInputElement | null>(null);
+  const nationalIdFieldRef = useRef<HTMLInputElement | null>(null);
   const lastScanTimeRef = useRef<number>(0);
 
-  // Live refs so Html5Qrcode callback always checks up-to-date lock state
   const hasLockedStudentRef = useRef(false);
   const resolvingRef = useRef(false);
   const savingRef = useRef(false);
   const fullscreenOpenRef = useRef(false);
-  const subjectIdRef = useRef(subjectId);
+  const scannerSubjectIdRef = useRef(scannerSubjectId);
   const examIdRef = useRef(examId);
 
   hasLockedStudentRef.current = Boolean(resolvedStudent);
   resolvingRef.current = resolvingStudent;
   savingRef.current = savingScan;
   fullscreenOpenRef.current = fullscreenScannerOpen;
-  subjectIdRef.current = subjectId;
+  scannerSubjectIdRef.current = scannerSubjectId;
   examIdRef.current = examId;
 
   const readerElementId = 'control-qr-reader';
 
   useEffect(() => {
-    if (!classId && classes[0]) setClassId(String(classes[0].id));
-  }, [classes, classId]);
+    if (!recordedClassId && classes[0]) setRecordedClassId(String(classes[0].id));
+    if (!cardsClassId && classes[0]) setCardsClassId(String(classes[0].id));
+  }, [classes, recordedClassId, cardsClassId]);
+
+  // Unique active subject list for the simplified scanner dropdown (auto-mapped to student's class on scan/lookup)
+  const uniqueActiveSubjects = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Subject[] = [];
+    for (const sub of subjects) {
+      if (!sub.isActive) continue;
+      const key = normalizeArabicText(sub.name);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push(sub);
+    }
+    return list;
+  }, [subjects]);
 
   useEffect(() => {
-    if (!examId && exams[0]) {
-      const mid = exams.find((e) => e.name.includes('نصف السنة'));
-      setExamId(mid ? String(mid.id) : String(exams[0].id));
+    if (
+      uniqueActiveSubjects.length > 0 &&
+      !uniqueActiveSubjects.some((s) => String(s.id) === scannerSubjectId)
+    ) {
+      setScannerSubjectId(String(uniqueActiveSubjects[0].id));
     }
-  }, [exams, examId]);
+  }, [uniqueActiveSubjects, scannerSubjectId]);
 
-  const classSections = useMemo(
-    () => sections.filter((s) => !classId || s.classId === Number(classId)),
-    [sections, classId]
+  const activeScannerSubject = useMemo(() => {
+    if (resolvedStudent) {
+      const mapped = resolveSubjectForStudentClass({
+        subjects,
+        classes,
+        selectedSubjectId: scannerSubjectId,
+        studentClassId: resolvedStudent.classId,
+      });
+      if (mapped.subject) return mapped.subject;
+    }
+    return (
+      subjects.find((s) => String(s.id) === scannerSubjectId) ??
+      uniqueActiveSubjects[0] ??
+      null
+    );
+  }, [resolvedStudent, subjects, classes, scannerSubjectId, uniqueActiveSubjects]);
+
+  // Recorded tab class, sections, and subjects
+  const recordedClassObj = useMemo(
+    () => classes.find((c) => String(c.id) === recordedClassId) ?? null,
+    [classes, recordedClassId]
   );
 
-  // Filter subjects cleanly for the resolved student's class or selected scanner class (excluding Grade 6 Computer)
-  const targetClassForSubjects = resolvedStudent
-    ? resolvedStudent.classId
-    : scannerClassId
-      ? Number(scannerClassId)
-      : Number(classId || 0);
-  const targetClassObj = useMemo(
-    () => classes.find((c) => c.id === targetClassForSubjects) ?? null,
-    [classes, targetClassForSubjects]
+  const recordedClassSections = useMemo(
+    () => sections.filter((s) => recordedClassId && s.classId === Number(recordedClassId)),
+    [sections, recordedClassId]
   );
-  const scopedSubjects = useMemo(
-    () =>
-      subjects.filter(
+
+  const recordedClassSubjects = useMemo(() => {
+    if (!recordedClassId) return [];
+    const clsNum = Number(recordedClassId);
+    const seen = new Set<string>();
+    return subjects
+      .filter(
         (s) =>
           s.isActive &&
-          (!targetClassForSubjects || s.classId === null || s.classId === targetClassForSubjects) &&
-          !isSubjectExcludedForClass(s.name, targetClassObj?.name, targetClassObj?.isMinisterial)
-      ),
-    [subjects, targetClassForSubjects, targetClassObj]
-  );
+          (s.classId === null || s.classId === clsNum) &&
+          !isSubjectExcludedForClass(s.name, recordedClassObj?.name, recordedClassObj?.isMinisterial)
+      )
+      .filter((s) => {
+        const key = `${s.id}:${normalizeArabicText(s.name)}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  }, [subjects, recordedClassId, recordedClassObj]);
 
   useEffect(() => {
-    if (scopedSubjects.length > 0 && !scopedSubjects.some((s) => String(s.id) === subjectId)) {
-      setSubjectId(String(scopedSubjects[0].id));
+    if (
+      recordedSubjectId !== 'all' &&
+      !recordedClassSubjects.some((s) => String(s.id) === recordedSubjectId)
+    ) {
+      setRecordedSubjectId('all');
     }
-  }, [scopedSubjects, subjectId]);
+  }, [recordedClassSubjects, recordedSubjectId]);
 
-  const activeSubject = useMemo(() => {
-    const direct = scopedSubjects.find((s) => String(s.id) === subjectId);
-    if (direct) return direct;
-    return subjects.find((s) => String(s.id) === subjectId) ?? scopedSubjects[0] ?? null;
-  }, [scopedSubjects, subjects, subjectId]);
-
-  const activeExam = useMemo(
-    () => exams.find((e) => String(e.id) === examId) ?? null,
-    [exams, examId]
+  const selectedRecordedSubject = useMemo(
+    () =>
+      recordedSubjectId === 'all'
+        ? null
+        : recordedClassSubjects.find((s) => String(s.id) === recordedSubjectId) ?? null,
+    [recordedSubjectId, recordedClassSubjects]
   );
 
-  const loadAllYearStudents = useCallback(async () => {
+  const visibleRecordedSubjects = useMemo(
+    () => (selectedRecordedSubject ? [selectedRecordedSubject] : recordedClassSubjects),
+    [selectedRecordedSubject, recordedClassSubjects]
+  );
+
+  const loadRecordedData = useCallback(async () => {
+    if (!examId) {
+      setAllExamGrades([]);
+      return;
+    }
+    setLoadingRecorded(true);
     try {
-      const qs = new URLSearchParams({
+      const stuQs = new URLSearchParams({
         ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
         sectionId: 'all',
       }).toString();
-      const res = await apiFetch<{ students: ControlStudentCard[] }>(
-        `/api/admin/control/students?${qs}`
-      );
-      setAllYearStudents(res.students ?? []);
-    } catch {
-      // handled gracefully via server resolve
-    }
-  }, [selectedYearId]);
-
-  useEffect(() => {
-    void loadAllYearStudents();
-  }, [loadAllYearStudents]);
-
-  const loadPersistedControlGrades = useCallback(async () => {
-    if (!examId) {
-      setPersistedGrades([]);
-      return;
-    }
-    setLoadingGrades(true);
-    try {
-      const qs = new URLSearchParams({
+      const gradeQs = new URLSearchParams({
         ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
         examId,
-        ...(subjectId ? { subjectId } : {}),
-        ...(scannerClassId ? { classId: scannerClassId } : {}),
       }).toString();
-      const res = await apiFetch<{ grades: PersistedControlGrade[] }>(
-        `/api/admin/control/grades?${qs}`
-      );
-      setPersistedGrades(res.grades ?? []);
+      const [stuRes, gradeRes] = await Promise.all([
+        apiFetch<{ students: ControlStudentCard[] }>(`/api/admin/control/students?${stuQs}`),
+        apiFetch<{ grades: PersistedControlGrade[] }>(`/api/admin/control/grades?${gradeQs}`),
+      ]);
+      setAllYearStudents(stuRes.students ?? []);
+      setAllExamGrades(gradeRes.grades ?? []);
     } catch {
-      // keep existing UI state if offline
+      // keep existing UI state if temporarily offline
     } finally {
-      setLoadingGrades(false);
+      setLoadingRecorded(false);
     }
-  }, [selectedYearId, examId, subjectId, scannerClassId]);
+  }, [selectedYearId, examId]);
 
   useEffect(() => {
-    if (subTab === 'scanner') {
-      void loadPersistedControlGrades();
+    void loadRecordedData();
+  }, [loadRecordedData]);
+
+  // Merge offline queued grades into exam grades so saved entries appear immediately
+  const mergedExamGrades = useMemo(() => {
+    const map = new Map<string, PersistedControlGrade>();
+    for (const g of allExamGrades) map.set(g.id, g);
+    for (const q of offlineQueuedGrades) {
+      if (!examId || q.examId === Number(examId)) {
+        map.set(q.id, q);
+      }
     }
-  }, [subTab, loadPersistedControlGrades]);
+    return Array.from(map.values());
+  }, [allExamGrades, offlineQueuedGrades, examId]);
+
+  // Unified class roster (keeps exact alphabetical order regardless of grade presence)
+  const recordedClassStudents = useMemo(() => {
+    if (!recordedClassId) return [];
+    const clsNum = Number(recordedClassId);
+    const secNum = recordedSectionId !== 'all' ? Number(recordedSectionId) : null;
+    const q = recordedSearch.trim();
+    const normCode = normalizeArabicIndicDigits(q).replace(/\s+/g, '');
+    const normName = normalizeArabicText(q);
+    return allYearStudents.filter((st) => {
+      if (st.classId !== clsNum) return false;
+      if (secNum && st.sectionId !== secNum) return false;
+      if (!q) return true;
+      const codeMatch = normCode && normalizeArabicIndicDigits(st.inquiryCode).includes(normCode);
+      const nameMatch = normName && normalizeArabicText(st.fullName).includes(normName);
+      return Boolean(codeMatch || nameMatch);
+    });
+  }, [allYearStudents, recordedClassId, recordedSectionId, recordedSearch]);
+
+  const unifiedRoster = useMemo(
+    () =>
+      buildUnifiedControlClassRows(
+        recordedClassStudents,
+        mergedExamGrades,
+        visibleRecordedSubjects
+      ),
+    [recordedClassStudents, mergedExamGrades, visibleRecordedSubjects]
+  );
+
+  // Pending unpublished counts for flexible publish controls
+  const publishCounts = useMemo(() => {
+    const clsNum = recordedClassId ? Number(recordedClassId) : null;
+    const targetSubNameNorm = selectedRecordedSubject
+      ? normalizeArabicText(selectedRecordedSubject.name)
+      : '';
+    let selectedSubInClass = 0;
+    let allSubsInClass = 0;
+    let selectedSubAllClasses = 0;
+    let allSubsAllClasses = 0;
+
+    for (const g of mergedExamGrades) {
+      if (g.offlineQueued || g.status === 'published') continue;
+      allSubsAllClasses++;
+      const sameClass = clsNum !== null && g.classId === clsNum;
+      if (sameClass) allSubsInClass++;
+      if (selectedRecordedSubject) {
+        if (sameClass && g.subjectId === selectedRecordedSubject.id) {
+          selectedSubInClass++;
+        }
+        if (normalizeArabicText(g.subjectName) === targetSubNameNorm) {
+          selectedSubAllClasses++;
+        }
+      }
+    }
+
+    return {
+      selectedSubInClass,
+      allSubsInClass,
+      selectedSubAllClasses,
+      allSubsAllClasses,
+    };
+  }, [mergedExamGrades, recordedClassId, selectedRecordedSubject]);
+
+  const handleConfirmPublish = async () => {
+    if (!publishConfirm || !canPublish || !examId) return;
+    setPublishingControl(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        publishedCount: number;
+        examName: string;
+        subjectName: string;
+        className?: string;
+      }>('/api/admin/control/publish', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(selectedYearId ? { yearId: selectedYearId } : {}),
+          examId: Number(examId),
+          ...(publishConfirm.classId ? { classId: publishConfirm.classId } : {}),
+          ...(publishConfirm.subjectId ? { subjectId: publishConfirm.subjectId } : {}),
+          ...(publishConfirm.subjectName ? { subjectName: publishConfirm.subjectName } : {}),
+        }),
+      });
+      setPublishConfirm(null);
+      await loadRecordedData();
+      setNotice(
+        res.publishedCount > 0
+          ? `تم اعتماد ونشر ${res.publishedCount} درجة (${res.subjectName} — ${res.className || 'كل الصفوف'} — ${res.examName}).`
+          : `لا توجد درجات معلّقة للنشر ضمن (${res.subjectName} — ${res.className || 'كل الصفوف'}).`
+      );
+      onChanged();
+    } catch (err: any) {
+      setError(err?.message || 'تعذر نشر الدرجات من قسم الكنترول.');
+    } finally {
+      setPublishingControl(false);
+    }
+  };
+
+  // =========================================================================
+  // 4x5 QR Cards logic (unchanged)
+  // =========================================================================
+  const cardsClassSections = useMemo(
+    () => sections.filter((s) => !cardsClassId || s.classId === Number(cardsClassId)),
+    [sections, cardsClassId]
+  );
 
   const loadCards = async () => {
     setLoadingCards(true);
@@ -276,8 +474,8 @@ export function ControlTab({
     try {
       const qs = new URLSearchParams({
         ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
-        ...(classId ? { classId } : {}),
-        sectionId: sectionId || 'all',
+        ...(cardsClassId ? { classId: cardsClassId } : {}),
+        sectionId: cardsSectionId || 'all',
       }).toString();
       const res = await apiFetch<{ students: ControlStudentCard[] }>(
         `/api/admin/control/students?${qs}`
@@ -304,591 +502,13 @@ export function ControlTab({
     if (subTab === 'cards') {
       void loadCards();
     }
-  }, [subTab, classId, sectionId, selectedYearId]);
-
-  // Cleanly stop camera when closing fullscreen scanner, leaving sub-tab, or unmounting
-  const stopCamera = async (closeModal = true) => {
-    const inst = scannerRef.current;
-    scannerRef.current = null;
-    setCameraActive(false);
-    if (closeModal) {
-      setFullscreenScannerOpen(false);
-    }
-    if (inst) {
-      try {
-        if (inst.isScanning) {
-          await inst.stop();
-        }
-      } catch {
-        // ignore stop errors
-      }
-      try {
-        await Promise.resolve(inst.clear());
-      } catch {
-        // ignore clear errors
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (subTab !== 'scanner' && (cameraActive || fullscreenScannerOpen)) {
-      void stopCamera(true);
-    }
-  }, [subTab, cameraActive, fullscreenScannerOpen]);
-
-  useEffect(() => {
-    if (!fullscreenScannerOpen) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [fullscreenScannerOpen]);
-
-  useEffect(() => {
-    return () => {
-      const inst = scannerRef.current;
-      scannerRef.current = null;
-      if (inst) {
-        Promise.resolve()
-          .then(async () => {
-            if (inst.isScanning) {
-              await inst.stop();
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            try {
-              inst.clear();
-            } catch {
-              // ignore clear errors on unmount
-            }
-          });
-      }
-    };
-  }, []);
-
-  const scopedStudentsForSearch = useMemo(() => {
-    if (!scannerClassId) return allYearStudents;
-    const clsNum = Number(scannerClassId);
-    return allYearStudents.filter((st) => st.classId === clsNum);
-  }, [allYearStudents, scannerClassId]);
-
-  const liveMatchedStudents = useMemo(() => {
-    const q = manualInput.trim();
-    if (!q || q.startsWith('{')) return [];
-    const normCodeQ = normalizeArabicIndicDigits(q).replace(/\s+/g, '');
-    const normNameQ = normalizeArabicText(q);
-    return scopedStudentsForSearch
-      .filter((st) => {
-        const stCode = normalizeArabicIndicDigits(st.inquiryCode).replace(/\s+/g, '');
-        const stName = normalizeArabicText(st.fullName);
-        return (normCodeQ && stCode.includes(normCodeQ)) || (normNameQ && stName.includes(normNameQ));
-      })
-      .slice(0, 6);
-  }, [manualInput, scopedStudentsForSearch]);
-
-  const clearPendingStudentSelection = (clearMessages = true) => {
-    hasLockedStudentRef.current = false;
-    setResolvedStudent(null);
-    setResolvedExistingStatus(null);
-    setScoreInput('');
-    setNotesInput('');
-    if (clearMessages) {
-      setError(null);
-      setNotice(null);
-    }
-    if (!fullscreenOpenRef.current) {
-      setTimeout(() => manualInputRef.current?.focus(), 60);
-    }
-  };
-
-  const resolvePayload = async (rawPayload: string) => {
-    const clean = rawPayload.trim();
-    if (!clean) return;
-    setError(null);
-    setNotice(null);
-    resolvingRef.current = true;
-    setResolvingStudent(true);
-    try {
-      let queryToResolve = clean;
-      if (
-        !clean.startsWith('{') &&
-        liveMatchedStudents.length === 1 &&
-        !/^\d+$/.test(normalizeArabicIndicDigits(clean))
-      ) {
-        queryToResolve = liveMatchedStudents[0].inquiryCode;
-      }
-
-      const currentSubjectId = subjectIdRef.current ? Number(subjectIdRef.current) : undefined;
-      const currentExamId = examIdRef.current ? Number(examIdRef.current) : undefined;
-
-      const res = await apiFetch<{
-        student: Student;
-        existingGrade?: { score: number | null; status: string; notes: string } | null;
-        resolvedSubjectId?: number | null;
-        switchedByClassMismatch?: boolean;
-      }>('/api/admin/control/resolve-student', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...(selectedYearId ? { yearId: selectedYearId } : {}),
-          payload: queryToResolve,
-          subjectId: currentSubjectId,
-          examId: currentExamId,
-        }),
-      });
-
-      const mapped = resolveSubjectForStudentClass({
-        subjects,
-        classes,
-        selectedSubjectId: res.resolvedSubjectId ?? currentSubjectId,
-        studentClassId: res.student.classId,
-      });
-      if (mapped.subject && String(mapped.subject.id) !== subjectIdRef.current) {
-        setSubjectId(String(mapped.subject.id));
-      }
-
-      hasLockedStudentRef.current = true;
-      setResolvedStudent(res.student);
-      setResolvedExistingStatus(res.existingGrade?.status ?? null);
-
-      const switchNote =
-        (res.switchedByClassMismatch || mapped.switchedByClassMismatch) && mapped.subject
-          ? ` — تم ضبط المادة إلى «${mapped.subject.name}» الخاصة بصف الطالب`
-          : '';
-
-      if (res.existingGrade && res.existingGrade.score !== null) {
-        setScoreInput(String(res.existingGrade.score));
-        setNotesInput(res.existingGrade.notes || '');
-        const statusText =
-          res.existingGrade.status === 'published'
-            ? 'منشورة'
-            : res.existingGrade.status === 'ready'
-              ? 'جاهزة للنشر'
-              : 'مسودة';
-        setNotice(
-          `تم فتح دفتر الطالب (${res.student.fullName} — ${res.student.className} / شعبة ${res.student.sectionName}) · الدرجة الحالية: ${res.existingGrade.score} (${statusText})${switchNote}. لن يُحفظ أي تعديل إلا بعد الضغط على زر الحفظ.`
-        );
-      } else {
-        setScoreInput('');
-        setNotesInput('');
-        setNotice(
-          `تم قراءة دفتر الطالب (${res.student.fullName} — ${res.student.className} / شعبة ${res.student.sectionName})${switchNote} — أدخل الدرجة ثم اضغط زر «حفظ الدرجة (جاهزة للنشر)».`
-        );
-      }
-      setTimeout(() => {
-        if (fullscreenOpenRef.current && overlayScoreFieldRef.current) {
-          overlayScoreFieldRef.current.focus();
-          overlayScoreFieldRef.current.select();
-        } else {
-          scoreFieldRef.current?.focus();
-          scoreFieldRef.current?.select();
-        }
-      }, 90);
-    } catch (err: any) {
-      hasLockedStudentRef.current = false;
-      setResolvedStudent(null);
-      setResolvedExistingStatus(null);
-      setError(err?.message || 'الباركود أو رقم الهوية غير مطابق لأي طالب نشط في هذا العام.');
-    } finally {
-      resolvingRef.current = false;
-      setResolvingStudent(false);
-    }
-  };
-
-  const startCamera = async (overrideCameraId?: string) => {
-    setError(null);
-    setNotice(null);
-    setCameraStarting(true);
-    fullscreenOpenRef.current = true;
-    setFullscreenScannerOpen(true);
-    let html5Qr: Html5Qrcode | null = null;
-    try {
-      await stopCamera(false);
-      setCameraActive(true);
-      await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 140)));
-
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error(
-          'تعذر الوصول المباشر للكاميرا من هذا المتصفح. تأكد من فتح التطبيق بصلاحية الكاميرا أو استخدم زر «مسح صورة QR» من أعلى النافذة.'
-        );
-      }
-
-      // Prime mobile browser/WebView permission prompt before enumerating camera IDs
-      try {
-        const probeStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
-          audio: false,
-        });
-        probeStream.getTracks().forEach((track) => track.stop());
-      } catch {
-        // Let Html5Qrcode try remaining constraints below
-      }
-
-      html5Qr = new Html5Qrcode(readerElementId);
-      scannerRef.current = html5Qr;
-
-      const qrConfig = {
-        fps: 12,
-        qrbox: (viewW: number, viewH: number) => {
-          const edge = Math.max(180, Math.min(300, Math.floor(Math.min(viewW, viewH) * 0.66)));
-          return { width: edge, height: edge };
-        },
-      };
-      const onScanSuccess = (decodedText: string) => {
-        const now = Date.now();
-        if (
-          !shouldAcceptCameraScan({
-            hasLockedStudent: hasLockedStudentRef.current,
-            isResolving: resolvingRef.current,
-            isSaving: savingRef.current,
-            lastScanAt: lastScanTimeRef.current,
-            now,
-          })
-        ) {
-          return;
-        }
-        lastScanTimeRef.current = now;
-        void resolvePayload(decodedText);
-      };
-
-      const started = await (async () => {
-        if (overrideCameraId) {
-          await html5Qr!.start(overrideCameraId, qrConfig, onScanSuccess, () => {});
-          setSelectedCameraId(overrideCameraId);
-          return true;
-        }
-        try {
-          await html5Qr!.start({ facingMode: { ideal: 'environment' } }, qrConfig, onScanSuccess, () => {});
-          return true;
-        } catch {
-          try {
-            await html5Qr!.start({ facingMode: 'environment' }, qrConfig, onScanSuccess, () => {});
-            return true;
-          } catch {
-            try {
-              await html5Qr!.start({ facingMode: 'user' }, qrConfig, onScanSuccess, () => {});
-              return true;
-            } catch {
-              const fallbackCams = await Html5Qrcode.getCameras().catch(() => []);
-              if (fallbackCams.length > 0) {
-                setAvailableCameras(fallbackCams);
-                setSelectedCameraId(fallbackCams[0].id);
-                await html5Qr!.start(fallbackCams[0].id, qrConfig, onScanSuccess, () => {});
-                return true;
-              }
-              return false;
-            }
-          }
-        }
-      })();
-
-      if (!started) {
-        throw new Error('لم يتم العثور على كاميرا متاحة للفتح على هذا الجهاز.');
-      }
-
-      try {
-        const cams = await Html5Qrcode.getCameras();
-        if (cams && cams.length > 0) {
-          setAvailableCameras(cams);
-          if (!overrideCameraId) {
-            const backCam = cams.find((c) => /back|rear|environment|خلفية/i.test(c.label));
-            if (backCam) setSelectedCameraId(backCam.id);
-          }
-        }
-      } catch {
-        // non-fatal after stream started
-      }
-    } catch (err: any) {
-      if (html5Qr) {
-        try {
-          await Promise.resolve(html5Qr.clear());
-        } catch {
-          // ignore clear errors
-        }
-      }
-      if (scannerRef.current === html5Qr) {
-        scannerRef.current = null;
-      }
-      setCameraActive(false);
-      const rawMsg = String(err?.message || err || '');
-      let friendly =
-        'تعذر تشغيل كاميرا الجهاز — يمكنك استخدام زر «مسح صورة QR» من الأعلى أو البحث بالاسم/الهوية.';
-      if (/NotAllowed|Permission|denied/i.test(rawMsg)) {
-        friendly =
-          'تم رفض إذن الكاميرا. اسمح للتطبيق بالوصول إلى الكاميرا من إعدادات الهاتف أو شريط العنوان ثم أعد المحاولة.';
-      } else if (/NotFound|Requested device not found|no camera/i.test(rawMsg)) {
-        friendly =
-          'لم يتم العثور على كاميرا متصلة بهذا الجهاز. يمكنك استخدام زر «مسح صورة QR» أو قارئ الباركود السلكي.';
-      } else if (/NotReadable|TrackStartError|in use/i.test(rawMsg)) {
-        friendly = 'الكاميرا مستخدمة حالياً من تطبيق آخر. أغلق التطبيق الآخر ثم أعد المحاولة.';
-      } else if (rawMsg && /[\u0600-\u06FF]/.test(rawMsg)) {
-        friendly = rawMsg;
-      }
-      setError(friendly);
-    } finally {
-      setCameraStarting(false);
-    }
-  };
-
-  const handleScanQrFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError(null);
-    setNotice(null);
-    let tempScanner: Html5Qrcode | null = null;
-    try {
-      if (scannerRef.current) {
-        const decoded = await scannerRef.current.scanFile(file, true);
-        await resolvePayload(decoded);
-      } else {
-        tempScanner = new Html5Qrcode('qr-file-scratchpad');
-        const decoded = await tempScanner.scanFile(file, true);
-        await resolvePayload(decoded);
-      }
-    } catch {
-      setError('تعذر قراءة رمز QR من الصورة المحددة. يرجى التأكد من وضوح الرمز وإعادة المحاولة.');
-    } finally {
-      if (tempScanner) {
-        try {
-          await Promise.resolve(tempScanner.clear());
-        } catch {
-          // ignore clear error
-        }
-      }
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      if (overlayFileInputRef.current) overlayFileInputRef.current.value = '';
-    }
-  };
-
-  const handleManualResolve = (e: FormEvent) => {
-    e.preventDefault();
-    void resolvePayload(manualInput);
-  };
-
-  const handleSaveScanGrade = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!resolvedStudent || !examId) {
-      setError('يرجى مسح باركود الطالب واختيار الامتحان والمادة أولاً.');
-      return;
-    }
-
-    const mappedSubject = resolveSubjectForStudentClass({
-      subjects,
-      classes,
-      selectedSubjectId: subjectId,
-      studentClassId: resolvedStudent.classId,
-    });
-    const effectiveSubject = mappedSubject.subject ?? activeSubject;
-    if (!effectiveSubject) {
-      setError('لا توجد مادة فعالة مطابقة لصف هذا الطالب.');
-      return;
-    }
-
-    const maxScore = effectiveSubject.maxScore ?? 100;
-    const normalizedScore = normalizeControlScoreInput(scoreInput);
-    const check = validateScoreInput(normalizedScore, maxScore);
-    if (!check.valid || check.score === null) {
-      setError(check.error || 'يرجى إدخال درجة صالحة.');
-      return;
-    }
-
-    savingRef.current = true;
-    setSavingScan(true);
-    setError(null);
-    setNotice(null);
-
-    const payloadBody = {
-      ...(selectedYearId ? { yearId: selectedYearId } : {}),
-      studentId: resolvedStudent.id,
-      inquiryCode: resolvedStudent.inquiryCode,
-      subjectId: effectiveSubject.id,
-      examId: Number(examId),
-      score: check.score,
-      notes: notesInput.trim(),
-    };
-
-    try {
-      const result = await saveWithOfflineFallback<{
-        ok: boolean;
-        saved?: PersistedControlGrade;
-      }>('/api/admin/control/scan-grade', 'POST', payloadBody, `رصد كونترول: ${resolvedStudent.fullName}`);
-
-      const examName = activeExam?.name || 'الامتحان';
-      const subjectName = effectiveSubject.name;
-      const savedStudentClass = resolvedStudent.className || '';
-      const savedStudentSection = resolvedStudent.sectionName || '';
-
-      if (result.queued) {
-        const queuedRecord: PersistedControlGrade = {
-          id: `${resolvedStudent.id}_${effectiveSubject.id}_${examId}`,
-          studentId: resolvedStudent.id,
-          fullName: resolvedStudent.fullName,
-          inquiryCode: resolvedStudent.inquiryCode,
-          classId: resolvedStudent.classId,
-          className: savedStudentClass,
-          sectionId: resolvedStudent.sectionId,
-          sectionName: savedStudentSection,
-          subjectId: effectiveSubject.id,
-          subjectName,
-          examId: Number(examId),
-          examName,
-          score: check.score,
-          status: 'ready',
-          notes: notesInput.trim(),
-          offlineQueued: true,
-          updatedAt: new Date().toISOString(),
-        };
-        setOfflineQueuedGrades((prev) => [
-          queuedRecord,
-          ...prev.filter((item) => item.id !== queuedRecord.id),
-        ]);
-        setNotice(
-          `تم حفظ درجة (${resolvedStudent.fullName} — ${savedStudentClass} / شعبة ${savedStudentSection}: ${check.score}) محلياً كدرجة «جاهزة للنشر» لحين عودة الاتصال.`
-        );
-      } else {
-        setOfflineQueuedGrades((prev) =>
-          prev.filter(
-            (item) => item.id !== `${resolvedStudent.id}_${effectiveSubject.id}_${examId}`
-          )
-        );
-        setNotice(
-          `تم اعتماد وحفظ درجة (${resolvedStudent.fullName} — ${savedStudentClass} / شعبة ${savedStudentSection}: ${check.score}) في ${subjectName} بحالة «جاهزة للنشر».`
-        );
-        void emitStudentGradeNotifications({
-          actorName: 'لجنة الكونترول',
-          action: 'saved',
-          items: [
-            {
-              studentNationalId: resolvedStudent.inquiryCode,
-              studentName: resolvedStudent.fullName,
-              subjectId: effectiveSubject.id,
-              subjectName,
-              examId: Number(examId),
-              examName,
-              score: check.score,
-              status: 'ready',
-            },
-          ],
-        });
-        await loadPersistedControlGrades();
-        onChanged();
-      }
-
-      hasLockedStudentRef.current = false;
-      setResolvedStudent(null);
-      setResolvedExistingStatus(null);
-      setScoreInput('');
-      setNotesInput('');
-      setManualInput('');
-      if (!fullscreenOpenRef.current) {
-        setTimeout(() => manualInputRef.current?.focus(), 60);
-      }
-    } catch (err: any) {
-      setError(err?.message || 'تعذر حفظ درجة الكونترول.');
-    } finally {
-      savingRef.current = false;
-      setSavingScan(false);
-    }
-  };
-
-  const handlePublishControlGrades = async (onlyReadyList = false) => {
-    if (!canPublish || !examId) return;
-    setPublishingControl(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const readyStudentIds = onlyReadyList
-        ? Array.from(
-            new Set(
-              mergedControlGrades
-                .filter((g) => g.status !== 'published' && !g.offlineQueued)
-                .map((g) => g.studentId)
-            )
-          )
-        : undefined;
-
-      const res = await apiFetch<{
-        ok: boolean;
-        publishedCount: number;
-        examName: string;
-        subjectName: string;
-      }>('/api/admin/control/publish', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...(selectedYearId ? { yearId: selectedYearId } : {}),
-          examId: Number(examId),
-          ...(subjectId ? { subjectId: Number(subjectId) } : {}),
-          ...(scannerClassId ? { classId: Number(scannerClassId) } : {}),
-          ...(readyStudentIds && readyStudentIds.length > 0 ? { studentIds: readyStudentIds } : {}),
-        }),
-      });
-
-      await loadPersistedControlGrades();
-      setNotice(
-        res.publishedCount > 0
-          ? `تم اعتماد ونشر ${res.publishedCount} درجة للطلبة (${res.subjectName} — ${res.examName}).`
-          : `لا توجد درجات معلّقة للنشر ضمن (${res.subjectName} — ${res.examName}).`
-      );
-      onChanged();
-    } catch (err: any) {
-      setError(err?.message || 'تعذر اعتماد نشر الدرجات من قسم الكونترول.');
-    } finally {
-      setPublishingControl(false);
-    }
-  };
-
-  const mergedControlGrades = useMemo(() => {
-    const map = new Map<string, PersistedControlGrade>();
-    for (const g of persistedGrades) {
-      map.set(g.id, g);
-    }
-    for (const q of offlineQueuedGrades) {
-      if (
-        (!examId || q.examId === Number(examId)) &&
-        (!subjectId || q.subjectId === Number(subjectId))
-      ) {
-        map.set(q.id, q);
-      }
-    }
-    return Array.from(map.values());
-  }, [persistedGrades, offlineQueuedGrades, examId, subjectId]);
-
-  const scopeStats = useMemo(
-    () => computeControlScopeStats(scopedStudentsForSearch.length, mergedControlGrades),
-    [scopedStudentsForSearch.length, mergedControlGrades]
-  );
-
-  const filteredControlGrades = useMemo(() => {
-    const q = listSearchQuery.trim();
-    const normCodeQ = normalizeArabicIndicDigits(q).replace(/\s+/g, '');
-    const normNameQ = normalizeArabicText(q);
-    return mergedControlGrades.filter((item) => {
-      if (statusFilter === 'ready' && item.status !== 'ready') return false;
-      if (statusFilter === 'published' && item.status !== 'published') return false;
-      if (!q) return true;
-      const codeMatch = normCodeQ && normalizeArabicIndicDigits(item.inquiryCode).includes(normCodeQ);
-      const nameMatch = normNameQ && normalizeArabicText(item.fullName).includes(normNameQ);
-      return Boolean(codeMatch || nameMatch);
-    });
-  }, [mergedControlGrades, statusFilter, listSearchQuery]);
-
-  const groupedControlGrades = useMemo(
-    () => groupControlEntriesByClassAndSection(filteredControlGrades),
-    [filteredControlGrades]
-  );
-
-  const groupedQuickStudents = useMemo(
-    () => groupControlEntriesByClassAndSection(scopedStudentsForSearch),
-    [scopedStudentsForSearch]
-  );
+  }, [subTab, cardsClassId, cardsSectionId, selectedYearId]);
 
   const groupedCardsSummary = useMemo(
     () => groupControlEntriesByClassAndSection(cards),
     [cards]
   );
 
-  // Chunk into 20-card A4 sheets (4 columns × 5 rows)
   const cardPages = useMemo(() => {
     const pages: ControlStudentCard[][] = [];
     for (let i = 0; i < cards.length; i += 20) {
@@ -903,8 +523,8 @@ export function ControlTab({
       .filter((el): el is HTMLDivElement => Boolean(el));
 
   const qrBaseFilename = useMemo(() => {
-    const clsName = classes.find((c) => String(c.id) === classId)?.name;
-    const secName = classSections.find((s) => String(s.id) === sectionId)?.name;
+    const clsName = classes.find((c) => String(c.id) === cardsClassId)?.name;
+    const secName = cardsClassSections.find((s) => String(s.id) === cardsSectionId)?.name;
     return [
       'بطاقات-باركود-الكونترول',
       clsName || 'كل-الصفوف',
@@ -912,7 +532,7 @@ export function ControlTab({
     ]
       .filter(Boolean)
       .join('-');
-  }, [classes, classId, classSections, sectionId]);
+  }, [classes, cardsClassId, cardsClassSections, cardsSectionId]);
 
   const handleExportQrPdf = async () => {
     const targets = getQrPageElements();
@@ -974,6 +594,402 @@ export function ControlTab({
     }
   };
 
+  // =========================================================================
+  // Simplified Camera QR Scanner & National ID Entry
+  // =========================================================================
+  const stopCamera = async (closeModal = true) => {
+    const inst = scannerRef.current;
+    scannerRef.current = null;
+    setCameraActive(false);
+    if (closeModal) {
+      setFullscreenScannerOpen(false);
+    }
+    if (inst) {
+      try {
+        if (inst.isScanning) {
+          await inst.stop();
+        }
+      } catch {
+        // ignore stop errors
+      }
+      try {
+        await Promise.resolve(inst.clear());
+      } catch {
+        // ignore clear errors
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (subTab !== 'scanner' && (cameraActive || fullscreenScannerOpen)) {
+      void stopCamera(true);
+    }
+  }, [subTab, cameraActive, fullscreenScannerOpen]);
+
+  useEffect(() => {
+    if (!fullscreenScannerOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [fullscreenScannerOpen]);
+
+  useEffect(() => {
+    return () => {
+      const inst = scannerRef.current;
+      scannerRef.current = null;
+      if (inst) {
+        Promise.resolve()
+          .then(async () => {
+            if (inst.isScanning) {
+              await inst.stop();
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            try {
+              inst.clear();
+            } catch {
+              // ignore clear errors on unmount
+            }
+          });
+      }
+    };
+  }, []);
+
+  const clearPendingStudentSelection = (clearMessages = true) => {
+    hasLockedStudentRef.current = false;
+    setResolvedStudent(null);
+    setResolvedExistingScore(null);
+    setScoreInput('');
+    if (clearMessages) {
+      setError(null);
+      setNotice(null);
+    }
+    if (!fullscreenOpenRef.current) {
+      setTimeout(() => nationalIdFieldRef.current?.focus(), 60);
+    }
+  };
+
+  const resolvePayload = async (rawPayload: string) => {
+    const clean = normalizeArabicIndicDigits(rawPayload).trim();
+    if (!clean) return;
+    setError(null);
+    setNotice(null);
+    resolvingRef.current = true;
+    setResolvingStudent(true);
+    try {
+      const currentSubjectId = scannerSubjectIdRef.current
+        ? Number(scannerSubjectIdRef.current)
+        : undefined;
+      const currentExamId = examIdRef.current ? Number(examIdRef.current) : undefined;
+
+      const res = await apiFetch<{
+        student: Student;
+        existingGrade?: { score: number | null; status: string; notes: string } | null;
+        resolvedSubjectId?: number | null;
+      }>('/api/admin/control/resolve-student', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(selectedYearId ? { yearId: selectedYearId } : {}),
+          payload: clean,
+          subjectId: currentSubjectId,
+          examId: currentExamId,
+        }),
+      });
+
+      hasLockedStudentRef.current = true;
+      setResolvedStudent(res.student);
+      if (res.existingGrade && res.existingGrade.score !== null) {
+        setScoreInput(String(res.existingGrade.score));
+        setResolvedExistingScore({
+          score: res.existingGrade.score,
+          status: res.existingGrade.status,
+        });
+      } else {
+        setScoreInput('');
+        setResolvedExistingScore(null);
+      }
+
+      setTimeout(() => {
+        if (fullscreenOpenRef.current && overlayScoreFieldRef.current) {
+          overlayScoreFieldRef.current.focus();
+          overlayScoreFieldRef.current.select();
+        } else {
+          scoreFieldRef.current?.focus();
+          scoreFieldRef.current?.select();
+        }
+      }, 90);
+    } catch (err: any) {
+      hasLockedStudentRef.current = false;
+      setResolvedStudent(null);
+      setResolvedExistingScore(null);
+      setError(err?.message || 'رمز QR أو رقم الهوية الوطنية غير مطابق لأي طالب نشط.');
+    } finally {
+      resolvingRef.current = false;
+      setResolvingStudent(false);
+    }
+  };
+
+  const startCamera = async (overrideCameraId?: string) => {
+    if (!examId) {
+      setError('يرجى اختيار الامتحان (نصف السنة أو النهائي) أولاً.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setCameraStarting(true);
+    fullscreenOpenRef.current = true;
+    setFullscreenScannerOpen(true);
+    let html5Qr: Html5Qrcode | null = null;
+    try {
+      await stopCamera(false);
+      setCameraActive(true);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 140)));
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('تعذر فتح الكاميرا من هذا المتصفح. تحقق من أذونات الكاميرا.');
+      }
+
+      try {
+        const probeStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+        probeStream.getTracks().forEach((track) => track.stop());
+      } catch {
+        // Fallback constraints below
+      }
+
+      html5Qr = new Html5Qrcode(readerElementId);
+      scannerRef.current = html5Qr;
+
+      const qrConfig = {
+        fps: 12,
+        qrbox: (viewW: number, viewH: number) => {
+          const edge = Math.max(180, Math.min(300, Math.floor(Math.min(viewW, viewH) * 0.66)));
+          return { width: edge, height: edge };
+        },
+      };
+      const onScanSuccess = (decodedText: string) => {
+        const now = Date.now();
+        if (
+          !shouldAcceptCameraScan({
+            hasLockedStudent: hasLockedStudentRef.current,
+            isResolving: resolvingRef.current,
+            isSaving: savingRef.current,
+            lastScanAt: lastScanTimeRef.current,
+            now,
+          })
+        ) {
+          return;
+        }
+        lastScanTimeRef.current = now;
+        void resolvePayload(decodedText);
+      };
+
+      const started = await (async () => {
+        if (overrideCameraId) {
+          await html5Qr!.start(overrideCameraId, qrConfig, onScanSuccess, () => {});
+          setSelectedCameraId(overrideCameraId);
+          return true;
+        }
+        try {
+          await html5Qr!.start({ facingMode: { ideal: 'environment' } }, qrConfig, onScanSuccess, () => {});
+          return true;
+        } catch {
+          try {
+            await html5Qr!.start({ facingMode: 'environment' }, qrConfig, onScanSuccess, () => {});
+            return true;
+          } catch {
+            try {
+              await html5Qr!.start({ facingMode: 'user' }, qrConfig, onScanSuccess, () => {});
+              return true;
+            } catch {
+              const fallbackCams = await Html5Qrcode.getCameras().catch(() => []);
+              if (fallbackCams.length > 0) {
+                setAvailableCameras(fallbackCams);
+                setSelectedCameraId(fallbackCams[0].id);
+                await html5Qr!.start(fallbackCams[0].id, qrConfig, onScanSuccess, () => {});
+                return true;
+              }
+              return false;
+            }
+          }
+        }
+      })();
+
+      if (!started) {
+        throw new Error('لم يتم العثور على كاميرا متاحة على هذا الجهاز.');
+      }
+
+      try {
+        const cams = await Html5Qrcode.getCameras();
+        if (cams && cams.length > 0) {
+          setAvailableCameras(cams);
+          if (!overrideCameraId) {
+            const backCam = cams.find((c) => /back|rear|environment|خلفية/i.test(c.label));
+            if (backCam) setSelectedCameraId(backCam.id);
+          }
+        }
+      } catch {
+        // ignore after start
+      }
+    } catch (err: any) {
+      if (html5Qr) {
+        try {
+          await Promise.resolve(html5Qr.clear());
+        } catch {
+          // ignore
+        }
+      }
+      if (scannerRef.current === html5Qr) scannerRef.current = null;
+      setCameraActive(false);
+      const rawMsg = String(err?.message || err || '');
+      let friendly = 'تعذر تشغيل الكاميرا — تأكد من السماح بإذن الكاميرا ثم أعد المحاولة.';
+      if (/NotAllowed|Permission|denied/i.test(rawMsg)) {
+        friendly = 'تم رفض إذن الكاميرا. اسمح للتطبيق بالوصول إلى الكاميرا ثم أعد المحاولة.';
+      } else if (/NotReadable|TrackStartError|in use/i.test(rawMsg)) {
+        friendly = 'الكاميرا مستخدمة حالياً من تطبيق آخر.';
+      } else if (rawMsg && /[\u0600-\u06FF]/.test(rawMsg)) {
+        friendly = rawMsg;
+      }
+      setError(friendly);
+    } finally {
+      setCameraStarting(false);
+    }
+  };
+
+  const handleNationalIdLookup = (e: FormEvent) => {
+    e.preventDefault();
+    void resolvePayload(nationalIdInput);
+  };
+
+  const handleSaveScanGrade = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!resolvedStudent || !examId) {
+      setError('يرجى تحديد الطالب والامتحان والمادة أولاً.');
+      return;
+    }
+
+    const mappedSubject = resolveSubjectForStudentClass({
+      subjects,
+      classes,
+      selectedSubjectId: scannerSubjectId,
+      studentClassId: resolvedStudent.classId,
+    });
+    const effectiveSubject = mappedSubject.subject;
+    if (!effectiveSubject) {
+      setError('لا توجد مادة فعالة مطابقة لصف هذا الطالب.');
+      return;
+    }
+
+    const maxScore = effectiveSubject.maxScore ?? 100;
+    const normalizedScore = normalizeControlScoreInput(scoreInput);
+    const check = validateScoreInput(normalizedScore, maxScore);
+    if (!check.valid || check.score === null) {
+      setError(check.error || 'يرجى إدخال درجة صالحة.');
+      return;
+    }
+
+    savingRef.current = true;
+    setSavingScan(true);
+    setError(null);
+    setNotice(null);
+
+    const payloadBody = {
+      ...(selectedYearId ? { yearId: selectedYearId } : {}),
+      studentId: resolvedStudent.id,
+      inquiryCode: resolvedStudent.inquiryCode,
+      subjectId: effectiveSubject.id,
+      examId: Number(examId),
+      score: check.score,
+    };
+
+    try {
+      const result = await saveWithOfflineFallback<{
+        ok: boolean;
+        saved?: PersistedControlGrade;
+      }>('/api/admin/control/scan-grade', 'POST', payloadBody, `رصد كونترول: ${resolvedStudent.fullName}`);
+
+      const examName = activeExam?.name || 'الامتحان';
+      const subjectName = effectiveSubject.name;
+      const savedClassName = resolvedStudent.className || '';
+      const savedSectionName = resolvedStudent.sectionName || '';
+
+      if (result.queued) {
+        const queuedRecord: PersistedControlGrade = {
+          id: `${resolvedStudent.id}_${effectiveSubject.id}_${examId}`,
+          studentId: resolvedStudent.id,
+          fullName: resolvedStudent.fullName,
+          inquiryCode: resolvedStudent.inquiryCode,
+          classId: resolvedStudent.classId,
+          className: savedClassName,
+          sectionId: resolvedStudent.sectionId,
+          sectionName: savedSectionName,
+          subjectId: effectiveSubject.id,
+          subjectName,
+          examId: Number(examId),
+          examName,
+          score: check.score,
+          status: 'ready',
+          notes: '',
+          offlineQueued: true,
+          updatedAt: new Date().toISOString(),
+        };
+        setOfflineQueuedGrades((prev) => [
+          queuedRecord,
+          ...prev.filter((item) => item.id !== queuedRecord.id),
+        ]);
+        setNotice(
+          `تم حفظ درجة ${resolvedStudent.fullName} (${check.score}) محلياً بحالة «جاهزة للنشر».`
+        );
+      } else {
+        setOfflineQueuedGrades((prev) =>
+          prev.filter(
+            (item) => item.id !== `${resolvedStudent.id}_${effectiveSubject.id}_${examId}`
+          )
+        );
+        setNotice(
+          `تم حفظ درجة ${resolvedStudent.fullName} (${subjectName}: ${check.score}) بحالة «جاهزة للنشر».`
+        );
+        void emitStudentGradeNotifications({
+          actorName: 'لجنة الكنترول',
+          action: 'saved',
+          items: [
+            {
+              studentNationalId: resolvedStudent.inquiryCode,
+              studentName: resolvedStudent.fullName,
+              subjectId: effectiveSubject.id,
+              subjectName,
+              examId: Number(examId),
+              examName,
+              score: check.score,
+              status: 'ready',
+            },
+          ],
+        });
+        await loadRecordedData();
+        onChanged();
+      }
+
+      hasLockedStudentRef.current = false;
+      setResolvedStudent(null);
+      setResolvedExistingScore(null);
+      setScoreInput('');
+      setNationalIdInput('');
+      if (!fullscreenOpenRef.current) {
+        setTimeout(() => nationalIdFieldRef.current?.focus(), 60);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'تعذر حفظ الدرجة.');
+    } finally {
+      savingRef.current = false;
+      setSavingScan(false);
+    }
+  };
+
   return (
     <div className="space-y-3">
       <style media="print">{'@page { size: A4 portrait; margin: 6mm; }'}</style>
@@ -982,36 +998,791 @@ export function ControlTab({
         ariaLabel="أقسام الكنترول"
         activeId={subTab}
         onChange={setSubTab}
-        metaText={
-          subTab === 'cards'
-            ? 'بطاقات مرتبة 4×5 (20 بطاقة لكل صفحة A4) جاهزة للطباعة والقص'
-            : 'يقرأ باركود الطالب ويفتح إدخال الدرجة دون أي حفظ تلقائي حتى تضغط «حفظ الدرجة (جاهزة للنشر)»'
-        }
+        metaText="مخصص فقط لامتحانات نصف السنة والامتحانات النهائية — تُحفظ جميع الدرجات بحالة «جاهزة للنشر»"
         items={[
-          { id: 'cards', label: 'بطاقات باركود 4×5 للدفاتر', icon: QrCode },
+          { id: 'recorded', label: 'قائمة الدرجات المرصودة', icon: ClipboardList },
           { id: 'scanner', label: 'الماسح الضوئي ورصد الدرجات', icon: ScanLine },
+          { id: 'cards', label: 'بطاقات باركود 4×5 للدفاتر', icon: QrCode },
         ]}
       />
 
       {error && (
-        <div role="alert" className="no-print p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">
+        <div role="alert" className="no-print p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm font-semibold">
           {error}
         </div>
       )}
       {notice && (
-        <div role="status" className="no-print flex items-center gap-2 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm">
+        <div role="status" className="no-print flex items-center gap-2 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-semibold">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{notice}</span>
         </div>
       )}
 
+      {controlExams.length === 0 && subTab !== 'cards' && (
+        <div className="no-print ui-panel text-center py-8 text-sm font-semibold text-amber-900 bg-amber-50 border-amber-200">
+          لا توجد امتحانات نصف السنة أو امتحانات نهائية مفعّلة في هذا العام الدراسي حالياً. قسم الكنترول مخصص فقط لهذين الامتحانين.
+        </div>
+      )}
+
       {/* ===================================================================== */}
-      {/* SUB-TAB 1: 4x5 PRINTABLE QR CARDS                                     */}
+      {/* SUB-TAB 1: UNIFIED RECORDED & UNRECORDED GRADES LIST + FLEXIBLE PUBLISH */}
+      {/* ===================================================================== */}
+      {subTab === 'recorded' && controlExams.length > 0 && (
+        <div className="space-y-3">
+          {/* Class Selector Bar (أقسام الصفوف) */}
+          <div className="ui-subtab-bar" style={{ gridTemplateColumns: `repeat(${Math.min(Math.max(classes.length, 1), 4)}, minmax(0, 1fr))` }}>
+            {classes.map((cls) => {
+              const active = String(cls.id) === recordedClassId;
+              return (
+                <button
+                  key={cls.id}
+                  type="button"
+                  data-active={active ? 'true' : 'false'}
+                  onClick={() => {
+                    setRecordedClassId(String(cls.id));
+                    setRecordedSectionId('all');
+                  }}
+                  className="ui-subtab-btn"
+                >
+                  <span className="ui-subtab-label">{cls.name}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Filter & Publish Panel */}
+          <div className="ui-panel space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+              <div>
+                <label htmlFor="ctrl-rec-exam" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  الامتحان (نصف السنة / النهائي)
+                </label>
+                <select
+                  id="ctrl-rec-exam"
+                  value={examId}
+                  onChange={(e) => setExamId(e.target.value)}
+                  className="w-full"
+                >
+                  {controlExams.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="ctrl-rec-subject" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  المادة الدراسية
+                </label>
+                <select
+                  id="ctrl-rec-subject"
+                  value={recordedSubjectId}
+                  onChange={(e) => setRecordedSubjectId(e.target.value)}
+                  className="w-full"
+                >
+                  <option value="all">كل المواد</option>
+                  {recordedClassSubjects.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="ctrl-rec-section" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  الشعبة
+                </label>
+                <select
+                  id="ctrl-rec-section"
+                  value={recordedSectionId}
+                  onChange={(e) => setRecordedSectionId(e.target.value)}
+                  className="w-full"
+                >
+                  <option value="all">جميع الشعب</option>
+                  {recordedClassSections.map((sec) => (
+                    <option key={sec.id} value={sec.id}>
+                      شعبة {sec.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="ctrl-rec-search" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  بحث بالاسم أو الهوية
+                </label>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="ctrl-rec-search"
+                    type="text"
+                    value={recordedSearch}
+                    onChange={(e) => setRecordedSearch(e.target.value)}
+                    placeholder="ابحث عن طالب..."
+                    className="h-[38px] w-full pr-8 pl-3 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadRecordedData()}
+                  disabled={loadingRecorded}
+                  className="ui-btn-uniform flex-1 border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[#0B1F3A] dark:text-slate-100"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingRecorded ? 'animate-spin' : ''}`} />
+                  <span>تحديث</span>
+                </button>
+                {canPublish && (
+                  <ActionMenu
+                    label={publishingControl ? 'جاري النشر...' : 'نشر الدرجات'}
+                    icon={Send}
+                    variant="navy"
+                    disabled={publishingControl || !examId}
+                    items={[
+                      ...(selectedRecordedSubject && recordedClassObj
+                        ? [
+                            {
+                              id: 'pub-sub-class',
+                              label: `نشر «${selectedRecordedSubject.name}» (${recordedClassObj.name})`,
+                              description: `${publishCounts.selectedSubInClass} درجة غير منشورة`,
+                              icon: Send,
+                              tone: 'emerald' as const,
+                              disabled: publishCounts.selectedSubInClass === 0,
+                              onClick: () =>
+                                setPublishConfirm({
+                                  label: `نشر مادة ${selectedRecordedSubject.name} — ${recordedClassObj.name}`,
+                                  description: `سيتم نشر درجات مادة «${selectedRecordedSubject.name}» لطلبة «${recordedClassObj.name}» في «${activeExam?.name || ''}».`,
+                                  classId: recordedClassObj.id,
+                                  subjectId: selectedRecordedSubject.id,
+                                  pendingCount: publishCounts.selectedSubInClass,
+                                }),
+                            },
+                            {
+                              id: 'pub-sub-all-classes',
+                              label: `نشر «${selectedRecordedSubject.name}» لكل الصفوف`,
+                              description: `${publishCounts.selectedSubAllClasses} درجة غير منشورة`,
+                              icon: Send,
+                              disabled: publishCounts.selectedSubAllClasses === 0,
+                              onClick: () =>
+                                setPublishConfirm({
+                                  label: `نشر مادة ${selectedRecordedSubject.name} لكل الصفوف`,
+                                  description: `سيتم نشر درجات مادة «${selectedRecordedSubject.name}» في جميع الصفوف لامتحان «${activeExam?.name || ''}».`,
+                                  subjectName: selectedRecordedSubject.name,
+                                  pendingCount: publishCounts.selectedSubAllClasses,
+                                }),
+                            },
+                          ]
+                        : []),
+                      ...(recordedClassObj
+                        ? [
+                            {
+                              id: 'pub-all-subs-class',
+                              label: `نشر كل المواد (${recordedClassObj.name})`,
+                              description: `${publishCounts.allSubsInClass} درجة غير منشورة`,
+                              icon: Send,
+                              tone: 'primary' as const,
+                              dividerBefore: Boolean(selectedRecordedSubject),
+                              disabled: publishCounts.allSubsInClass === 0,
+                              onClick: () =>
+                                setPublishConfirm({
+                                  label: `نشر جميع مواد ${recordedClassObj.name}`,
+                                  description: `سيتم نشر كل الدرجات المرصودة وغير المنشورة في جميع مواد «${recordedClassObj.name}» لامتحان «${activeExam?.name || ''}».`,
+                                  classId: recordedClassObj.id,
+                                  pendingCount: publishCounts.allSubsInClass,
+                                }),
+                            },
+                          ]
+                        : []),
+                      {
+                        id: 'pub-all-subs-all-classes',
+                        label: 'نشر كل المواد ولكل الصفوف',
+                        description: `${publishCounts.allSubsAllClasses} درجة غير منشورة`,
+                        icon: Send,
+                        tone: 'emerald',
+                        dividerBefore: true,
+                        disabled: publishCounts.allSubsAllClasses === 0,
+                        onClick: () =>
+                          setPublishConfirm({
+                            label: 'نشر كل المواد ولكل الصفوف',
+                            description: `سيتم اعتماد ونشر جميع الدرجات المرصودة وغير المنشورة في كافة الصفوف وكافة المواد لامتحان «${activeExam?.name || ''}».`,
+                            pendingCount: publishCounts.allSubsAllClasses,
+                          }),
+                      },
+                    ]}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Compact Counts Row */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11.5px] font-bold">
+              <span className="text-[#0B1F3A] dark:text-slate-100">
+                الطلبة: <span className="tabular-nums">{unifiedRoster.totalStudents}</span>
+              </span>
+              <span className="text-emerald-800 dark:text-emerald-300">
+                المرصودة: <span className="tabular-nums">{unifiedRoster.gradedCells}</span>
+              </span>
+              <span className="text-red-700 dark:text-red-300">
+                غير المرصودة: <span className="tabular-nums">{unifiedRoster.ungradedCells}</span>
+              </span>
+              <span className="text-sky-800 dark:text-sky-300">
+                جاهزة للنشر: <span className="tabular-nums">{unifiedRoster.readyCount}</span>
+              </span>
+              <span className="text-slate-600 dark:text-slate-300">
+                منشورة: <span className="tabular-nums">{unifiedRoster.publishedCount}</span>
+              </span>
+              <span className="text-[11px] font-semibold text-red-700/90 dark:text-red-300 mr-auto">
+                الحقل المظلل بالأحمر الخفيف = درجة غير مرصودة بعد
+              </span>
+            </div>
+          </div>
+
+          {/* Unified Student Table (same alphabetical order regardless of grade status) */}
+          <div className="ui-panel p-0 overflow-hidden">
+            {loadingRecorded && allYearStudents.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                جاري تحميل قائمة الطلبة والدرجات...
+              </div>
+            ) : unifiedRoster.rows.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                لا يوجد طلبة مطابقون لهذا الصف أو التصفية الحالية.
+              </div>
+            ) : selectedRecordedSubject ? (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-center text-xs sm:text-[13px]">
+                  <thead>
+                    <tr className="bg-[#0B1F3A] text-white">
+                      <th className="px-2 py-2.5 font-bold w-12 border-b border-slate-700">ت</th>
+                      <th className="px-3 py-2.5 font-bold min-w-[180px] border-b border-slate-700">
+                        اسم الطالب
+                      </th>
+                      <th className="px-2.5 py-2.5 font-bold w-28 border-b border-slate-700">
+                        رقم الهوية
+                      </th>
+                      <th className="px-2.5 py-2.5 font-bold w-20 border-b border-slate-700">
+                        الشعبة
+                      </th>
+                      <th className="px-2.5 py-2.5 font-bold w-28 border-b border-slate-700">
+                        {selectedRecordedSubject.name}
+                      </th>
+                      <th className="px-2.5 py-2.5 font-bold w-28 border-b border-slate-700">
+                        الحالة
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {unifiedRoster.rows.map((row) => {
+                      const cell = row.gradesBySubjectId[selectedRecordedSubject.id];
+                      const missing = !cell;
+                      const badge = cell ? getStatusBadgeInfo(cell.status) : null;
+                      return (
+                        <tr
+                          key={row.student.studentId}
+                          className={
+                            missing
+                              ? 'bg-red-50/75 dark:bg-red-950/25'
+                              : 'bg-white dark:bg-slate-900 hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
+                          }
+                        >
+                          <td className="px-2 py-2 tabular-nums font-bold text-slate-600 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
+                            {row.sequence}
+                          </td>
+                          <td className="px-3 py-2 font-bold text-[#0B1F3A] dark:text-slate-100 border-l border-slate-100 dark:border-slate-800">
+                            {row.student.fullName}
+                          </td>
+                          <td className="px-2.5 py-2 font-mono tabular-nums text-slate-700 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
+                            {row.student.inquiryCode}
+                          </td>
+                          <td className="px-2.5 py-2 font-semibold text-slate-700 dark:text-slate-300 border-l border-slate-100 dark:border-slate-800">
+                            {row.student.sectionName}
+                          </td>
+                          <td
+                            className={`px-2.5 py-2 tabular-nums font-extrabold text-sm border-l border-slate-100 dark:border-slate-800 ${
+                              missing
+                                ? 'bg-red-100/70 dark:bg-red-950/50'
+                                : cell.score < 50
+                                  ? 'text-red-700 dark:text-red-300'
+                                  : 'text-[#0B1F3A] dark:text-slate-100'
+                            }`}
+                          >
+                            {cell ? cell.score : ''}
+                          </td>
+                          <td className="px-2.5 py-2">
+                            {badge ? (
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-bold ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded border border-red-200 bg-red-100/70 text-red-800 dark:bg-red-950/60 dark:border-red-800 dark:text-red-200 text-[11px] font-bold">
+                                غير مرصودة
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-center text-xs">
+                  <thead>
+                    <tr className="bg-[#0B1F3A] text-white">
+                      <th className="px-2 py-2.5 font-bold w-10 border-l border-slate-700">ت</th>
+                      <th className="px-3 py-2.5 font-bold min-w-[165px] border-l border-slate-700">
+                        اسم الطالب
+                      </th>
+                      <th className="px-2 py-2.5 font-bold w-16 border-l border-slate-700">
+                        الشعبة
+                      </th>
+                      {recordedClassSubjects.map((sub) => (
+                        <th
+                          key={sub.id}
+                          className="px-2 py-2.5 font-bold min-w-[88px] border-l border-slate-700 leading-tight"
+                        >
+                          {sub.name}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {unifiedRoster.rows.map((row, rIdx) => (
+                      <tr
+                        key={row.student.studentId}
+                        className={
+                          rIdx % 2 === 0
+                            ? 'bg-white dark:bg-slate-900'
+                            : 'bg-slate-50/60 dark:bg-slate-800/35'
+                        }
+                      >
+                        <td className="px-2 py-2 tabular-nums font-bold text-slate-600 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                          {row.sequence}
+                        </td>
+                        <td className="px-3 py-2 font-bold text-[#0B1F3A] dark:text-slate-100 whitespace-nowrap border-l border-slate-200 dark:border-slate-800">
+                          {row.student.fullName}
+                        </td>
+                        <td className="px-2 py-2 font-semibold text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-800">
+                          {row.student.sectionName}
+                        </td>
+                        {recordedClassSubjects.map((sub) => {
+                          const cell = row.gradesBySubjectId[sub.id];
+                          if (!cell) {
+                            return (
+                              <td
+                                key={sub.id}
+                                title={`${sub.name} — غير مرصودة`}
+                                className="px-1.5 py-2 border-l border-slate-200 dark:border-slate-800 bg-red-50/90 dark:bg-red-950/35"
+                              />
+                            );
+                          }
+                          const isFail = cell.score < 50;
+                          const cellTone =
+                            cell.status === 'published'
+                              ? 'bg-emerald-50/55 dark:bg-emerald-950/25'
+                              : cell.status === 'ready'
+                                ? 'bg-sky-50/65 dark:bg-sky-950/25'
+                                : '';
+                          return (
+                            <td
+                              key={sub.id}
+                              title={`${sub.name}: ${cell.score} (${getStatusBadgeInfo(cell.status).label})`}
+                              className={`px-1.5 py-2 border-l border-slate-200 dark:border-slate-800 tabular-nums font-extrabold text-[13px] ${cellTone} ${
+                                isFail
+                                  ? 'text-red-700 dark:text-red-300'
+                                  : 'text-[#0B1F3A] dark:text-slate-100'
+                              }`}
+                            >
+                              {cell.score}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Inline Publish Confirmation Modal (never uses window.confirm) */}
+      {publishConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="no-print fixed inset-0 z-[130] bg-slate-950/60 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
+                  تأكيد نشر الدرجات
+                </h3>
+                <p className="text-xs font-bold text-[#1E4E8C] dark:text-[#E3B946] mt-0.5">
+                  {publishConfirm.label}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={publishingControl}
+                onClick={() => setPublishConfirm(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4 text-slate-500" />
+              </button>
+            </div>
+            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              {publishConfirm.description}
+            </p>
+            <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-900 dark:text-emerald-200">
+              عدد الدرجات الجاهزة/غير المنشورة ضمن هذا النطاق:{' '}
+              <span className="tabular-nums text-sm">{publishConfirm.pendingCount}</span>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={publishingControl}
+                onClick={() => setPublishConfirm(null)}
+                className="ui-btn-uniform border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={publishingControl}
+                onClick={() => void handleConfirmPublish()}
+                className="ui-btn-uniform bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{publishingControl ? 'جاري النشر...' : 'تأكيد النشر الآن'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* FULLSCREEN CAMERA QR SCANNER OVERLAY                                  */}
+      {/* ===================================================================== */}
+      {fullscreenScannerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="الماسح الضوئي بملء الشاشة"
+          className="no-print fixed top-0 inset-x-0 bottom-0 pb-[env(safe-area-inset-bottom,0px)] z-[120] w-screen overflow-hidden bg-slate-950 text-white flex flex-col"
+        >
+          <div className="px-3 sm:px-5 py-3 bg-[#0B1F3A] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-[#C59B27] text-[#0B1F3A] flex items-center justify-center shrink-0">
+                <ScanLine className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-white truncate">
+                  {activeScannerSubject?.name || 'المادة'} · {activeExam?.name || 'الامتحان'}
+                </p>
+                <p className="text-[11px] text-slate-300 truncate">
+                  {resolvedStudent
+                    ? 'أدخل الدرجة ثم اضغط «حفظ (جاهزة للنشر)»'
+                    : 'وجّه الكاميرا نحو باركود دفتر الطالب'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {availableCameras.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = availableCameras.findIndex((c) => c.id === selectedCameraId);
+                    const nextCam = availableCameras[(idx + 1) % availableCameras.length];
+                    if (nextCam) void startCamera(nextCam.id);
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <SwitchCamera className="w-4 h-4 text-[#C59B27]" />
+                  <span className="hidden sm:inline">تبديل الكاميرا</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void stopCamera(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>إغلاق</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="relative flex-1 bg-black overflow-hidden flex items-center justify-center">
+            <div id={readerElementId} className="w-full h-full" />
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 p-4">
+              <div
+                className={`w-60 h-60 sm:w-72 sm:h-72 rounded-2xl border-2 relative shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] ${
+                  resolvedStudent ? 'border-emerald-400' : 'border-[#C59B27]'
+                }`}
+              >
+                <span className="absolute -top-1 -right-1 w-7 h-7 border-t-4 border-r-4 border-[#C59B27] rounded-tr-lg" />
+                <span className="absolute -top-1 -left-1 w-7 h-7 border-t-4 border-l-4 border-[#C59B27] rounded-tl-lg" />
+                <span className="absolute -bottom-1 -right-1 w-7 h-7 border-b-4 border-r-4 border-[#C59B27] rounded-br-lg" />
+                <span className="absolute -bottom-1 -left-1 w-7 h-7 border-b-4 border-l-4 border-[#C59B27] rounded-bl-lg" />
+              </div>
+              {cameraStarting && (
+                <span className="px-3 py-1.5 rounded-lg bg-slate-900/90 text-xs font-bold text-amber-200">
+                  جاري تشغيل الكاميرا...
+                </span>
+              )}
+            </div>
+
+            {error && (
+              <div className="absolute top-3 inset-x-3 sm:inset-x-auto sm:max-w-lg sm:left-1/2 sm:-translate-x-1/2 p-3 rounded-xl bg-red-950/95 border border-red-400/50 text-red-100 text-xs font-semibold text-center">
+                {error}
+              </div>
+            )}
+
+            {notice && !error && (
+              <div className="absolute top-3 inset-x-3 sm:inset-x-auto sm:max-w-lg sm:left-1/2 sm:-translate-x-1/2 p-2.5 rounded-xl bg-emerald-950/90 border border-emerald-400/40 text-emerald-100 text-xs font-bold flex items-center justify-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="truncate">{notice}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-slate-900 border-t border-white/15 px-4 py-3.5 shrink-0">
+            {!resolvedStudent ? (
+              <p className="max-w-2xl mx-auto text-center text-xs text-slate-300">
+                بانتظار قراءة رمز QR من دفتر الطالب...
+              </p>
+            ) : (
+              <form
+                onSubmit={handleSaveScanGrade}
+                className="max-w-3xl mx-auto flex flex-col sm:flex-row sm:items-center gap-3"
+              >
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm sm:text-base font-extrabold text-white truncate">
+                    {resolvedStudent.fullName}
+                  </p>
+                  <p className="text-xs font-bold text-[#C59B27] mt-0.5">
+                    {resolvedStudent.className} · شعبة {resolvedStudent.sectionName} ·{' '}
+                    {activeScannerSubject?.name || 'المادة'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={overlayScoreFieldRef}
+                    aria-label="الدرجة"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    enterKeyHint="done"
+                    required
+                    value={scoreInput}
+                    onChange={(e) => setScoreInput(e.target.value)}
+                    placeholder={`0-${activeScannerSubject?.maxScore ?? 100}`}
+                    className="min-h-[48px] w-28 px-3 py-2 text-xl font-extrabold text-center rounded-xl bg-white text-[#0B1F3A] border-2 border-[#C59B27] tabular-nums focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingScan || !scoreInput.trim()}
+                    className="min-h-[48px] inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold rounded-xl cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{savingScan ? 'جاري الحفظ...' : 'حفظ (جاهزة للنشر)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingScan}
+                    onClick={() => clearPendingStudentSelection(true)}
+                    className="min-h-[48px] inline-flex items-center gap-1 px-3 py-2 bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-bold rounded-xl cursor-pointer disabled:opacity-50"
+                  >
+                    <X className="w-4 h-4" />
+                    <span>إلغاء</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 2: SIMPLIFIED CAMERA QR SCANNER + NATIONAL ID ENTRY ONLY      */}
+      {/* ===================================================================== */}
+      {subTab === 'scanner' && controlExams.length > 0 && (
+        <div className="max-w-2xl mx-auto space-y-4">
+          <div className="ui-panel space-y-4">
+            {/* Step 1: Exam & Subject selection only */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="scan-exam"
+                  className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200 mb-1"
+                >
+                  الامتحان
+                </label>
+                <select
+                  id="scan-exam"
+                  value={examId}
+                  onChange={(e) => setExamId(e.target.value)}
+                  className="w-full"
+                >
+                  {controlExams.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="scan-subject"
+                  className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200 mb-1"
+                >
+                  المادة الامتحانية
+                </label>
+                <select
+                  id="scan-subject"
+                  value={scannerSubjectId}
+                  onChange={(e) => setScannerSubjectId(e.target.value)}
+                  className="w-full"
+                >
+                  {uniqueActiveSubjects.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Option 1: Big simple Camera Scan button */}
+            <button
+              type="button"
+              disabled={cameraStarting || !examId || !scannerSubjectId}
+              onClick={() => void startCamera()}
+              className="w-full min-h-[52px] inline-flex items-center justify-center gap-2.5 px-5 py-3 rounded-xl bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-sm sm:text-base font-extrabold cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <Camera className="w-5 h-5 text-[#E3B946]" />
+              <span>{cameraStarting ? 'جاري فتح الكاميرا...' : 'الرصد باستخدام الكاميرا'}</span>
+            </button>
+
+            <div className="flex items-center gap-3 text-[11px] font-bold text-slate-400">
+              <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
+              <span>أو</span>
+              <div className="flex-1 border-t border-slate-200 dark:border-slate-800" />
+            </div>
+
+            {/* Option 2: Simplified National ID lookup */}
+            <form onSubmit={handleNationalIdLookup} className="space-y-2">
+              <label
+                htmlFor="ctrl-national-id"
+                className="flex items-center gap-1.5 text-xs font-bold text-[#0B1F3A] dark:text-slate-200"
+              >
+                <IdCard className="w-4 h-4 text-[#1E4E8C] dark:text-[#E3B946]" />
+                <span>الرصد باستخدام رقم الهوية الوطنية</span>
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="ctrl-national-id"
+                  ref={nationalIdFieldRef}
+                  type="text"
+                  inputMode="numeric"
+                  dir="ltr"
+                  value={nationalIdInput}
+                  onChange={(e) => setNationalIdInput(e.target.value)}
+                  placeholder="أدخل رقم الهوية الوطنية..."
+                  className="h-[42px] flex-1 px-3 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono font-bold text-center tabular-nums"
+                />
+                <button
+                  type="submit"
+                  disabled={resolvingStudent || !nationalIdInput.trim()}
+                  className="h-[42px] px-5 rounded-lg bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {resolvingStudent ? 'جاري البحث...' : 'بحث'}
+                </button>
+              </div>
+            </form>
+
+            {/* Score Entry Card (shown once student is resolved via camera or National ID) */}
+            {resolvedStudent && (
+              <form
+                onSubmit={handleSaveScanGrade}
+                className="p-4 rounded-xl border-2 border-[#1E4E8C]/30 bg-slate-50 dark:bg-slate-800/60 space-y-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-display text-base font-extrabold text-[#0B1F3A] dark:text-white">
+                      {resolvedStudent.fullName}
+                    </p>
+                    <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-0.5">
+                      {resolvedStudent.className} · شعبة {resolvedStudent.sectionName} ·{' '}
+                      {activeScannerSubject?.name || 'المادة'} ({activeExam?.name || ''})
+                    </p>
+                  </div>
+                  {resolvedExistingScore && (
+                    <span className="px-2 py-0.5 rounded border border-sky-200 bg-sky-50 text-sky-900 text-[11px] font-bold tabular-nums shrink-0">
+                      السابقة: {resolvedExistingScore.score}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <input
+                    ref={scoreFieldRef}
+                    aria-label="الدرجة"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    required
+                    value={scoreInput}
+                    onChange={(e) => setScoreInput(e.target.value)}
+                    placeholder={`0-${activeScannerSubject?.maxScore ?? 100}`}
+                    className="h-[48px] w-32 px-3 text-xl font-extrabold text-center rounded-lg border-2 border-[#1E4E8C] bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white tabular-nums focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingScan || !scoreInput.trim()}
+                    className="h-[48px] flex-1 min-w-[170px] inline-flex items-center justify-center gap-2 px-4 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-extrabold rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{savingScan ? 'جاري الحفظ...' : 'حفظ الدرجة (جاهزة للنشر)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingScan}
+                    onClick={() => clearPendingStudentSelection(true)}
+                    className="h-[48px] px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <p className="text-[11px] font-semibold text-center text-slate-500 dark:text-slate-400">
+              جميع الدرجات تُحفظ مباشرة بحالة «جاهزة للنشر» وتظهر تلقائياً في تبويب قائمة الدرجات المرصودة.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUB-TAB 3: 4x5 PRINTABLE QR CARDS                                     */}
       {/* ===================================================================== */}
       {subTab === 'cards' && (
-        <div className="space-y-5">
-          <div className="no-print bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+        <div className="space-y-4">
+          <div className="no-print ui-panel space-y-3">
+            <div className="flex items-center gap-2.5 border-b border-slate-100 pb-2.5">
               <SectionIconBadge icon={QrCode} tone="navy" size="sm" />
               <div>
                 <h3 className="font-display text-sm sm:text-base font-bold text-[#0B1F3A]">
@@ -1022,126 +1793,121 @@ export function ControlTab({
                 </p>
               </div>
             </div>
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <div className="flex flex-wrap items-end gap-3">
-                <div>
-                  <label htmlFor="ctrl-class" className="block text-xs font-bold text-slate-600 mb-1">
-                    الصف الدراسي
-                  </label>
-                  <select
-                    id="ctrl-class"
-                    value={classId}
-                    onChange={(e) => {
-                      setClassId(e.target.value);
-                      setSectionId('all');
-                    }}
-                    className="min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-                  >
-                    <option value="">كل الصفوف</option>
-                    {classes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
 
-                <div>
-                  <label htmlFor="ctrl-section" className="block text-xs font-bold text-slate-600 mb-1">
-                    الشعبة
-                  </label>
-                  <select
-                    id="ctrl-section"
-                    value={sectionId}
-                    onChange={(e) => setSectionId(e.target.value)}
-                    className="min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-                  >
-                    <option value="all">جميع الشعب</option>
-                    {classSections.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.className} — شعبة {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <ActionMenu
-                  label={
-                    exportMode === 'print'
-                      ? 'جاري تجهيز الطباعة...'
-                      : exportMode === 'pdf'
-                        ? 'جاري إنشاء PDF...'
-                        : exportMode === 'word'
-                          ? 'جاري إنشاء Word...'
-                          : exportMode === 'png'
-                            ? 'جاري حفظ الصور...'
-                            : 'أوامر طباعة الباركود (4×5)'
-                  }
-                  icon={QrCode}
-                  variant="navy"
-                  disabled={exportMode !== null}
-                  items={[
-                    {
-                      id: 'print',
-                      label: 'طباعة A4 مباشرة كصورة (20 بطاقة / صفحة)',
-                      description: 'طباعة مطابقة تماماً لشبكة 4×5',
-                      icon: Printer,
-                      disabled: cards.length === 0,
-                      tone: 'primary',
-                      onClick: () => void handlePrintQrAsImages(),
-                    },
-                    {
-                      id: 'pdf',
-                      label: 'تنزيل PDF للبطاقات (4×5 كصور)',
-                      description: 'ملف PDF يحتوي على كل صفحة 4×5 كصورة عالية الدقة',
-                      icon: FileText,
-                      disabled: cards.length === 0,
-                      onClick: () => void handleExportQrPdf(),
-                    },
-                    {
-                      id: 'word',
-                      label: 'تنزيل Word (.docx) للبطاقات (4×5 كصور)',
-                      description: 'ملف وورد يحتوي على صفحات 4×5 مرتبة للطباعة والقص',
-                      icon: FileText,
-                      disabled: cards.length === 0,
-                      onClick: () => void handleExportQrWord(),
-                    },
-                    {
-                      id: 'png',
-                      label: 'حفظ صفحات الباركود كصور عادية (PNG)',
-                      description: 'تنزيل كل ورقة 20 بطاقة كصورة مستقلة',
-                      icon: ImageDown,
-                      disabled: cards.length === 0,
-                      tone: 'emerald',
-                      onClick: () => void handleExportQrPng(),
-                    },
-                    {
-                      id: 'refresh',
-                      label: 'تحديث قائمة البطاقات',
-                      icon: RefreshCw,
-                      dividerBefore: true,
-                      onClick: loadCards,
-                    },
-                  ]}
-                />
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label htmlFor="ctrl-class" className="block text-xs font-bold text-slate-600 mb-1">
+                  الصف الدراسي
+                </label>
+                <select
+                  id="ctrl-class"
+                  value={cardsClassId}
+                  onChange={(e) => {
+                    setCardsClassId(e.target.value);
+                    setCardsSectionId('all');
+                  }}
+                >
+                  <option value="">كل الصفوف</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <div className="no-print hidden" />
+              <div>
+                <label htmlFor="ctrl-section" className="block text-xs font-bold text-slate-600 mb-1">
+                  الشعبة
+                </label>
+                <select
+                  id="ctrl-section"
+                  value={cardsSectionId}
+                  onChange={(e) => setCardsSectionId(e.target.value)}
+                >
+                  <option value="all">جميع الشعب</option>
+                  {cardsClassSections.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.className} — شعبة {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <ActionMenu
+                label={
+                  exportMode === 'print'
+                    ? 'جاري تجهيز الطباعة...'
+                    : exportMode === 'pdf'
+                      ? 'جاري إنشاء PDF...'
+                      : exportMode === 'word'
+                        ? 'جاري إنشاء Word...'
+                        : exportMode === 'png'
+                          ? 'جاري حفظ الصور...'
+                          : 'أوامر طباعة الباركود (4×5)'
+                }
+                icon={QrCode}
+                variant="navy"
+                disabled={exportMode !== null}
+                items={[
+                  {
+                    id: 'print',
+                    label: 'طباعة A4 مباشرة كصورة (20 بطاقة / صفحة)',
+                    description: 'طباعة مطابقة تماماً لشبكة 4×5',
+                    icon: Printer,
+                    disabled: cards.length === 0,
+                    tone: 'primary',
+                    onClick: () => void handlePrintQrAsImages(),
+                  },
+                  {
+                    id: 'pdf',
+                    label: 'تنزيل PDF للبطاقات (4×5 كصور)',
+                    description: 'ملف PDF يحتوي على كل صفحة 4×5 كصورة عالية الدقة',
+                    icon: FileText,
+                    disabled: cards.length === 0,
+                    onClick: () => void handleExportQrPdf(),
+                  },
+                  {
+                    id: 'word',
+                    label: 'تنزيل Word (.docx) للبطاقات (4×5 كصور)',
+                    description: 'ملف وورد يحتوي على صفحات 4×5 مرتبة للطباعة والقص',
+                    icon: FileText,
+                    disabled: cards.length === 0,
+                    onClick: () => void handleExportQrWord(),
+                  },
+                  {
+                    id: 'png',
+                    label: 'حفظ صفحات الباركود كصور عادية (PNG)',
+                    description: 'تنزيل كل ورقة 20 بطاقة كصورة مستقلة',
+                    icon: ImageDown,
+                    disabled: cards.length === 0,
+                    tone: 'emerald',
+                    onClick: () => void handleExportQrPng(),
+                  },
+                  {
+                    id: 'refresh',
+                    label: 'تحديث قائمة البطاقات',
+                    icon: RefreshCw,
+                    dividerBefore: true,
+                    onClick: loadCards,
+                  },
+                ]}
+              />
             </div>
           </div>
 
           {loadingCards ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+            <div className="ui-panel p-8 text-center text-sm text-slate-500">
               جاري توليد رموز الباركود لبطاقات الكونترول...
             </div>
           ) : cards.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+            <div className="ui-panel p-8 text-center text-sm text-slate-500">
               لا يوجد طلاب نشطون في هذا النطاق.
             </div>
           ) : (
             <div className="space-y-4">
               {groupedCardsSummary.length > 0 && (
-                <div className="no-print bg-white border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center gap-2 text-xs">
+                <div className="no-print ui-panel flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-bold text-[#0B1F3A]">التقسيم التلقائي حسب الصف والشعبة:</span>
                   {groupedCardsSummary.map((grp) => {
                     const theme = getClassColorTheme(grp.className);
@@ -1225,710 +1991,6 @@ export function ControlTab({
               </div>
             </div>
           )}
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* FULLSCREEN CAMERA QR SCANNER OVERLAY + LOCKED EXPLICIT GRADE SAVE      */}
-      {/* ===================================================================== */}
-      {fullscreenScannerOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="الماسح الضوئي بملء الشاشة"
-          className="no-print fixed top-0 inset-x-0 bottom-0 pb-[env(safe-area-inset-bottom,0px))] z-[120] w-screen overflow-hidden bg-slate-950 text-white flex flex-col"
-        >
-          {/* Top Bar */}
-          <div className="px-3 sm:px-5 py-3 bg-[#0B1F3A] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[#C59B27] text-[#0B1F3A] flex items-center justify-center shrink-0">
-                <ScanLine className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-extrabold text-white truncate">
-                  {activeSubject?.name || 'المادة'} · {activeExam?.name || 'الامتحان'}
-                </p>
-                <p className="text-[11px] text-slate-300 truncate">
-                  {resolvedStudent
-                    ? 'تم قفل المسح على هذا الطالب حتى تضغط «حفظ (جاهزة للنشر)» أو «إلغاء»'
-                    : 'وجّه مربع القراءة على باركود الدفتر لفتح حقل إدخال الدرجة'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {availableCameras.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const currentIdx = availableCameras.findIndex((c) => c.id === selectedCameraId);
-                    const nextCam = availableCameras[(currentIdx + 1) % availableCameras.length];
-                    if (nextCam) void startCamera(nextCam.id);
-                  }}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg cursor-pointer"
-                >
-                  <SwitchCamera className="w-4 h-4 text-[#C59B27]" />
-                  <span className="hidden sm:inline">تبديل العدسة</span>
-                </button>
-              )}
-
-              <label className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-lg cursor-pointer">
-                <Upload className="w-4 h-4 text-[#C59B27]" />
-                <span>صورة QR</span>
-                <input
-                  ref={overlayFileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleScanQrFile}
-                  className="hidden"
-                />
-              </label>
-
-              <button
-                type="button"
-                onClick={() => void stopCamera(true)}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-                <span>إغلاق</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Center Camera Feed & Reading Box */}
-          <div className="relative flex-1 bg-black overflow-hidden flex items-center justify-center">
-            {/* Keep Html5Qrcode mount node strictly empty of React children */}
-            <div id={readerElementId} className="w-full h-full" />
-
-            {/* Crisp Visual Scanning Reticle Overlay */}
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 p-4">
-              <div
-                className={`w-60 h-60 sm:w-72 sm:h-72 rounded-2xl border-2 relative shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] ${
-                  resolvedStudent ? 'border-emerald-400' : 'border-[#C59B27]'
-                }`}
-              >
-                <span className="absolute -top-1 -right-1 w-7 h-7 border-t-4 border-r-4 border-[#C59B27] rounded-tr-lg" />
-                <span className="absolute -top-1 -left-1 w-7 h-7 border-t-4 border-l-4 border-[#C59B27] rounded-tl-lg" />
-                <span className="absolute -bottom-1 -right-1 w-7 h-7 border-b-4 border-r-4 border-[#C59B27] rounded-br-lg" />
-                <span className="absolute -bottom-1 -left-1 w-7 h-7 border-b-4 border-l-4 border-[#C59B27] rounded-bl-lg" />
-              </div>
-              {cameraStarting && (
-                <span className="px-3 py-1.5 rounded-lg bg-slate-900/90 text-xs font-bold text-amber-200">
-                  جاري تهيئة الكاميرا...
-                </span>
-              )}
-              {resolvedStudent && (
-                <span className="px-3.5 py-1.5 rounded-lg bg-emerald-950/90 border border-emerald-400/50 text-xs font-bold text-emerald-100">
-                  تم قراءة الدفتر وتثبيت الطالب — أدخل الدرجة بالأسفل ثم اضغط الحفظ
-                </span>
-              )}
-            </div>
-
-            {error && (
-              <div className="absolute top-3 inset-x-3 sm:inset-x-auto sm:max-w-lg sm:left-1/2 sm:-translate-x-1/2 p-3 rounded-xl bg-red-950/95 border border-red-400/50 text-red-100 text-xs font-semibold text-center">
-                {error}
-              </div>
-            )}
-
-            {notice && !error && (
-              <div className="absolute top-3 inset-x-3 sm:inset-x-auto sm:max-w-lg sm:left-1/2 sm:-translate-x-1/2 p-2.5 rounded-xl bg-emerald-950/90 border border-emerald-400/40 text-emerald-100 text-xs font-bold flex items-center justify-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span className="truncate">{notice}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Bottom Score Entry Bar inside Fullscreen Camera */}
-          <div className="bg-slate-900 border-t border-white/15 px-4 py-3.5 shrink-0">
-            {!resolvedStudent ? (
-              <div className="max-w-2xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-                <span>بانتظار قراءة رمز QR من الدفتر لعرض بيانات الطالب وحقل الدرجة (بدون حفظ تلقائي)...</span>
-              </div>
-            ) : (
-              <form
-                onSubmit={handleSaveScanGrade}
-                className="max-w-3xl mx-auto flex flex-col sm:flex-row sm:items-center gap-3"
-              >
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm sm:text-base font-extrabold text-white truncate">
-                    {resolvedStudent.fullName}
-                  </p>
-                  <p className="text-xs font-bold text-[#C59B27] mt-0.5">
-                    {resolvedStudent.className} · شعبة {resolvedStudent.sectionName} · {activeSubject?.name || 'المادة'} ·{' '}
-                    <span className="font-mono text-slate-300">{resolvedStudent.inquiryCode}</span>
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    ref={overlayScoreFieldRef}
-                    aria-label="الدرجة السريعة"
-                    type="text"
-                    inputMode="decimal"
-                    dir="ltr"
-                    enterKeyHint="done"
-                    required
-                    value={scoreInput}
-                    onChange={(e) => setScoreInput(e.target.value)}
-                    placeholder={`0-${activeSubject?.maxScore ?? 100}`}
-                    className="min-h-[48px] w-28 px-3 py-2 text-xl font-extrabold text-center rounded-xl bg-white text-[#0B1F3A] border-2 border-[#C59B27] tabular-nums focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={savingScan}
-                    className="min-h-[48px] inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold rounded-xl cursor-pointer disabled:opacity-50"
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{savingScan ? 'جاري الحفظ...' : 'حفظ (جاهزة للنشر)'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingScan}
-                    onClick={() => clearPendingStudentSelection(true)}
-                    className="min-h-[48px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-bold rounded-xl cursor-pointer disabled:opacity-50"
-                  >
-                    <X className="w-4 h-4" />
-                    <span>إلغاء</span>
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* SUB-TAB 2: CAMERA QR SCANNER + EXPLICIT SAVE + PERSISTED LOG + PUBLISH */}
-      {/* ===================================================================== */}
-      {subTab === 'scanner' && (
-        <div className="space-y-5">
-          {/* Live Scope Status KPIs */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-              <p className="text-[11px] font-bold text-slate-500">إجمالي طلبة النطاق</p>
-              <p className="font-display text-xl font-extrabold text-[#0B1F3A] tabular-nums mt-1">
-                {scopeStats.totalStudents}
-              </p>
-            </div>
-            <div className="bg-sky-50/80 border border-sky-200 rounded-xl p-3.5">
-              <p className="text-[11px] font-bold text-sky-800">جاهزة للنشر (بانتظار الاعتماد)</p>
-              <p className="font-display text-xl font-extrabold text-sky-950 tabular-nums mt-1">
-                {scopeStats.readyCount}
-              </p>
-            </div>
-            <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-3.5">
-              <p className="text-[11px] font-bold text-emerald-800">منشورة للطلبة</p>
-              <p className="font-display text-xl font-extrabold text-emerald-950 tabular-nums mt-1">
-                {scopeStats.publishedCount}
-              </p>
-            </div>
-            <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3.5">
-              <p className="text-[11px] font-bold text-amber-800">بانتظار الرصد</p>
-              <p className="font-display text-xl font-extrabold text-amber-950 tabular-nums mt-1">
-                {scopeStats.ungradedCount}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {/* Left Column: Scope + QR Camera/Image + Manual Search */}
-            <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-              <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
-                <SectionIconBadge icon={ScanLine} tone="blue" size="sm" />
-                <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                  1) تحديد النطاق وقراءة باركود الدفتر
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="scan-class" className="block text-xs font-bold text-slate-600 mb-1">
-                    الصف الدراسي
-                  </label>
-                  <select
-                    id="scan-class"
-                    value={scannerClassId}
-                    onChange={(e) => setScannerClassId(e.target.value)}
-                    className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-                  >
-                    <option value="">كل الصفوف</option>
-                    {classes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="scan-exam" className="block text-xs font-bold text-slate-600 mb-1">
-                    الامتحان المستهدف
-                  </label>
-                  <select
-                    id="scan-exam"
-                    value={examId}
-                    onChange={(e) => setExamId(e.target.value)}
-                    className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-                  >
-                    {exams.map((ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="scan-subject" className="block text-xs font-bold text-slate-600 mb-1">
-                    المادة الدراسية
-                  </label>
-                  <select
-                    id="scan-subject"
-                    value={subjectId}
-                    onChange={(e) => setSubjectId(e.target.value)}
-                    className="min-h-[44px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-                  >
-                    {scopedSubjects.map((sub) => (
-                      <option key={sub.id} value={sub.id}>
-                        {sub.name} (من {sub.maxScore})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Camera Controls */}
-              <div className="space-y-3 pt-2 border-t border-slate-100">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-700">قارئ الكاميرا والباركود:</span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label
-                      title="مسح رمز QR من صورة محفوظة على الجهاز"
-                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold rounded-lg cursor-pointer"
-                    >
-                      <Upload className="w-4 h-4 text-[#1E4E8C]" />
-                      <span>مسح صورة QR</span>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleScanQrFile}
-                        className="hidden"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={cameraStarting}
-                      onClick={() => void startCamera()}
-                      className="group min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-                    >
-                      <Camera className="w-4 h-4 text-[#C59B27] transition-transform duration-200 group-hover:scale-110" />
-                      <span>{cameraStarting ? 'جاري فتح الكاميرا...' : 'فتح الكاميرا بملء الشاشة'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div id="qr-file-scratchpad" className="hidden" />
-
-                {!fullscreenScannerOpen && (
-                  <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-4 text-center text-xs text-slate-600 leading-relaxed">
-                    عند قراءة باركود الدفتر يظهر اسم الطالب وحقل إدخال الدرجة؛ ويتم التثبيت ومنع الحفظ التلقائي حتى يضغط المسؤول على زر <strong className="text-[#0B1F3A]">حفظ الدرجة (جاهزة للنشر)</strong>.
-                  </div>
-                )}
-              </div>
-
-              {/* Manual, Live Autocomplete, or USB Barcode Input */}
-              <form onSubmit={handleManualResolve} className="space-y-2.5 pt-2 border-t border-slate-100">
-                <label htmlFor="ctrl-manual-code" className="block text-xs font-bold text-slate-700">
-                  البحث برقم الهوية / الاسم أو قارئ الباركود (USB):
-                </label>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      id="ctrl-manual-code"
-                      ref={manualInputRef}
-                      type="text"
-                      value={manualInput}
-                      onChange={(e) => setManualInput(e.target.value)}
-                      placeholder="اكتب رقم الهوية أو اسم الطالب..."
-                      className="min-h-[44px] w-full pr-9 pl-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] focus:outline-none"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={resolvingStudent || !manualInput.trim()}
-                    className="min-h-[44px] px-4 py-2 bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-xs font-bold rounded-lg cursor-pointer shrink-0 disabled:opacity-50"
-                  >
-                    {resolvingStudent ? 'جاري البحث...' : 'تحديد الطالب'}
-                  </button>
-                </div>
-
-                {liveMatchedStudents.length > 0 && (
-                  <div className="border border-slate-200 rounded-lg bg-slate-50 divide-y divide-slate-200 overflow-hidden">
-                    {liveMatchedStudents.map((st) => (
-                      <button
-                        key={st.studentId}
-                        type="button"
-                        onClick={() => {
-                          setManualInput(st.inquiryCode);
-                          void resolvePayload(st.inquiryCode);
-                        }}
-                        className="w-full px-3 py-2 text-right flex items-center justify-between gap-2 hover:bg-blue-50/70 transition-colors cursor-pointer text-xs"
-                      >
-                        <span className="font-bold text-[#0B1F3A] truncate">{st.fullName}</span>
-                        <span className="text-[11px] text-slate-600 shrink-0 tabular-nums">
-                          {st.className} · شعبة {st.sectionName} ·{' '}
-                          <span className="font-mono font-bold text-[#1E4E8C]">{st.inquiryCode}</span>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </form>
-
-              {/* Quick Student Selector Grouped Automatically by Class & Section */}
-              {groupedQuickStudents.length > 0 && (
-                <details className="pt-2 border-t border-slate-100">
-                  <summary className="text-xs font-bold text-[#0B1F3A] cursor-pointer select-none py-1">
-                    اختيار سريع للطلبة (مقسمون حسب الصف والشعبة · {scopedStudentsForSearch.length})
-                  </summary>
-                  <div className="mt-2.5 max-h-64 overflow-y-auto space-y-2.5 pr-0.5">
-                    {groupedQuickStudents.map((grp) => {
-                      const theme = getClassColorTheme(grp.className);
-                      return (
-                        <div key={grp.key} className={`rounded-lg border ${theme.cardBorder} ${theme.cardBg} p-2 space-y-1.5`}>
-                          <div className="flex items-center justify-between text-[11px] font-extrabold text-[#0B1F3A]">
-                            <span>
-                              {grp.className} · شعبة {grp.sectionName}
-                            </span>
-                            <span className="tabular-nums opacity-75">{grp.items.length} طالب</span>
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {grp.items.map((st) => (
-                              <button
-                                key={st.studentId}
-                                type="button"
-                                onClick={() => void resolvePayload(st.inquiryCode)}
-                                className="px-2 py-1 rounded bg-white hover:bg-blue-50 border border-slate-200 text-[11px] font-bold text-[#0B1F3A] cursor-pointer transition-colors"
-                              >
-                                {st.fullName}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </details>
-              )}
-            </div>
-
-            {/* Right Column: Explicit Score Entry Form + Publish Control + Persisted List */}
-            <div className="lg:col-span-7 space-y-5">
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2.5">
-                    <SectionIconBadge icon={ClipboardCheck} tone="emerald" size="sm" />
-                    <div>
-                      <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                        2) إدخال الدرجة والاعتماد بالضغط على زر الحفظ
-                      </h3>
-                      <p className="text-[11px] text-slate-500">
-                        تبقى الدرجة مؤقتة أمام المسؤول ولا تُسجل في النظام حتى الضغط على «حفظ الدرجة (جاهزة للنشر)».
-                      </p>
-                    </div>
-                  </div>
-                  {resolvedStudent && (
-                    <button
-                      type="button"
-                      disabled={savingScan}
-                      onClick={() => clearPendingStudentSelection(true)}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      <span>إلغاء / طالب آخر</span>
-                    </button>
-                  )}
-                </div>
-
-                {!resolvedStudent ? (
-                  <div className="p-8 border border-dashed border-slate-200 rounded-xl text-center text-sm text-slate-500">
-                    بانتظار قراءة باركود الدفتر أو اختيار الطالب لفتح مربع الدرجة...
-                  </div>
-                ) : (
-                  <form onSubmit={handleSaveScanGrade} className="space-y-4">
-                    <div
-                      className={`p-4 rounded-xl border ${
-                        getClassColorTheme(resolvedStudent.className || '').cardBg
-                      } ${getClassColorTheme(resolvedStudent.className || '').cardBorder}`}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <p className="text-xs font-bold text-slate-600">الطالب المحدد حالياً:</p>
-                          <p className="font-display text-lg font-extrabold text-[#0B1F3A] mt-0.5">
-                            {resolvedStudent.fullName}
-                          </p>
-                          <p className="text-xs font-bold text-slate-800 mt-1">
-                            الصف: {resolvedStudent.className} · الشعبة: {resolvedStudent.sectionName} · الهوية:{' '}
-                            <span className="font-mono text-[#1E4E8C]">{resolvedStudent.inquiryCode}</span>
-                          </p>
-                        </div>
-                        {resolvedExistingStatus && (
-                          <span
-                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold border ${
-                              resolvedExistingStatus === 'published'
-                                ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                : 'bg-sky-100 text-sky-900 border-sky-300'
-                            }`}
-                          >
-                            {resolvedExistingStatus === 'published'
-                              ? 'منشورة مسبقاً — سيتحوّل حفظها إلى جاهزة للنشر'
-                              : 'درجة محفوظة مسبقاً'}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label htmlFor="ctrl-score" className="block text-xs font-bold text-slate-700 mb-1">
-                          الدرجة ({activeSubject?.name || 'المادة'} · من {activeSubject?.maxScore ?? 100})
-                        </label>
-                        <input
-                          id="ctrl-score"
-                          ref={scoreFieldRef}
-                          type="text"
-                          inputMode="decimal"
-                          dir="ltr"
-                          required
-                          value={scoreInput}
-                          onChange={(e) => setScoreInput(e.target.value)}
-                          placeholder={`0-${activeSubject?.maxScore ?? 100}`}
-                          className="min-h-[54px] w-full px-3 py-2 text-2xl font-extrabold text-center rounded-lg border-2 border-[#1E4E8C] tabular-nums focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="ctrl-notes" className="block text-xs font-bold text-slate-700 mb-1">
-                          ملاحظات الكونترول (اختياري)
-                        </label>
-                        <input
-                          id="ctrl-notes"
-                          type="text"
-                          value={notesInput}
-                          onChange={(e) => setNotesInput(e.target.value)}
-                          placeholder="أي ملاحظة على الدفتر..."
-                          className="min-h-[48px] w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                      <span className="text-xs font-bold text-sky-900 bg-sky-50 border border-sky-200 px-3 py-1.5 rounded-lg">
-                        الحالة عند الضغط على الحفظ: جاهزة للنشر
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={savingScan}
-                          onClick={() => clearPendingStudentSelection(true)}
-                          className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-                        >
-                          <X className="w-4 h-4" />
-                          <span>إلغاء</span>
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={savingScan || !scoreInput.trim()}
-                          className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-sm font-bold rounded-lg cursor-pointer disabled:opacity-50"
-                        >
-                          <Save className="w-4 h-4 text-[#C59B27]" />
-                          <span>{savingScan ? 'جاري الحفظ...' : 'حفظ الدرجة (جاهزة للنشر)'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </form>
-                )}
-              </div>
-
-              {/* Direct Control Publish Panel */}
-              {canPublish && (
-                <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <SectionIconBadge icon={Send} tone="emerald" size="sm" />
-                    <div className="space-y-0.5">
-                      <h4 className="font-display text-sm font-bold text-[#0B1F3A]">
-                        اعتماد ونشر الدرجات الجاهزة للطلبة
-                      </h4>
-                      <p className="text-xs text-slate-600">
-                        نشر درجات {activeSubject?.name || 'المادة'} ({activeExam?.name || 'الامتحان'}) ليتمكن الطلبة وأولياء الأمور من عرضها.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {scopeStats.readyCount > 0 && (
-                      <button
-                        type="button"
-                        disabled={publishingControl}
-                        onClick={() => void handlePublishControlGrades(true)}
-                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>نشر الدرجات الجاهزة ({scopeStats.readyCount})</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={publishingControl || !examId}
-                      onClick={() => void handlePublishControlGrades(false)}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{publishingControl ? 'جاري النشر...' : 'اعتماد النشر الكامل للمادة'}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Persisted Control Grades Grouped by Class & Section */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2.5">
-                    <SectionIconBadge icon={Layers} tone="indigo" size="sm" />
-                    <div>
-                      <h4 className="font-display text-sm font-bold text-[#0B1F3A]">
-                        سجل الدرجات المحفوظة في الكونترول ({mergedControlGrades.length})
-                      </h4>
-                      <p className="text-[11px] text-slate-500">
-                        محفوظة مباشرة في قاعدة البيانات ومقسمة حسب الصف والشعبة.
-                      </p>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => void loadPersistedControlGrades()}
-                    disabled={loadingGrades}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${loadingGrades ? 'animate-spin' : ''}`} />
-                    <span>تحديث</span>
-                  </button>
-                </div>
-
-                {/* Filter & Search Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5 p-1 rounded-lg bg-slate-100">
-                    {(
-                      [
-                        { id: 'all', label: `الكل (${mergedControlGrades.length})` },
-                        { id: 'ready', label: `جاهزة للنشر (${scopeStats.readyCount})` },
-                        { id: 'published', label: `منشورة (${scopeStats.publishedCount})` },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setStatusFilter(f.id)}
-                        className={`px-3 py-1.5 text-xs font-bold rounded-md cursor-pointer transition-colors ${
-                          statusFilter === f.id
-                            ? 'bg-[#0B1F3A] text-white'
-                            : 'text-slate-600 hover:text-[#0B1F3A]'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="relative flex-1 min-w-[200px] max-w-xs">
-                    <Search className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={listSearchQuery}
-                      onChange={(e) => setListSearchQuery(e.target.value)}
-                      placeholder="تصفية القائمة بالاسم أو الهوية..."
-                      className="min-h-[38px] w-full pr-8 pl-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:border-[#1E4E8C] focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                {loadingGrades && mergedControlGrades.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-500">
-                    جاري تحميل سجل الدرجات المحفوظة...
-                  </div>
-                ) : groupedControlGrades.length === 0 ? (
-                  <div className="p-6 border border-dashed border-slate-200 rounded-xl text-center text-xs text-slate-500">
-                    لا توجد درجات محفوظة ضمن هذا النطاق أو التصفية الحالية.
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {groupedControlGrades.map((group) => {
-                      const theme = getClassColorTheme(group.className);
-                      return (
-                        <div key={group.key} className={`rounded-xl border ${theme.cardBorder} overflow-hidden`}>
-                          <div className={`px-3.5 py-2 border-b ${theme.cardBorder} ${theme.cardBg} flex items-center justify-between text-xs font-extrabold text-[#0B1F3A]`}>
-                            <span>
-                              {group.className} — شعبة {group.sectionName}
-                            </span>
-                            <span className="tabular-nums text-slate-600">{group.items.length} طالب</span>
-                          </div>
-                          <div className="divide-y divide-slate-100 bg-white">
-                            {group.items.map((sc) => (
-                              <div key={sc.id} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                                <div className="space-y-0.5 min-w-0">
-                                  <div className="font-bold text-[#0B1F3A] flex flex-wrap items-center gap-1.5">
-                                    <span>{sc.fullName}</span>
-                                    <span className="text-[11px] font-mono text-slate-500">
-                                      ({sc.inquiryCode})
-                                    </span>
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
-                                    <span>
-                                      {sc.subjectName} — {sc.examName}
-                                    </span>
-                                    {sc.offlineQueued ? (
-                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">
-                                        محلياً بانتظار المزامنة
-                                      </span>
-                                    ) : sc.status === 'published' ? (
-                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold">
-                                        منشورة للطلبة
-                                      </span>
-                                    ) : (
-                                      <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 font-bold">
-                                        جاهزة للنشر
-                                      </span>
-                                    )}
-                                    {sc.notes && (
-                                      <span className="text-slate-600">· {sc.notes}</span>
-                                    )}
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-2.5 tabular-nums shrink-0">
-                                  <span className="px-3 py-1 rounded-md bg-slate-100 font-extrabold text-[#1E4E8C] text-base sm:text-lg tabular-nums">
-                                    {sc.score}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => void resolvePayload(sc.inquiryCode)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-blue-50 text-[#0B1F3A] font-bold cursor-pointer"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5 text-[#1E4E8C]" />
-                                    <span>تعديل</span>
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
         </div>
       )}
     </div>

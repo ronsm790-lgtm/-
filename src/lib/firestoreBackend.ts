@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { resolveFilenameFromContentDisposition } from './controlGrouping.ts';
 import {
+  isControlAllowedExamName,
   normalizeControlScoreInput,
   resolveSubjectForStudentClass,
 } from './controlRules.ts';
@@ -4037,6 +4038,9 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (!student || !student.isActive || !requestedSubject || !exam) {
       throw new ApiError('بيانات الطالب أو المادة أو الامتحان ناقصة.', 400);
     }
+    if (!isControlAllowedExamName(exam.name)) {
+      throw new ApiError('قسم الكنترول مخصص فقط لامتحانات نصف السنة والامتحانات النهائية.', 400);
+    }
 
     const clsObj = structure.classes.find((c) => c.id === student.classId) ?? null;
     if (
@@ -4067,6 +4071,21 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       throw new ApiError(check.error || 'الدرجة غير صالحة.', 400);
     }
 
+    let resolvedNotes = notes;
+    if (body.notes === undefined) {
+      const existingGrades = await listYearGradesFromFirestore(
+        yearObj.id,
+        new Map([[student.inquiryCode, student]])
+      );
+      const prev = existingGrades.find(
+        (x) =>
+          x.studentId === student.id &&
+          x.subjectId === requestedSubject.id &&
+          x.examId === exam.id
+      );
+      resolvedNotes = prev?.notes || '';
+    }
+
     await saveGradesBatchToFirestore({
       academicYearId: yearObj.id,
       subjectId: requestedSubject.id,
@@ -4079,7 +4098,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
           student,
           score: check.score,
           status: 'ready',
-          notes,
+          notes: resolvedNotes,
         },
       ],
     });
@@ -4132,6 +4151,8 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     assertPerm(admin, 'publishGrades');
     const examId = Number(body.examId);
     const subjectId = body.subjectId ? Number(body.subjectId) : null;
+    const rawSubjectName = typeof body.subjectName === 'string' ? body.subjectName.trim() : '';
+    const normSubjectName = rawSubjectName ? normalizeArabicText(rawSubjectName) : '';
     const classId = body.classId ? Number(body.classId) : null;
     const rawSec = String(body.sectionId ?? 'all').trim();
     const sectionId = rawSec && rawSec !== 'all' ? Number(rawSec) : null;
@@ -4143,6 +4164,9 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const yearObj = resolveYearFromStructure(structure, body.yearId);
     const exam = structure.exams.find((e) => e.id === examId);
     if (!exam) throw new ApiError('الامتحان غير موجود.', 404);
+    if (!isControlAllowedExamName(exam.name)) {
+      throw new ApiError('قسم الكنترول مخصص فقط لامتحانات نصف السنة والامتحانات النهائية.', 400);
+    }
 
     const students = (await listAllStudentsFromFirestore(structure)).filter(
       (s) =>
@@ -4162,6 +4186,10 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     for (const g of grades) {
       if (g.examId !== examId || g.score === null || g.status === 'published') continue;
       if (subjectId && g.subjectId !== subjectId) continue;
+      if (!subjectId && normSubjectName) {
+        const subName = subjById.get(g.subjectId)?.name || '';
+        if (normalizeArabicText(subName) !== normSubjectName) continue;
+      }
       if (filterStudentIds && !filterStudentIds.has(g.studentId)) continue;
       const st = studentById.get(g.studentId);
       if (!st) continue;
@@ -4183,14 +4211,20 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       });
     }
 
-    const subjectLabel = subjectId ? subjById.get(subjectId)?.name || 'المادة' : 'جميع المواد';
+    const subjectLabel = subjectId
+      ? subjById.get(subjectId)?.name || 'المادة'
+      : rawSubjectName || 'جميع المواد';
+    const classLabel = classId
+      ? structure.classes.find((c) => c.id === classId)?.name || 'الصف'
+      : 'كل الصفوف';
+
     if (publishedCount > 0) {
       await appendAuditLogToFirestore({
         actorUsername: admin.username,
         action: 'CONTROL_PUBLISH_GRADES',
         entityType: 'exam',
-        entityId: `${examId}:${subjectId ?? 'all'}`,
-        summary: `اعتماد نشر درجات الكونترول (${subjectLabel} — ${exam.name}): ${publishedCount} درجة`,
+        entityId: `${examId}:${classId ?? 'all'}:${subjectId ?? (rawSubjectName || 'all')}`,
+        summary: `اعتماد نشر درجات الكونترول (${subjectLabel} — ${classLabel} — ${exam.name}): ${publishedCount} درجة`,
       });
       await emitFirestoreSyncEvent({
         academicYearId: yearObj.id,
@@ -4203,7 +4237,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         ...(classId ? { classId } : {}),
         examId,
         ...(subjectId ? { subjectId } : {}),
-        summary: `تم اعتماد ونشر ${publishedCount} درجة من قسم الكونترول (${subjectLabel} — ${exam.name})`,
+        summary: `تم اعتماد ونشر ${publishedCount} درجة من قسم الكونترول (${subjectLabel} — ${classLabel} — ${exam.name})`,
       });
     }
 
@@ -4212,6 +4246,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       publishedCount,
       examName: exam.name,
       subjectName: subjectLabel,
+      className: classLabel,
     } as T;
   }
 

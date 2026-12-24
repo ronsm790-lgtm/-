@@ -1,9 +1,37 @@
 import {
+  compareArabicNames,
   isSubjectExcludedForClass,
   normalizeArabicIndicDigits,
   normalizeArabicText,
 } from './gradeRules.ts';
-import type { SchoolClass, Subject } from '../types/school.ts';
+import type { GradeStatus, SchoolClass, Subject } from '../types/school.ts';
+
+/**
+ * Returns true strictly for Control-managed official exams:
+ * Midyear (نصف السنة) and Final exams (الامتحان النهائي / الامتحانات النهائية / نهاية السنة).
+ * Excludes monthly exams, semester efforts, annual effort, and computed final-grade columns.
+ */
+export function isControlAllowedExamName(examName: string): boolean {
+  const norm = normalizeArabicText(examName || '');
+  if (!norm) return false;
+  const excludedNeedles = ['الدرجة النهائية', 'السعي', 'الشهر'].map(normalizeArabicText);
+  if (excludedNeedles.some((needle) => norm.includes(needle))) {
+    return false;
+  }
+  const allowedNeedles = [
+    'نصف السنة',
+    'الامتحان النهائي',
+    'امتحان نهائي',
+    'الامتحانات النهائية',
+    'نهاية السنة',
+    'آخر السنة',
+  ].map(normalizeArabicText);
+  return allowedNeedles.some((needle) => norm.includes(needle));
+}
+
+export function filterControlExams<T extends { name: string }>(exams: T[]): T[] {
+  return exams.filter((e) => isControlAllowedExamName(e.name));
+}
 
 export interface CameraScanGateInput {
   hasLockedStudent: boolean;
@@ -100,8 +128,10 @@ export function resolveSubjectForStudentClass(
 
 export interface ControlGradeEntryLike {
   studentId: number;
+  subjectId?: number;
   score: number | null;
-  status: 'draft' | 'in_review' | 'ready' | 'published';
+  status: GradeStatus;
+  notes?: string;
 }
 
 export interface ControlScopeStats {
@@ -139,3 +169,110 @@ export function computeControlScopeStats(
     ungradedCount,
   };
 }
+
+export interface UnifiedControlStudentLike {
+  studentId: number;
+  fullName: string;
+  inquiryCode: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+}
+
+export interface UnifiedControlCellGrade {
+  score: number;
+  status: GradeStatus;
+  notes: string;
+}
+
+export interface UnifiedControlStudentRow {
+  sequence: number;
+  student: UnifiedControlStudentLike;
+  gradesBySubjectId: Record<number, UnifiedControlCellGrade | undefined>;
+}
+
+export interface UnifiedControlRosterResult {
+  rows: UnifiedControlStudentRow[];
+  totalStudents: number;
+  gradedCells: number;
+  ungradedCells: number;
+  readyCount: number;
+  publishedCount: number;
+  draftCount: number;
+}
+
+/**
+ * Builds a single unified student list preserving exact alphabetical order (أ -> ي)
+ * regardless of whether a student has a recorded grade or not. Unrecorded cells remain
+ * undefined so the UI renders them blank with a soft light-red alert highlight.
+ */
+export function buildUnifiedControlClassRows(
+  students: UnifiedControlStudentLike[],
+  grades: Array<{
+    studentId: number;
+    subjectId: number;
+    score: number | null;
+    status: GradeStatus;
+    notes?: string;
+  }>,
+  visibleSubjects: Array<{ id: number }>
+): UnifiedControlRosterResult {
+  const orderedStudents = [...students].sort((a, b) => {
+    const secDiff = compareArabicNames(a.sectionName || '', b.sectionName || '');
+    if (secDiff !== 0) return secDiff;
+    return compareArabicNames(a.fullName, b.fullName);
+  });
+
+  const visibleSubjectIds = new Set(visibleSubjects.map((s) => s.id));
+  const gradeMap = new Map<string, UnifiedControlCellGrade>();
+
+  for (const g of grades) {
+    if (g.score === null || g.score === undefined) continue;
+    if (!visibleSubjectIds.has(g.subjectId)) continue;
+    gradeMap.set(`${g.studentId}:${g.subjectId}`, {
+      score: g.score,
+      status: g.status,
+      notes: g.notes || '',
+    });
+  }
+
+  let gradedCells = 0;
+  let ungradedCells = 0;
+  let readyCount = 0;
+  let publishedCount = 0;
+  let draftCount = 0;
+
+  const rows: UnifiedControlStudentRow[] = orderedStudents.map((student, idx) => {
+    const gradesBySubjectId: Record<number, UnifiedControlCellGrade | undefined> = {};
+    for (const sub of visibleSubjects) {
+      const cell = gradeMap.get(`${student.studentId}:${sub.id}`);
+      if (cell) {
+        gradesBySubjectId[sub.id] = cell;
+        gradedCells++;
+        if (cell.status === 'ready') readyCount++;
+        else if (cell.status === 'published') publishedCount++;
+        else draftCount++;
+      } else {
+        gradesBySubjectId[sub.id] = undefined;
+        ungradedCells++;
+      }
+    }
+    return {
+      sequence: idx + 1,
+      student,
+      gradesBySubjectId,
+    };
+  });
+
+  return {
+    rows,
+    totalStudents: rows.length,
+    gradedCells,
+    ungradedCells,
+    readyCount,
+    publishedCount,
+    draftCount,
+  };
+}
+

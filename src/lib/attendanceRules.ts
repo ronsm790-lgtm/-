@@ -795,3 +795,47 @@ export function validateDirectAttendanceImportRows(
   return { rows: results };
 }
 
+export interface StrictAttendanceScopeResult {
+  classId: string;
+  sectionId: string;
+  hasValidScope: boolean;
+}
+
+/**
+ * Resolves a concrete class + section scope for Attendance views.
+ * Never permits empty classId or sectionId='all'; always snaps to the first
+ * available class and its first section when the current selection is missing or invalid.
+ */
+export function resolveStrictAttendanceScope(
+  classes: Array<{ id: number }>,
+  sections: Array<{ id: number; classId: number }>,
+  currentClassId: string,
+  currentSectionId: string
+): StrictAttendanceScopeResult {
+  const validClass =
+    classes.find((c) => String(c.id) === String(currentClassId || '').trim()) ??
+    classes[0] ??
+    null;
+
+  if (!validClass) {
+    return { classId: '', sectionId: '', hasValidScope: false };
+  }
+
+  const classIdStr = String(validClass.id);
+  const classSections = sections.filter((s) => s.classId === validClass.id);
+  const rawSec = String(currentSectionId || '').trim();
+  const validSection =
+    rawSec && rawSec !== 'all'
+      ? classSections.find((s) => String(s.id) === rawSec) ?? classSections[0] ?? null
+      : classSections[0] ?? null;
+
+  if (!validSection) {
+    return { classId: classIdStr, sectionId: '', hasValidScope: false };
+  }
+
+  return {
+    classId: classIdStr,
+    sectionId: String(validSection.id),
+    hasValidScope: true,
+  };
+}

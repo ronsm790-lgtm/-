@@ -7,6 +7,7 @@ import {
   getArabicDayName,
   parseAttendanceDate,
   parseAttendanceToken,
+  resolveStrictAttendanceScope,
   validateAttendanceImportRows,
   validateDirectAttendanceImportRows,
 } from './attendanceRules.ts';
@@ -339,3 +340,46 @@ test('buildPublicAttendanceReport produces complete PublicAttendanceReport for b
   assert.equal(report.config.warning1Days, 7);
 });
 
+test('resolveStrictAttendanceScope always enforces concrete class and section with no all-scope fallback', () => {
+  const classes = [{ id: 4 }, { id: 5 }, { id: 6 }];
+  const sections = [
+    { id: 41, classId: 4 },
+    { id: 42, classId: 4 },
+    { id: 51, classId: 5 },
+  ];
+
+  // Empty / 'all' snaps strictly to first class and first section
+  assert.deepEqual(resolveStrictAttendanceScope(classes, sections, '', 'all'), {
+    classId: '4',
+    sectionId: '41',
+    hasValidScope: true,
+  });
+
+  // Valid class + section preserved as-is
+  assert.deepEqual(resolveStrictAttendanceScope(classes, sections, '4', '42'), {
+    classId: '4',
+    sectionId: '42',
+    hasValidScope: true,
+  });
+
+  // Changing class resets mismatched section to the new class's first section
+  assert.deepEqual(resolveStrictAttendanceScope(classes, sections, '5', '42'), {
+    classId: '5',
+    sectionId: '51',
+    hasValidScope: true,
+  });
+
+  // Class with zero sections yields hasValidScope: false (never falls back to all)
+  assert.deepEqual(resolveStrictAttendanceScope(classes, sections, '6', 'all'), {
+    classId: '6',
+    sectionId: '',
+    hasValidScope: false,
+  });
+
+  // No classes at all yields empty invalid scope
+  assert.deepEqual(resolveStrictAttendanceScope([], sections, '', ''), {
+    classId: '',
+    sectionId: '',
+    hasValidScope: false,
+  });
+});
