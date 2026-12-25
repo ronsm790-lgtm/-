@@ -18,7 +18,8 @@ import {
   setAdminSessionToken,
   setFirebaseIdToken,
 } from '../lib/api.ts';
-import { googleAdminGateSignIn } from '../lib/firebase.ts';
+import { auth, ensureAuthReady, googleAdminGateSignIn } from '../lib/firebase.ts';
+import { logAuthFirestoreError } from '../core/portalCore.ts';
 import { formatFirebaseAuthErrorArabic } from '../lib/pwaAuthRules.ts';
 import type { AdminUser, SchoolSettings } from '../types/school.ts';
 
@@ -148,16 +149,29 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     let chosen: { email: string; uid: string; idToken: string; displayName?: string } | null = null;
     try {
       const gRes = await googleAdminGateSignIn();
+      await ensureAuthReady();
+      const activeUser = auth.currentUser;
+      if (!activeUser) {
+        setError('لم تكتمل جلسة Google بنجاح. يرجى إعادة المحاولة.');
+        return;
+      }
+      const idToken = (await activeUser.getIdToken(true).catch(() => gRes.idToken)) || gRes.idToken;
       chosen = {
-        email: gRes.email,
-        uid: gRes.uid,
-        idToken: gRes.idToken,
+        email: String(activeUser.email || gRes.email || '').trim().toLowerCase(),
+        uid: activeUser.uid || gRes.uid,
+        idToken,
         displayName: gRes.displayName,
       };
       setPendingGoogle(chosen);
       setTeacherApprovalInfo(null);
       await completePasswordAndGoogleLogin(chosen);
     } catch (err: any) {
+      logAuthFirestoreError({
+        collection: String(err?.data?.collection || 'school_admins'),
+        operation: 'get',
+        error: err,
+        query: typeof err?.data?.query === 'string' ? err.data.query : 'admin_login_google_select',
+      });
       handleLoginError(err, chosen);
     } finally {
       setLoading(false);
@@ -172,16 +186,29 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     let chosen: { email: string; uid: string; idToken: string; displayName?: string } | null = null;
     try {
       const gRes = await googleAdminGateSignIn();
+      await ensureAuthReady();
+      const activeUser = auth.currentUser;
+      if (!activeUser) {
+        setError('لم تكتمل جلسة Google بنجاح. يرجى إعادة المحاولة.');
+        return;
+      }
+      const idToken = (await activeUser.getIdToken(true).catch(() => gRes.idToken)) || gRes.idToken;
       chosen = {
-        email: gRes.email,
-        uid: gRes.uid,
-        idToken: gRes.idToken,
+        email: String(activeUser.email || gRes.email || '').trim().toLowerCase(),
+        uid: activeUser.uid || gRes.uid,
+        idToken,
         displayName: gRes.displayName,
       };
       setPendingGoogle(chosen);
       await completePasswordAndGoogleLogin(chosen);
     } catch (err: any) {
       setPendingNotice(null);
+      logAuthFirestoreError({
+        collection: String(err?.data?.collection || 'school_admins'),
+        operation: 'get',
+        error: err,
+        query: typeof err?.data?.query === 'string' ? err.data.query : `admin_login:${username.trim()}`,
+      });
       handleLoginError(err, chosen);
     } finally {
       setLoading(false);
@@ -224,7 +251,14 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
     setPendingNotice(null);
     setGoogleLoading(true);
     try {
-      const { idToken } = await googleAdminGateSignIn();
+      const gRes = await googleAdminGateSignIn();
+      await ensureAuthReady();
+      const activeUser = auth.currentUser;
+      if (!activeUser) {
+        setError('لم تكتمل جلسة Google بنجاح. يرجى إعادة المحاولة.');
+        return;
+      }
+      const idToken = (await activeUser.getIdToken(true).catch(() => gRes.idToken)) || gRes.idToken;
       const data = await apiFetch<{ admin: AdminUser; sessionToken?: string }>(
         '/api/admin/login-google',
         {
@@ -238,6 +272,12 @@ export function AdminLogin({ settings, onSuccess, onBack }: AdminLoginProps) {
       setFirebaseIdToken(idToken);
       onSuccess(data.admin);
     } catch (err: any) {
+      logAuthFirestoreError({
+        collection: String(err?.data?.collection || 'school_admins'),
+        operation: 'query',
+        error: err,
+        query: typeof err?.data?.query === 'string' ? err.data.query : 'admin_google_direct_login',
+      });
       if (err instanceof ApiError && err.data?.pendingApproval) {
         setPendingNotice(err.message);
       } else if (String(err?.code || '').toLowerCase().startsWith('auth/') || String(err?.message || '').includes('auth/')) {

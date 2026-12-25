@@ -46,6 +46,7 @@ import {
 import { classifyAuditOperation } from './auditRules.ts';
 import {
   classifyFirestoreError,
+  logAuthFirestoreError,
   matchesIdentityRecord,
   normalizeCompactId,
   parseNumericId,
@@ -532,14 +533,21 @@ export async function loadSchoolStructure(): Promise<StoredStructure> {
     return cached;
   }
 
-  if (isClientOffline()) {
+  if (isClientOffline() || !auth.currentUser) {
     return buildDefaultStructure();
   }
 
   if (!structureInitPromise) {
     structureInitPromise = (async () => {
       const fresh = buildDefaultStructure();
-      await saveSchoolStructure(fresh);
+      await saveSchoolStructure(fresh).catch((err) => {
+        logAuthFirestoreError({
+          collection: 'school_state',
+          operation: 'update',
+          error: err,
+          query: "doc('school_state', 'structure')",
+        });
+      });
       return fresh;
     })().finally(() => {
       structureInitPromise = null;
@@ -1278,13 +1286,35 @@ export async function findStoredAdminByUsername(username: string): Promise<Store
   if (isClientOffline() && cachedList) {
     return cachedList.find((a) => a.username.toLowerCase() === clean) ?? null;
   }
-  const direct = await resilientGetDoc(doc(db, 'school_admins', clean)).catch(() => null);
+  let lastError: unknown = null;
+  let direct = null;
+  try {
+    direct = await resilientGetDoc(doc(db, 'school_admins', clean));
+  } catch (err) {
+    lastError = err;
+    logAuthFirestoreError({
+      collection: 'school_admins',
+      operation: 'get',
+      error: err,
+      query: `doc('school_admins', '${clean}')`,
+    });
+  }
   if (direct?.exists()) {
     return normalizeAdminRecord(direct.data() as Record<string, unknown>, direct.id);
   }
   if (clean === INITIAL_OWNER_USERNAME) {
-    const ownerCfg = await loadAdminOwnerConfig().catch(() => null);
-    if (!ownerCfg) {
+    let ownerCfg = null;
+    try {
+      ownerCfg = await loadAdminOwnerConfig();
+    } catch (err) {
+      logAuthFirestoreError({
+        collection: 'settings',
+        operation: 'get',
+        error: err,
+        query: "doc('settings', 'adminConfig')",
+      });
+    }
+    if (!ownerCfg && !lastError) {
       return {
         id: 1,
         username: INITIAL_OWNER_USERNAME,
@@ -1305,14 +1335,28 @@ export async function findStoredAdminByUsername(username: string): Promise<Store
     const cachedMatch = cachedList.find((a) => a.username.toLowerCase() === clean);
     if (cachedMatch) return cachedMatch;
   }
-  const snap = await resilientGetDocs(collection(db, 'school_admins')).catch(() => null);
-  if (snap) {
-    let found: StoredAdminRecord | null = null;
-    snap.forEach((d) => {
-      const rec = normalizeAdminRecord(d.data() as Record<string, unknown>, d.id);
-      if (rec.username.toLowerCase() === clean) found = rec;
+  try {
+    const snap = await resilientGetDocs(collection(db, 'school_admins'));
+    if (snap) {
+      let found: StoredAdminRecord | null = null;
+      snap.forEach((d) => {
+        const rec = normalizeAdminRecord(d.data() as Record<string, unknown>, d.id);
+        if (rec.username.toLowerCase() === clean) found = rec;
+      });
+      if (found) return found;
+      lastError = null;
+    }
+  } catch (err) {
+    lastError = err;
+    logAuthFirestoreError({
+      collection: 'school_admins',
+      operation: 'query',
+      error: err,
+      query: "collection('school_admins')",
     });
-    if (found) return found;
+  }
+  if (lastError) {
+    throw lastError;
   }
   return null;
 }
@@ -1326,19 +1370,40 @@ export async function findStoredAdminByGoogleEmail(email: string): Promise<Store
   const clean = email.trim().toLowerCase();
   if (!clean) return null;
 
-  const ownerCfg = await loadAdminOwnerConfig().catch(() => null);
+  let lastError: unknown = null;
+  let ownerCfg = null;
+  try {
+    ownerCfg = await loadAdminOwnerConfig();
+  } catch (err) {
+    logAuthFirestoreError({
+      collection: 'settings',
+      operation: 'get',
+      error: err,
+      query: "doc('settings', 'adminConfig')",
+    });
+  }
   if (ownerCfg?.ownerEmail && ownerCfg.ownerEmail === clean) {
     const ownerRec = await findStoredAdminByUsername(ownerCfg.ownerUsername || INITIAL_OWNER_USERNAME);
     if (ownerRec) return ownerRec;
   }
 
   if (!isClientOffline()) {
-    const emailSnap = await resilientGetDocs(
-      query(collection(db, 'school_admins'), where('googleEmail', '==', clean))
-    ).catch(() => null);
-    if (emailSnap && !emailSnap.empty) {
-      const d = emailSnap.docs[0];
-      return normalizeAdminRecord(d.data() as Record<string, unknown>, d.id);
+    try {
+      const emailSnap = await resilientGetDocs(
+        query(collection(db, 'school_admins'), where('googleEmail', '==', clean))
+      );
+      if (emailSnap && !emailSnap.empty) {
+        const d = emailSnap.docs[0];
+        return normalizeAdminRecord(d.data() as Record<string, unknown>, d.id);
+      }
+    } catch (err) {
+      lastError = err;
+      logAuthFirestoreError({
+        collection: 'school_admins',
+        operation: 'query',
+        error: err,
+        query: `collection('school_admins').where('googleEmail', '==', '${clean}')`,
+      });
     }
   }
 
@@ -1348,6 +1413,9 @@ export async function findStoredAdminByGoogleEmail(email: string): Promise<Store
 
   if (!ownerCfg && clean === INITIAL_OWNER_EMAIL) {
     return findStoredAdminByUsername(INITIAL_OWNER_USERNAME);
+  }
+  if (lastError) {
+    throw lastError;
   }
   return null;
 }
@@ -1374,7 +1442,14 @@ export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> 
       updatedAt: new Date().toISOString(),
     },
     { merge: true }
-  ).catch(() => {});
+  ).catch((err) => {
+    logAuthFirestoreError({
+      collection: 'users',
+      operation: 'update',
+      error: err,
+      query: `doc('users', 'staff_${key}')`,
+    });
+  });
 
   // Keep admins/{uid} synchronized when the signed-in user is the owner saving an owner/supervisor with matching email
   const fbUser = auth.currentUser;
@@ -1394,7 +1469,14 @@ export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> 
         active: record.isActive !== false,
       },
       { merge: true }
-    ).catch(() => {});
+    ).catch((err) => {
+      logAuthFirestoreError({
+        collection: 'admins',
+        operation: 'update',
+        error: err,
+        query: `doc('admins', '${fbUser.uid}')`,
+      });
+    });
   }
 
   const prevAdmins = getLocalBucketSync<StoredAdminRecord>('school_admins_v1') ?? [];

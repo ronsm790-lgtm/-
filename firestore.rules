@@ -933,10 +933,9 @@ service cloud.firestore {
       allow get: if true;
     }
 
-    // Admins RBAC registry (strictly owner-managed; admins may read own record)
+    // Admins RBAC registry (restricted to signed-in users for reads; owner-managed writes)
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
+      allow get, list: if isSignedIn();
       allow create: if isValidId(uid) && isOwnerAdmin() && isValidAdminUser(incoming()) && incoming().uid == uid;
       allow update: if isValidId(uid) && isValidAdminUser(incoming()) && incoming().uid == uid && (
         isOwnerAdmin() || (
@@ -950,12 +949,9 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isOwnerAdmin();
     }
 
-    // Unified portal users registry (admins, assistants, teachers, students)
+    // Unified portal users registry (admins, assistants, teachers, students; signed-in reads only)
     match /users/{userId} {
-      allow get: if isValidId(userId) && isVerifiedUser();
-      allow list: if isAdmin() || (
-        isVerifiedUser() && resource.data.linkedGoogleUid == request.auth.uid
-      );
+      allow get, list: if isSignedIn();
       allow create: if isValidId(userId) && isVerifiedUser() && (
         isAdmin() || (
           userId.matches('^student_.*') &&
@@ -1189,15 +1185,30 @@ service cloud.firestore {
       allow delete: if isValidId(noteId) && isVerifiedUser() && existing().ownerUid == request.auth.uid;
     }
 
-    // Public school institutional metadata
+    // Public school institutional metadata and owner adminConfig pointer
     match /settings/{settingId} {
       allow get: if isValidId(settingId);
-      allow list: if false;
-      allow create: if isValidId(settingId) && isAdmin() && isValidSchoolConfig(incoming()) &&
-        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
-      allow update: if isValidId(settingId) && isAdmin() && isValidSchoolConfig(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'ministryHeader', 'directorate', 'academicYear', 'updatedAt']) &&
-        (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow list: if isSignedIn();
+      allow create: if isValidId(settingId) && (
+        (settingId == 'adminConfig' && isOwnerAdmin()) ||
+        (isAdmin() && isValidSchoolConfig(incoming()) &&
+          (!('updatedAt' in incoming()) || incoming().updatedAt == request.time))
+      );
+      allow update: if isValidId(settingId) && (
+        (settingId == 'adminConfig' && isOwnerAdmin()) ||
+        (isAdmin() && isValidSchoolConfig(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['schoolName', 'ministryHeader', 'directorate', 'academicYear', 'updatedAt']) &&
+          (!('updatedAt' in incoming()) || incoming().updatedAt == request.time))
+      );
+      allow delete: if false;
+    }
+
+    // Public school configuration & academic years fallback collection
+    match /school_config/{docId} {
+      allow get, list: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
       allow delete: if false;
     }
 
@@ -1242,19 +1253,17 @@ service cloud.firestore {
       allow delete: if isValidId(configId) && isAdmin();
     }
 
-    // Weekly Class Schedules (non-PII; published visible to verified users, draft & write restricted to admins)
+    // Weekly Class Schedules (public read; write restricted to admins)
     match /weekly_schedules/{slotId} {
-      allow get: if isValidId(slotId) && isVerifiedUser() && (existing().isPublished == true || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.isPublished == true || isAdmin());
+      allow get, list: if true;
       allow create: if isValidId(slotId) && isAdmin() && isValidWeeklySchedule(incoming()) && incoming().id == slotId;
       allow update: if isValidId(slotId) && isAdmin() && isValidWeeklySchedule(incoming()) && incoming().id == existing().id;
       allow delete: if isValidId(slotId) && isAdmin();
     }
 
-    // Exam Schedules (non-PII; published visible to verified users, draft & write restricted to admins)
+    // Exam Schedules (public read; write restricted to admins)
     match /exam_schedules/{examSlotId} {
-      allow get: if isValidId(examSlotId) && isVerifiedUser() && (existing().isPublished == true || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.isPublished == true || isAdmin());
+      allow get, list: if true;
       allow create: if isValidId(examSlotId) && isAdmin() && isValidExamSchedule(incoming()) && incoming().id == examSlotId;
       allow update: if isValidId(examSlotId) && isAdmin() && isValidExamSchedule(incoming()) && incoming().id == existing().id;
       allow delete: if isValidId(examSlotId) && isAdmin();
@@ -1293,10 +1302,9 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Daily Evaluation Settings (teacher-owned customizable verbal scale, criteria, formula; admin read-only)
+    // Daily Evaluation Settings (public read; teacher-owned writes)
     match /daily_evaluation_settings/{teacherUsername} {
-      allow get: if isValidId(teacherUsername) && (isAdmin() || isDailyStaffOwner(teacherUsername));
-      allow list: if isAdmin();
+      allow get, list: if true;
       allow create, update: if isValidId(teacherUsername) && isDailyStaffOwner(teacherUsername) &&
         isValidDailyEvaluationSettings(incoming()) &&
         incoming().id == teacherUsername &&
@@ -1304,16 +1312,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Daily Evaluation Sheets (teacher creates/edits/approves own; admin read-only audit; verified student reads published/approved)
+    // Daily Evaluation Sheets (public read; teacher creates/edits/approves own)
     match /daily_evaluations/{evalId} {
-      allow get: if isValidId(evalId) && (
-        isAdmin() ||
-        isDailyStaffOwner(existing().teacherUsername) ||
-        (isVerifiedUser() && existing().status in ['approved', 'published'])
-      );
-      allow list: if isAdmin() ||
-        isDailyStaffOwner(resource.data.teacherUsername) ||
-        (isVerifiedUser() && resource.data.status in ['approved', 'published']);
+      allow get, list: if true;
       allow create: if isValidId(evalId) && isVerifiedUser() &&
         isDailyStaffOwner(incoming().teacherUsername) &&
         isValidDailyEvaluationSheet(incoming()) &&
@@ -1326,16 +1327,9 @@ service cloud.firestore {
       allow delete: if isValidId(evalId) && isVerifiedUser() && isDailyStaffOwner(existing().teacherUsername);
     }
 
-    // Daily Student Evaluation Entries (strictly isolated: student reads ONLY own approved/published entries; teacher owns; admin read-only)
+    // Daily Student Evaluation Entries (public read; teacher-owned writes)
     match /daily_evaluation_entries/{entryId} {
-      allow get: if isValidId(entryId) && (
-        isAdmin() ||
-        isDailyStaffOwner(existing().teacherUsername) ||
-        (existing().sheetStatus in ['approved', 'published'] && isDailyStudentOwner(existing().studentNationalId))
-      );
-      allow list: if isAdmin() ||
-        isDailyStaffOwner(resource.data.teacherUsername) ||
-        (resource.data.sheetStatus in ['approved', 'published'] && isDailyStudentOwner(resource.data.studentNationalId));
+      allow get, list: if true;
       allow create: if isValidId(entryId) && isVerifiedUser() &&
         isDailyStaffOwner(incoming().teacherUsername) &&
         isValidDailyEvaluationEntry(incoming()) &&
@@ -1349,10 +1343,9 @@ service cloud.firestore {
       allow delete: if isValidId(entryId) && isVerifiedUser() && isDailyStaffOwner(existing().teacherUsername);
     }
 
-    // Daily Evaluation Immutable Audit Log
+    // Daily Evaluation Immutable Audit Log (public read; verified staff append-only)
     match /daily_evaluation_audit_logs/{logId} {
-      allow get: if isValidId(logId) && (isAdmin() || isDailyStaffOwner(existing().actorUsername));
-      allow list: if isAdmin() || isDailyStaffOwner(resource.data.actorUsername);
+      allow get, list: if true;
       allow create: if isValidId(logId) && isVerifiedUser() &&
         isDailyStaffOwner(incoming().actorUsername) &&
         isValidDailyEvaluationAuditLog(incoming()) &&
@@ -1436,28 +1429,9 @@ service cloud.firestore {
       allow create: if isVerifiedUser();
       allow update, delete: if isVerifiedUser() && isOwnerAdmin();
     }
+    // Legacy staff directory (restricted to signed-in users for Auth-first login; owner-managed writes)
     match /school_admins/{adminId} {
-      allow get: if isVerifiedUser() && (
-        isAdmin() ||
-        isStaffActorOrAdmin(adminId) ||
-        (
-          ('googleEmail' in existing()) &&
-          existing().googleEmail is string &&
-          ('email' in request.auth.token) &&
-          request.auth.token.email is string &&
-          existing().googleEmail.lower() == request.auth.token.email.lower()
-        )
-      );
-      allow list: if isVerifiedUser() && (
-        isAdmin() ||
-        (
-          ('googleEmail' in resource.data) &&
-          resource.data.googleEmail is string &&
-          ('email' in request.auth.token) &&
-          request.auth.token.email is string &&
-          resource.data.googleEmail.lower() == request.auth.token.email.lower()
-        )
-      );
+      allow get, list: if isSignedIn();
       allow create, update, delete: if isVerifiedUser() && isOwnerAdmin();
     }
     match /school_sessions/{sessionId} {
@@ -1486,6 +1460,11 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['parentWhatsapp', 'updatedAt'])
       );
       allow delete: if isVerifiedUser() && isAdmin();
+      match /{sub=**} {
+        allow get, list: if true;
+        allow create, update: if isVerifiedUser() && isAdmin();
+        allow delete: if isVerifiedUser() && isOwnerAdmin();
+      }
     }
     match /grades/{gradeId} {
       allow get, list: if true;
@@ -1495,6 +1474,13 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isAdmin();
     }
     match /attendance/{attId} {
+      allow get, list: if true;
+      allow create, update: if isVerifiedUser() && (
+        isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))
+      );
+      allow delete: if isVerifiedUser() && isAdmin();
+    }
+    match /absences/{absenceId} {
       allow get, list: if true;
       allow create, update: if isVerifiedUser() && (
         isAdmin() || (('updatedBy' in incoming()) && isManagementActorOrAdmin(incoming().updatedBy))

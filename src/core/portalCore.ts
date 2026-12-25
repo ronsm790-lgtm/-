@@ -776,3 +776,110 @@ export function formatErrorForRoleUI(
     code: classified.code,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Auth-First structured error logger & academic year fallback helpers
+// ---------------------------------------------------------------------------
+
+export type AuthFirestoreOperation = 'get' | 'query' | 'update' | 'create' | 'delete';
+
+export interface AuthFirestoreErrorLogEntry {
+  collection: string;
+  operation: AuthFirestoreOperation;
+  code: string;
+  message: string;
+  kind: IdentityErrorKind;
+  userMessage: string;
+  retryable: boolean;
+}
+
+/**
+ * Logs every login / auth Firestore failure with explicit collection name,
+ * operation (`get`/`query`/`update`), `error.code`, and `error.message`.
+ */
+export function logAuthFirestoreError(params: {
+  collection: string;
+  operation: AuthFirestoreOperation;
+  error: unknown;
+  query?: string;
+}): AuthFirestoreErrorLogEntry {
+  const classified = classifyFirestoreError(params.error, params.collection, {
+    log: false,
+    query: params.query,
+  });
+  const entry: AuthFirestoreErrorLogEntry = {
+    collection: params.collection,
+    operation: params.operation,
+    code: classified.code,
+    message: classified.message,
+    kind: classified.kind,
+    userMessage: classified.userMessage,
+    retryable: classified.retryable,
+  };
+  console.error('[AuthFlow][FirestoreError]', {
+    collection: entry.collection,
+    operation: entry.operation,
+    code: entry.code,
+    message: entry.message,
+    ...(params.query ? { query: params.query } : {}),
+  });
+  return entry;
+}
+
+export interface FallbackAcademicYearShape {
+  id: number;
+  name: string;
+  isCurrent: boolean;
+  isActive: boolean;
+  grade6MaxFailSubjects: number;
+  grade6DecisionBonus: number;
+  exemptionGeneralMinAvg: number;
+  exemptionMinSubject: number;
+  exemptionIndividualMin: number;
+  attendanceLessonsPerDay: number;
+  attendanceLessonsToDay: number;
+  attendanceWarning1Days: number;
+  attendanceWarning2Days: number;
+  attendanceWarning3Days: number;
+  createdAt: string;
+}
+
+export const DEFAULT_FALLBACK_ACADEMIC_YEAR: FallbackAcademicYearShape = {
+  id: 1,
+  name: '2026 - 2027',
+  isCurrent: true,
+  isActive: true,
+  grade6MaxFailSubjects: 3,
+  grade6DecisionBonus: 10,
+  exemptionGeneralMinAvg: 75,
+  exemptionMinSubject: 75,
+  exemptionIndividualMin: 90,
+  attendanceLessonsPerDay: 6,
+  attendanceLessonsToDay: 4,
+  attendanceWarning1Days: 7,
+  attendanceWarning2Days: 14,
+  attendanceWarning3Days: 21,
+  createdAt: '',
+};
+
+/**
+ * Ensures the sidebar academic years selector NEVER stays empty or stuck on
+ * "جاري تحميل الأعوام..." if Firestore returns empty or errors.
+ */
+export function resolveAcademicYearsWithFallback<T extends { id: number; name: string; isCurrent?: boolean; isActive?: boolean }>(
+  years: T[] | null | undefined,
+  settingsYearName?: string | null
+): Array<T | FallbackAcademicYearShape> {
+  if (Array.isArray(years) && years.length > 0) {
+    const valid = years.filter((y) => y && typeof y.name === 'string' && y.name.trim().length > 0);
+    if (valid.length > 0) return valid;
+  }
+  const cleanName = typeof settingsYearName === 'string' ? settingsYearName.trim() : '';
+  return [
+    {
+      ...DEFAULT_FALLBACK_ACADEMIC_YEAR,
+      name: cleanName || DEFAULT_FALLBACK_ACADEMIC_YEAR.name,
+    },
+  ];
+}
+

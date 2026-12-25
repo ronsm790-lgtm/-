@@ -29,10 +29,12 @@ import { apiFetch } from '../lib/api.ts';
 import {
   fetchAttendanceForStudentFromFirestore,
   fetchGradesForStudentFromFirestore,
+  getStudentFromFirestore,
 } from '../lib/firestoreService.ts';
 import { getSingleStudentFromFirestore, loadSchoolStructure } from '../lib/firestoreStore.ts';
 import {
   classifyFirestoreError,
+  normalizeCompactId,
   requireFirebaseAuthForWrite,
   saveUnifiedSessionCard,
   shouldShowNotEnrolledBanner,
@@ -727,33 +729,38 @@ export function StudentDashboard({
     setAttendanceMessage(null);
     setAttendanceErrorRetryable(false);
     setAttendanceErrorKind(null);
-    if (yearStudentLoaded && !yearStudentError && !resolvedProfile.enrolledInSelectedYear) {
+
+    const code = normalizeCompactId(effectiveSession.nationalId || session.nationalId);
+    if (!code) {
       setAttendanceReport(null);
-      setAttendanceMessage('لا يوجد تسجيل أو سجل غيابات لك في هذا العام الدراسي.');
+      setAttendanceMessage('يرجى التحقق من رقم الهوية الوطنية للطالب.');
       setLoadingAttendance(false);
       return;
     }
-    const cachedAtt = loadOfflineStudentAttendance(
-      effectiveSession.nationalId,
-      effectiveSelectedYearId
-    );
+
+    const cachedAtt = loadOfflineStudentAttendance(code, effectiveSelectedYearId);
     if (cachedAtt) {
       setAttendanceReport(cachedAtt);
     } else {
       setAttendanceReport(null);
     }
+
     try {
-      const data = await apiFetch<{ report: PublicAttendanceReport }>('/api/public/attendance', {
-        method: 'POST',
-        body: JSON.stringify({
-          inquiryCode: effectiveSession.nationalId,
-          ...(effectiveSelectedYearId ? { yearId: effectiveSelectedYearId } : {}),
-        }),
-      });
+      // Exact same working read path as Parent screen (/api/public/attendance with normalized inquiryCode)
+      const data = await apiFetch<{ report: PublicAttendanceReport; yearId?: number }>(
+        '/api/public/attendance',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            inquiryCode: code,
+            ...(effectiveSelectedYearId ? { yearId: effectiveSelectedYearId } : {}),
+          }),
+        }
+      );
       setAttendanceReport(data.report);
       saveOfflineStudentAttendance(
-        effectiveSession.nationalId,
-        effectiveSelectedYearId,
+        code,
+        data.yearId ?? effectiveSelectedYearId,
         data.report
       );
     } catch (apiErr: any) {
@@ -761,23 +768,34 @@ export function StudentDashboard({
         setLoadingAttendance(false);
         return;
       }
-      const apiClassified = classifyFirestoreError(apiErr, String(apiErr?.data?.collection || 'attendance'), {
-        query: typeof apiErr?.data?.query === 'string'
-          ? apiErr.data.query
-          : `/api/public/attendance (${effectiveSession.nationalId}, y${effectiveSelectedYearId ?? 'any'})`,
-      });
+      const apiClassified = classifyFirestoreError(
+        apiErr,
+        String(apiErr?.data?.collection || 'attendance'),
+        {
+          query:
+            typeof apiErr?.data?.query === 'string'
+              ? apiErr.data.query
+              : `/api/public/attendance (${code}, y${effectiveSelectedYearId ?? 'any'})`,
+        }
+      );
       try {
-        const fsAtt = await fetchAttendanceForStudentFromFirestore(
-          effectiveSession.nationalId,
-          effectiveSelectedYearId
-        );
+        // Mirror Parent screen fallback: resolve canonical student code first, then read attendance
+        const fsStudent = await getStudentFromFirestore(code);
+        const lookupCode = normalizeCompactId(fsStudent?.inquiryCode || code);
+        const fsAtt = await fetchAttendanceForStudentFromFirestore(lookupCode);
         const directDays =
           fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.fullAbsentDays : 0;
         const directLessons =
           fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.absentLessons : 0;
-        if (directDays > 0 || directLessons > 0) {
+        const publishedDaily = (fsAtt.dailyLessons || []).filter(
+          (l) => l.publishStatus === 'published'
+        );
+
+        if (directDays > 0 || directLessons > 0 || publishedDaily.length > 0) {
           const convertedDays = Math.floor(directLessons / 4);
-          setAttendanceReport({
+          const remainingLessons = directLessons % 4;
+          const totalEffective = directDays + convertedDays;
+          const fallbackReport: PublicAttendanceReport = {
             schoolName: settings.schoolName,
             republicHeader: settings.republicHeader,
             ministryHeader: settings.ministryHeader,
@@ -786,13 +804,13 @@ export function StudentDashboard({
             footerText: settings.footerText,
             emblemUrl: settings.emblemUrl,
             student: {
-              fullName: effectiveSession.fullName,
-              inquiryCode: effectiveSession.nationalId,
-              className: effectiveSession.className,
-              sectionName: effectiveSession.sectionName,
+              fullName: fsStudent?.fullName || effectiveSession.fullName,
+              inquiryCode: lookupCode,
+              className: fsStudent?.className || effectiveSession.className,
+              sectionName: fsStudent?.sectionName || effectiveSession.sectionName,
             },
             config: {
-              academicYearId: effectiveSelectedYearId || 0,
+              academicYearId: effectiveSelectedYearId || 1,
               lessonsPerDay: 6,
               absentLessonsToFullDay: 4,
               warning1Days: 7,
@@ -800,15 +818,15 @@ export function StudentDashboard({
               warning3Days: 21,
             },
             summary: {
-              studentId: effectiveSession.studentId || 1,
-              fullName: effectiveSession.fullName,
-              inquiryCode: effectiveSession.nationalId,
-              classId: effectiveSession.classId,
-              className: effectiveSession.className,
-              sectionId: effectiveSession.sectionId,
-              sectionName: effectiveSession.sectionName,
+              studentId: fsStudent?.id || effectiveSession.studentId || 1,
+              fullName: fsStudent?.fullName || effectiveSession.fullName,
+              inquiryCode: lookupCode,
+              classId: fsStudent?.classId ?? effectiveSession.classId,
+              className: fsStudent?.className || effectiveSession.className,
+              sectionId: fsStudent?.sectionId ?? effectiveSession.sectionId,
+              sectionName: fsStudent?.sectionName || effectiveSession.sectionName,
               dailyFullAbsentDays: 0,
-              dailyPartialAbsentLessons: 0,
+              dailyPartialAbsentLessons: publishedDaily.length,
               directFullAbsentDays: directDays,
               directAbsentLessons: directLessons,
               directLeaveDays: fsAtt.direct?.leaveDays || 0,
@@ -816,37 +834,42 @@ export function StudentDashboard({
               directPublishStatus: 'published',
               hasDirectRecord: Boolean(fsAtt.direct),
               fullAbsentDays: directDays,
-              partialAbsentLessonsTotal: directLessons,
+              partialAbsentLessonsTotal: directLessons + publishedDaily.length,
               convertedDaysFromLessons: convertedDays,
-              effectiveAbsentDays: directDays + convertedDays,
-              remainingAbsentLessons: directLessons % 4,
-              totalRawAbsentLessons: directLessons,
+              effectiveAbsentDays: totalEffective,
+              remainingAbsentLessons: remainingLessons,
+              totalRawAbsentLessons: directLessons + publishedDaily.length,
               leaveDaysCount: fsAtt.direct?.leaveDays || 0,
               totalLeaveLessons: 0,
               warningLevel: 'none',
-              warningLabel: 'سجل محفوظ محلياً',
+              warningLabel: 'سجل الغيابات',
               publishStatus: 'published',
               publishedDaysCount: directDays,
               draftDaysCount: 0,
               days: [],
             },
-          });
-        } else if (apiClassified.kind === 'permission' || apiClassified.kind === 'auth') {
-          setAttendanceMessage(apiClassified.userMessage);
-          setAttendanceErrorRetryable(apiClassified.retryable);
-          setAttendanceErrorKind(apiClassified.kind);
+          };
+          setAttendanceReport(fallbackReport);
+          saveOfflineStudentAttendance(code, effectiveSelectedYearId, fallbackReport);
         } else {
-          setAttendanceMessage('لا توجد غيابات منشورة مسجلة عليك حالياً.');
+          // Query succeeded with zero absences
+          setAttendanceMessage('لا توجد غيابات مسجلة لهذا الطالب');
           setAttendanceErrorRetryable(false);
           setAttendanceErrorKind('not_found');
         }
       } catch (fsErr) {
-        const classified = classifyFirestoreError(fsErr, 'attendance', {
-          query: `collection('attendance').where('inquiryCode', '==', '${effectiveSession.nationalId}') | doc('attendance_direct', 'y${effectiveSelectedYearId ?? 1}_${effectiveSession.nationalId}')`,
+        const fsClassified = classifyFirestoreError(fsErr, 'attendance', {
+          query: `collection('attendance').where('inquiryCode', '==', '${code}')`,
         });
-        setAttendanceMessage(classified.userMessage);
-        setAttendanceErrorRetryable(classified.retryable);
-        setAttendanceErrorKind(classified.kind);
+        const preferred =
+          fsClassified.kind === 'permission' || fsClassified.kind === 'auth'
+            ? fsClassified
+            : apiClassified.kind !== 'unknown'
+              ? apiClassified
+              : fsClassified;
+        setAttendanceMessage(preferred.userMessage);
+        setAttendanceErrorRetryable(preferred.retryable);
+        setAttendanceErrorKind(preferred.kind);
       }
     } finally {
       setLoadingAttendance(false);
@@ -854,11 +877,9 @@ export function StudentDashboard({
   }, [
     effectiveSelectedYearId,
     effectiveSession,
-    resolvedProfile.enrolledInSelectedYear,
     selectedYearObj?.name,
+    session.nationalId,
     settings,
-    yearStudentError,
-    yearStudentLoaded,
   ]);
 
   useEffect(() => {
@@ -998,13 +1019,16 @@ export function StudentDashboard({
           </div>
         )}
 
-        {shouldShowNotEnrolledBanner({
-          yearStudentLoaded,
-          enrolledInSelectedYear: resolvedProfile.enrolledInSelectedYear,
-          yearStudentError,
-          attendanceErrorKind,
-          gradesErrorKind,
-        }) && (
+        {activeTab !== 'attendance' &&
+          !loadingAttendance &&
+          !loadingReport &&
+          shouldShowNotEnrolledBanner({
+            yearStudentLoaded,
+            enrolledInSelectedYear: resolvedProfile.enrolledInSelectedYear,
+            yearStudentError,
+            attendanceErrorKind,
+            gradesErrorKind,
+          }) && (
           <div
             role="status"
             data-testid="student-not-enrolled-year-banner"
@@ -1299,13 +1323,13 @@ export function StudentDashboard({
                 report={attendanceReport}
                 onSwitchToGrades={() => setActiveTab('grades')}
               />
-            ) : attendanceErrorKind === 'permission' || attendanceErrorKind === 'auth' ? (
+            ) : attendanceErrorKind && attendanceErrorKind !== 'not_found' ? (
               <div
                 role="alert"
                 data-testid="student-attendance-permission-alert"
                 className="bg-amber-50 border border-amber-300 rounded-2xl p-6 text-center text-sm text-amber-950 space-y-3"
               >
-                <p className="font-bold">{attendanceMessage}</p>
+                <p className="font-bold">{attendanceMessage || 'تعذر تحميل سجل الغيابات حالياً.'}</p>
                 {attendanceErrorRetryable && (
                   <button
                     type="button"
@@ -1319,17 +1343,7 @@ export function StudentDashboard({
               </div>
             ) : (
               <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-600 space-y-3">
-                <p>{attendanceMessage || yearStudentError || 'لا توجد غيابات منشورة مسجلة عليك حالياً.'}</p>
-                {(attendanceErrorRetryable || Boolean(yearStudentError)) && (
-                  <button
-                    type="button"
-                    onClick={() => void loadAttendance()}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
-                    <span>إعادة المحاولة</span>
-                  </button>
-                )}
+                <p>{attendanceMessage || 'لا توجد غيابات مسجلة لهذا الطالب'}</p>
               </div>
             )}
           </div>

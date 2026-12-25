@@ -3,14 +3,17 @@ import test from 'node:test';
 import {
   classifyFirestoreError,
   clearUnifiedSessionCard,
+  DEFAULT_FALLBACK_ACADEMIC_YEAR,
   getCollectionForRole,
   loadUnifiedSessionCard,
+  logAuthFirestoreError,
   matchesIdentityRecord,
   normalizeCompactId,
   normalizeId,
   parseNumericId,
   pickIdentityByYear,
   requireFirebaseAuthForWrite,
+  resolveAcademicYearsWithFallback,
   resolveIdentity,
   saveUnifiedSessionCard,
   shouldShowNotEnrolledBanner,
@@ -348,3 +351,45 @@ test('classifyFirestoreError preserves query string metadata for permission debu
   assert.equal(err.query, "doc('attendance_direct', 'y2_33333')");
   assert.equal(err.kind, 'permission');
 });
+
+test('resolveAcademicYearsWithFallback never returns an empty array so sidebar selector never hangs', () => {
+  const emptyFallback = resolveAcademicYearsWithFallback([], '');
+  assert.equal(emptyFallback.length, 1);
+  assert.equal(emptyFallback[0].name, DEFAULT_FALLBACK_ACADEMIC_YEAR.name);
+  assert.equal(emptyFallback[0].id, 1);
+  assert.equal(emptyFallback[0].isCurrent, true);
+
+  const customLabelFallback = resolveAcademicYearsWithFallback(null, '2025 - 2026');
+  assert.equal(customLabelFallback.length, 1);
+  assert.equal(customLabelFallback[0].name, '2025 - 2026');
+
+  const existing = [{ id: 3, name: '2027 - 2028', isCurrent: true, isActive: true }];
+  assert.deepEqual(resolveAcademicYearsWithFallback(existing, '2026 - 2027'), existing);
+});
+
+test('logAuthFirestoreError records collection, operation, code, and message cleanly', () => {
+  const captured: unknown[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => {
+    captured.push(args);
+  };
+  try {
+    const entry = logAuthFirestoreError({
+      collection: 'school_admins',
+      operation: 'query',
+      error: Object.assign(new Error('Missing or insufficient permissions.'), {
+        code: 'permission-denied',
+      }),
+      query: "collection('school_admins').where('googleEmail', '==', 'test@example.com')",
+    });
+    assert.equal(entry.collection, 'school_admins');
+    assert.equal(entry.operation, 'query');
+    assert.equal(entry.code, 'permission-denied');
+    assert.equal(entry.kind, 'permission');
+    assert.ok(entry.message.includes('Missing or insufficient permissions'));
+    assert.equal(captured.length, 1);
+  } finally {
+    console.error = orig;
+  }
+});
+

@@ -30,6 +30,7 @@ interface AppearanceSidebarDrawerProps {
   settings?: SchoolSettings;
   academicYears?: AcademicYear[];
   selectedYearId?: number | null;
+  yearsLoading?: boolean;
   onSelectYear?: (yearId: number) => void;
   announcements?: Announcement[];
 }
@@ -77,6 +78,7 @@ export function AppearanceSidebarDrawer({
   settings,
   academicYears = [],
   selectedYearId = null,
+  yearsLoading = false,
   onSelectYear,
   announcements = [],
 }: AppearanceSidebarDrawerProps) {
@@ -253,7 +255,9 @@ export function AppearanceSidebarDrawer({
                   </option>
                 ))
               ) : (
-                <option value="">{settings?.academicYear || 'جاري تحميل الأعوام...'}</option>
+                <option value="1">
+                  {yearsLoading ? 'جاري تحميل الأعوام...' : (settings?.academicYear || '2026 - 2027')}
+                </option>
               )}
             </select>
             {isSelectedYearArchived && (

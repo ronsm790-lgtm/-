@@ -28,10 +28,12 @@ import {
 } from './academicYearRules.ts';
 import {
   classifyFirestoreError,
+  logAuthFirestoreError,
   matchesIdentityRecord,
   normalizeCompactId,
   parseNumericId,
   pickIdentityByYear,
+  resolveAcademicYearsWithFallback,
 } from '../core/portalCore.ts';
 import {
   bumpSyncMetaSection,
@@ -688,41 +690,80 @@ export async function fetchPublicBootstrapFromFirestore(yearId?: number | null):
   exams: Exam[];
   announcements: Announcement[];
 }> {
-  const [settingsSnap, structureSnap, announcementsSnap] = await Promise.all([
-    resilientGetDoc(doc(db, 'school_state', 'settings')).catch(() => null),
-    resilientGetDoc(doc(db, 'school_state', 'structure')).catch(() => null),
-    resilientGetDocs(collection(db, 'announcements')).catch(() => null),
-  ]);
+  const [settingsSnap, structureSnap, configYearsSnap, configMainSnap, announcementsSnap] =
+    await Promise.all([
+      resilientGetDoc(doc(db, 'school_state', 'settings')).catch((err) => {
+        logAuthFirestoreError({
+          collection: 'school_state',
+          operation: 'get',
+          error: err,
+          query: "doc('school_state', 'settings')",
+        });
+        return null;
+      }),
+      resilientGetDoc(doc(db, 'school_state', 'structure')).catch((err) => {
+        logAuthFirestoreError({
+          collection: 'school_state',
+          operation: 'get',
+          error: err,
+          query: "doc('school_state', 'structure')",
+        });
+        return null;
+      }),
+      resilientGetDoc(doc(db, 'school_config', 'academic_years')).catch((err) => {
+        logAuthFirestoreError({
+          collection: 'school_config',
+          operation: 'get',
+          error: err,
+          query: "doc('school_config', 'academic_years')",
+        });
+        return null;
+      }),
+      resilientGetDoc(doc(db, 'school_config', 'main')).catch(() => null),
+      resilientGetDocs(collection(db, 'announcements')).catch((err) => {
+        logAuthFirestoreError({
+          collection: 'announcements',
+          operation: 'query',
+          error: err,
+          query: "collection('announcements')",
+        });
+        return null;
+      }),
+    ]);
 
-  const settingsData = settingsSnap?.exists() ? (settingsSnap.data() as Partial<SchoolSettings>) : undefined;
+  const settingsData = settingsSnap?.exists()
+    ? (settingsSnap.data() as Partial<SchoolSettings>)
+    : configMainSnap?.exists()
+      ? (configMainSnap.data() as Partial<SchoolSettings>)
+      : undefined;
 
   let academicYears: AcademicYear[] = [];
   let exams: Exam[] = [];
+  const mapYearRecord = (y: any, idx: number): AcademicYear => ({
+    id: Number(y.id || idx + 1),
+    name: String(y.name),
+    isCurrent: Boolean(y.is_current ?? y.isCurrent),
+    isActive: (y.is_active ?? y.isActive ?? 1) !== 0,
+    grade6MaxFailSubjects: Number(y.grade6_max_fail_subjects ?? y.grade6MaxFailSubjects ?? 3),
+    grade6DecisionBonus: Number(y.grade6_decision_bonus ?? y.grade6DecisionBonus ?? 10),
+    exemptionGeneralMinAvg: Number(y.exemption_general_min_avg ?? y.exemptionGeneralMinAvg ?? 75),
+    exemptionMinSubject: Number(y.exemption_min_subject ?? y.exemptionMinSubject ?? 75),
+    exemptionIndividualMin: Number(y.exemption_individual_min ?? y.exemptionIndividualMin ?? 90),
+    attendanceLessonsPerDay: Number(y.attendance_lessons_per_day ?? y.attendanceLessonsPerDay ?? 6),
+    attendanceLessonsToDay: Number(y.attendance_lessons_to_day ?? y.attendanceLessonsToDay ?? 4),
+    attendanceWarning1Days: Number(y.attendance_warning1_days ?? y.attendanceWarning1Days ?? 7),
+    attendanceWarning2Days: Number(y.attendance_warning2_days ?? y.attendanceWarning2Days ?? 14),
+    attendanceWarning3Days: Number(y.attendance_warning3_days ?? y.attendanceWarning3Days ?? 21),
+    createdAt: String(y.created_at || y.createdAt || ''),
+  });
+
   if (structureSnap?.exists()) {
     const rawJson = String((structureSnap.data() as Record<string, unknown>)?.payloadJson || '');
     if (rawJson) {
       try {
         const parsed = JSON.parse(rawJson) as { years?: any[]; exams?: any[] };
         if (Array.isArray(parsed.years)) {
-          academicYears = parsed.years
-            .filter((y) => y && y.name)
-            .map((y) => ({
-              id: Number(y.id || 1),
-              name: String(y.name),
-              isCurrent: Boolean(y.is_current ?? y.isCurrent),
-              isActive: (y.is_active ?? y.isActive ?? 1) !== 0,
-              grade6MaxFailSubjects: Number(y.grade6_max_fail_subjects ?? y.grade6MaxFailSubjects ?? 3),
-              grade6DecisionBonus: Number(y.grade6_decision_bonus ?? y.grade6DecisionBonus ?? 10),
-              exemptionGeneralMinAvg: Number(y.exemption_general_min_avg ?? y.exemptionGeneralMinAvg ?? 75),
-              exemptionMinSubject: Number(y.exemption_min_subject ?? y.exemptionMinSubject ?? 75),
-              exemptionIndividualMin: Number(y.exemption_individual_min ?? y.exemptionIndividualMin ?? 90),
-              attendanceLessonsPerDay: Number(y.attendance_lessons_per_day ?? y.attendanceLessonsPerDay ?? 6),
-              attendanceLessonsToDay: Number(y.attendance_lessons_to_day ?? y.attendanceLessonsToDay ?? 4),
-              attendanceWarning1Days: Number(y.attendance_warning1_days ?? y.attendanceWarning1Days ?? 5),
-              attendanceWarning2Days: Number(y.attendance_warning2_days ?? y.attendanceWarning2Days ?? 10),
-              attendanceWarning3Days: Number(y.attendance_warning3_days ?? y.attendanceWarning3Days ?? 15),
-              createdAt: String(y.created_at || y.createdAt || ''),
-            }));
+          academicYears = parsed.years.filter((y) => y && y.name).map(mapYearRecord);
         }
         if (Array.isArray(parsed.exams)) {
           exams = parsed.exams
@@ -749,11 +790,30 @@ export async function fetchPublicBootstrapFromFirestore(yearId?: number | null):
     }
   }
 
+  // Fallback to open `school_config` collection if `school_state/structure` has no years
+  if (academicYears.length === 0 && configYearsSnap?.exists()) {
+    const cfgData = configYearsSnap.data() as Record<string, unknown>;
+    const rawYears = Array.isArray(cfgData?.years)
+      ? cfgData.years
+      : Array.isArray(cfgData?.academicYears)
+        ? cfgData.academicYears
+        : [];
+    if (rawYears.length > 0) {
+      academicYears = rawYears.filter((y: any) => y && y.name).map(mapYearRecord);
+    }
+  }
+
+  // Smart fallback: NEVER return an empty academicYears array that freezes the sidebar dropdown
+  academicYears = resolveAcademicYearsWithFallback(
+    academicYears,
+    settingsData?.academicYear
+  ) as AcademicYear[];
+
   const effectiveSelectedId = resolveEffectiveSelectedYearId(academicYears, yearId);
   const selectedYear =
     (effectiveSelectedId ? academicYears.find((y) => y.id === effectiveSelectedId) : undefined) ??
     resolveDefaultAcademicYear(academicYears) ??
-    undefined;
+    academicYears[0];
 
   if (selectedYear) {
     exams = exams.filter((e) => !e.academicYearId || e.academicYearId === selectedYear.id);

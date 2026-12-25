@@ -25,6 +25,7 @@ import { ApiError } from './apiError.ts';
 import { auth, db } from './firebase.ts';
 import {
   classifyFirestoreError,
+  logAuthFirestoreError,
   normalizeCompactId,
   requireFirebaseAuthForWrite,
 } from '../core/portalCore.ts';
@@ -916,7 +917,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
-    ).catch(() => {});
+    ).catch((err) => {
+      logAuthFirestoreError({
+        collection: 'users',
+        operation: 'update',
+        error: err,
+        query: `doc('users', 'staff_${key}')`,
+      });
+    });
     if (
       (found.role === 'owner' || found.role === 'supervisor') &&
       incomingGoogleUid &&
@@ -933,7 +941,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
           active: found.isActive !== false,
         },
         { merge: true }
-      ).catch(() => {});
+      ).catch((err) => {
+        logAuthFirestoreError({
+          collection: 'admins',
+          operation: 'update',
+          error: err,
+          query: `doc('admins', '${incomingGoogleUid}')`,
+        });
+      });
     }
 
     const structure = await loadSchoolStructure();
@@ -957,18 +972,60 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   }
 
   if (path === '/api/admin/login-google' && method === 'POST') {
+    const authGuard = await requireFirebaseAuthForWrite('الدخول المباشر بحساب Google المربوط');
+    if (!authGuard.ok) {
+      throw new ApiError(
+        'يلزم إتمام جلسة تسجيل الدخول عبر Google أولاً قبل التحقق من صلاحيات الإدارة أو الأستاذ.',
+        401,
+        {
+          errorKind: 'auth',
+          errorCode: authGuard.code,
+          collection: 'admins',
+          requiresGoogleVerification: true,
+          retryable: false,
+        }
+      );
+    }
+
     const idToken = String(body.idToken || '').trim();
     const payload = decodeJwtPayloadUnsafe(idToken);
-    const email = String(payload?.email || '').trim().toLowerCase();
+    const email = String(payload?.email || authGuard.email || '').trim().toLowerCase();
     const displayName = String(payload?.name || email || 'مستخدم Google');
-    const uid = String(payload?.sub || payload?.user_id || '');
+    const uid = String(payload?.sub || payload?.user_id || authGuard.uid || '');
     if (!email) {
       throw new ApiError('تعذر استخراج البريد الإلكتروني من حساب Google.', 400);
     }
 
-    const matchedAdmin = await findStoredAdminByGoogleEmail(email);
+    let matchedAdmin: Awaited<ReturnType<typeof findStoredAdminByGoogleEmail>> = null;
+    try {
+      matchedAdmin = await findStoredAdminByGoogleEmail(email);
+    } catch (err) {
+      const logged = logAuthFirestoreError({
+        collection: 'school_admins',
+        operation: 'query',
+        error: err,
+        query: `collection('school_admins').where('googleEmail', '==', '${email}')`,
+      });
+      const status =
+        logged.kind === 'auth' ? 401 : logged.kind === 'permission' ? 403 : 503;
+      throw new ApiError(logged.userMessage, status, {
+        errorKind: logged.kind,
+        errorCode: logged.code,
+        collection: logged.collection,
+        query: `collection('school_admins').where('googleEmail', '==', '${email}')`,
+        retryable: logged.retryable,
+      });
+    }
+
     if (!matchedAdmin) {
-      await recordGoogleAccessRequest({ email, displayName, uid });
+      await recordGoogleAccessRequest({ email, displayName, uid }).catch((err) => {
+        logAuthFirestoreError({
+          collection: 'google_access_requests',
+          operation: 'create',
+          error: err,
+          query: `google_access_requests/${uid || email}`,
+        });
+      });
       throw new ApiError(
         `الحساب (${email}) غير مرتبط بحساب إداري معتمد بعد. يرجى تسجيل الدخول باسم المستخدم وكلمة المرور أولاً لربطه بحساب Google، أو انتظار موافقة المدير.`,
         403,
@@ -994,7 +1051,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
-    ).catch(() => {});
+    ).catch((err) => {
+      logAuthFirestoreError({
+        collection: 'users',
+        operation: 'update',
+        error: err,
+        query: `doc('users', 'staff_${key}')`,
+      });
+    });
     if (
       (matchedAdmin.role === 'owner' || matchedAdmin.role === 'supervisor') &&
       uid &&
@@ -1010,7 +1074,14 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
           active: matchedAdmin.isActive,
         },
         { merge: true }
-      ).catch(() => {});
+      ).catch((err) => {
+        logAuthFirestoreError({
+          collection: 'admins',
+          operation: 'update',
+          error: err,
+          query: `doc('admins', '${uid}')`,
+        });
+      });
     }
 
     const structure = await loadSchoolStructure();

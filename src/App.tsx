@@ -33,6 +33,7 @@ import {
 } from './lib/localDbCache.ts';
 import { resetInMemorySyncMeta, subscribeToSyncMeta } from './lib/syncMetaService.ts';
 import { resolveEffectiveSelectedYearId } from './lib/academicYearRules.ts';
+import { resolveAcademicYearsWithFallback } from './core/portalCore.ts';
 import {
   clearOfflineAdminSession,
   loadOfflineAdminSession,
@@ -61,7 +62,7 @@ const DEFAULT_SETTINGS: SchoolSettings = {
   republicHeader: 'جمهورية العراق',
   ministryHeader: 'وزارة التربية',
   directorate: 'المديرية العامة لتربية واسط',
-  academicYear: '',
+  academicYear: '2026 - 2027',
   contactInfo: '',
   footerText: '',
   printNote: 'معتمد للطباعة الرسمية على ورق A4',
@@ -78,8 +79,11 @@ function AppShell() {
     window.location.pathname.startsWith('/admin') ? 'login' : 'public'
   );
   const [settings, setSettings] = useState<SchoolSettings>(DEFAULT_SETTINGS);
-  const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
-  const [selectedYearId, setSelectedYearId] = useState<number | null>(null);
+  const [academicYears, setAcademicYears] = useState<AcademicYear[]>(
+    () => resolveAcademicYearsWithFallback([], DEFAULT_SETTINGS.academicYear) as AcademicYear[]
+  );
+  const [selectedYearId, setSelectedYearId] = useState<number | null>(1);
+  const [yearsLoading, setYearsLoading] = useState<boolean>(true);
   const [exams, setExams] = useState<Exam[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [admin, setAdmin] = useState<AdminUser | null>(null);
@@ -99,17 +103,21 @@ function AppShell() {
     }) => {
       let resolvedYearName: string | undefined;
       if (Array.isArray(data?.academicYears)) {
-        setAcademicYears(data.academicYears);
+        const safeYears = resolveAcademicYearsWithFallback(
+          data.academicYears,
+          data?.settings?.academicYear || DEFAULT_SETTINGS.academicYear
+        ) as AcademicYear[];
+        setAcademicYears(safeYears);
         if (data.academicYears.length > 0) {
           pruneStaleYearsFromOfflineCaches(data.academicYears.map((y) => y.id));
         }
         const effectiveId = resolveEffectiveSelectedYearId(
-          data.academicYears,
+          safeYears,
           data.selectedYear?.id ?? selectedYearIdRef.current
         );
         setSelectedYearId(effectiveId);
         selectedYearIdRef.current = effectiveId;
-        resolvedYearName = data.academicYears.find((y) => y.id === effectiveId)?.name;
+        resolvedYearName = safeYears.find((y) => y.id === effectiveId)?.name;
       } else if (data?.selectedYear) {
         setSelectedYearId(data.selectedYear.id);
         selectedYearIdRef.current = data.selectedYear.id;
@@ -130,6 +138,7 @@ function AppShell() {
 
   const loadPublicBootstrap = useCallback(
     async (yearId?: number | null) => {
+      setYearsLoading(true);
       const cachedBoot = loadOfflineBootstrap(yearId);
       if (cachedBoot) {
         applyBootstrapPayload(cachedBoot);
@@ -164,8 +173,12 @@ function AppShell() {
             );
           }
         } catch {
-          // keep cached or default fallback settings
+          setAcademicYears((prev) =>
+            resolveAcademicYearsWithFallback(prev, DEFAULT_SETTINGS.academicYear) as AcademicYear[]
+          );
         }
+      } finally {
+        setYearsLoading(false);
       }
     },
     [applyBootstrapPayload]
@@ -486,6 +499,7 @@ function AppShell() {
             settings={settings}
             academicYears={academicYears}
             selectedYearId={selectedYearId}
+            yearsLoading={yearsLoading}
             onSelectYear={handleSelectPublicYear}
             announcements={announcements}
           />

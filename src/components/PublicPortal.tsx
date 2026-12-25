@@ -45,6 +45,7 @@ import { formatFirebaseAuthErrorArabic } from '../lib/pwaAuthRules.ts';
 import {
   classifyFirestoreError,
   clearUnifiedSessionCard,
+  logAuthFirestoreError,
   normalizeCompactId,
   requireFirebaseAuthForWrite,
   saveUnifiedSessionCard,
@@ -238,10 +239,16 @@ export function PublicPortal({
     setStudentAuthBusy(true);
     try {
       const gRes = await googleAdminGateSignIn();
+      await ensureAuthReady();
+      if (!auth.currentUser) {
+        setStudentAuthError('لم تكتمل جلسة Google بنجاح. يرجى إعادة المحاولة.');
+        return;
+      }
+      await auth.currentUser.getIdToken(true).catch(() => {});
       const result = await authenticateOrVerifyStudentGoogle({
         nationalId: cleanId,
-        googleUid: gRes.uid,
-        googleEmail: gRes.email,
+        googleUid: auth.currentUser.uid || gRes.uid,
+        googleEmail: String(auth.currentUser.email || gRes.email || '').trim().toLowerCase(),
         googleDisplayName: gRes.displayName,
       });
 
@@ -270,6 +277,12 @@ export function PublicPortal({
 
       onStudentLogin?.(result.session);
     } catch (err: any) {
+      logAuthFirestoreError({
+        collection: 'students',
+        operation: 'query',
+        error: err,
+        query: `student_google_login:${cleanId}`,
+      });
       const msg = String(err?.message || '');
       if (msg.includes('CONFIGURATION_NOT_FOUND')) {
         setStudentAuthError(
@@ -325,10 +338,27 @@ export function PublicPortal({
     setStaffBusy(true);
     try {
       const gRes = await googleAdminGateSignIn();
-      const chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
+      await ensureAuthReady();
+      const activeUser = auth.currentUser;
+      if (!activeUser) {
+        setStaffError('لم تكتمل جلسة Google بنجاح. يرجى إعادة المحاولة.');
+        return;
+      }
+      const freshToken = (await activeUser.getIdToken(true).catch(() => gRes.idToken)) || gRes.idToken;
+      const chosen = {
+        email: String(activeUser.email || gRes.email || '').trim().toLowerCase(),
+        uid: activeUser.uid || gRes.uid,
+        idToken: freshToken,
+      };
       setPendingStaffGoogle(chosen);
       await completeStaffPasswordAndGoogleLogin(chosen);
     } catch (err: any) {
+      logAuthFirestoreError({
+        collection: String(err?.data?.collection || 'school_admins'),
+        operation: 'get',
+        error: err,
+        query: typeof err?.data?.query === 'string' ? err.data.query : 'staff_google_select_login',
+      });
       const msg = String(err?.message || '');
       const code = String(err?.code || '').toLowerCase();
       if (
@@ -387,7 +417,18 @@ export function PublicPortal({
           'يرجى تسجيل أو ربط حساب Google أولاً لإنشاء جلسة موثقة، ثم سيتم التحقق من بياناتك وصلاحية دورك داخل البوابة.'
         );
         const gRes = await googleAdminGateSignIn();
-        const chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
+        await ensureAuthReady();
+        const activeUser = auth.currentUser;
+        if (!activeUser) {
+          setStaffError('لم تكتمل جلسة Google بنجاح. يرجى إعادة المحاولة.');
+          return;
+        }
+        const freshToken = (await activeUser.getIdToken(true).catch(() => gRes.idToken)) || gRes.idToken;
+        const chosen = {
+          email: String(activeUser.email || gRes.email || '').trim().toLowerCase(),
+          uid: activeUser.uid || gRes.uid,
+          idToken: freshToken,
+        };
         setPendingStaffGoogle(chosen);
         setFirstTimeGoogleStep(null);
         setStaffNotice(null);
@@ -395,7 +436,7 @@ export function PublicPortal({
         return;
       }
 
-      const idToken = await currentUser!.getIdToken();
+      const idToken = await currentUser!.getIdToken(true);
       const chosen = {
         email: String(currentUser!.email || '').trim().toLowerCase(),
         uid: currentUser!.uid,
@@ -405,6 +446,12 @@ export function PublicPortal({
       await completeStaffPasswordAndGoogleLogin(chosen);
     } catch (err: any) {
       setStaffNotice(null);
+      logAuthFirestoreError({
+        collection: String(err?.data?.collection || 'school_admins'),
+        operation: 'get',
+        error: err,
+        query: typeof err?.data?.query === 'string' ? err.data.query : `staff_password_login:${trimmedUser}`,
+      });
       const msg = String(err?.message || '');
       const code = String(err?.code || '').toLowerCase();
       if (
@@ -430,6 +477,7 @@ export function PublicPortal({
         );
       } else if (err instanceof ApiError && err.data?.errorKind === 'permission') {
         const classified = classifyFirestoreError(err, String(err.data?.collection || 'admins'), {
+          log: false,
           query: typeof err.data?.query === 'string' ? err.data.query : undefined,
         });
         setStaffError(err.message || classified.userMessage);
@@ -446,7 +494,14 @@ export function PublicPortal({
     setStaffNotice(null);
     setStaffBusy(true);
     try {
-      const { idToken } = await googleAdminGateSignIn();
+      const gRes = await googleAdminGateSignIn();
+      await ensureAuthReady();
+      const activeUser = auth.currentUser;
+      if (!activeUser) {
+        setStaffError('لم تكتمل جلسة Google بنجاح. يرجى إعادة المحاولة.');
+        return;
+      }
+      const idToken = (await activeUser.getIdToken(true).catch(() => gRes.idToken)) || gRes.idToken;
       const data = await apiFetch<{ admin: AdminUser; sessionToken?: string }>(
         '/api/admin/login-google',
         {
@@ -460,6 +515,12 @@ export function PublicPortal({
       setFirebaseIdToken(idToken);
       onAdminLogin?.(data.admin);
     } catch (err: any) {
+      logAuthFirestoreError({
+        collection: String(err?.data?.collection || 'school_admins'),
+        operation: 'query',
+        error: err,
+        query: typeof err?.data?.query === 'string' ? err.data.query : 'staff_google_direct_login',
+      });
       if (err instanceof ApiError && err.data?.pendingApproval) {
         setStaffNotice(err.message);
       } else {
