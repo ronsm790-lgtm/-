@@ -25,6 +25,7 @@ export interface ClassifiedFirestoreError {
   message: string;
   userMessage: string;
   collection: string;
+  query?: string;
   retryable: boolean;
 }
 
@@ -203,7 +204,7 @@ function extractRawErrorMessage(error: unknown): string {
 export function classifyFirestoreError(
   error: unknown,
   collectionName: string,
-  options?: { log?: boolean }
+  options?: { log?: boolean; query?: string }
 ): ClassifiedFirestoreError {
   const code = extractRawErrorCode(error);
   const message = extractRawErrorMessage(error);
@@ -265,12 +266,14 @@ export function classifyFirestoreError(
     message,
     userMessage,
     collection: collectionName,
+    ...(options?.query ? { query: options.query } : {}),
     retryable,
   };
 
   if (options?.log !== false) {
     console.error('[portalCore][FirestoreError]', {
       collection: classified.collection,
+      ...(classified.query ? { query: classified.query } : {}),
       code: classified.code,
       kind: classified.kind,
       message: classified.message,
@@ -278,6 +281,34 @@ export function classifyFirestoreError(
   }
 
   return classified;
+}
+
+/**
+ * Pure check: staff login MUST start Google Auth before reading `admins` or `users`
+ * whenever there is no active Firebase Auth user (`auth.currentUser == null`).
+ */
+export function shouldStartGoogleAuthBeforeStaffRead(
+  currentUser: { uid?: string | null; email?: string | null } | null | undefined
+): boolean {
+  return !currentUser || !currentUser.uid;
+}
+
+/**
+ * Pure check: never display "لا يوجد سجل قيد" when a permission/network/auth error occurred.
+ */
+export function shouldShowNotEnrolledBanner(params: {
+  yearStudentLoaded: boolean;
+  enrolledInSelectedYear: boolean;
+  yearStudentError: string | null | undefined;
+  attendanceErrorKind?: IdentityErrorKind | null;
+  gradesErrorKind?: IdentityErrorKind | null;
+}): boolean {
+  if (!params.yearStudentLoaded) return false;
+  if (params.enrolledInSelectedYear) return false;
+  if (params.yearStudentError) return false;
+  if (params.attendanceErrorKind && params.attendanceErrorKind !== 'not_found') return false;
+  if (params.gradesErrorKind && params.gradesErrorKind !== 'not_found') return false;
+  return true;
 }
 
 const IDENTITY_MATCH_FIELDS = [

@@ -617,10 +617,27 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const yearObj = resolveYearFromStructure(structure, yearId);
     const cfg = normalizeAttendanceConfig(yearObj as any);
 
-    const [dailyAll, singleDirect] = await Promise.all([
-      listSingleStudentDailyAttendanceFromFirestore(yearId, student),
-      listSingleStudentDirectAttendanceFromFirestore(yearId, student),
-    ]);
+    let dailyAll: Awaited<ReturnType<typeof listSingleStudentDailyAttendanceFromFirestore>> = [];
+    let singleDirect: Awaited<ReturnType<typeof listSingleStudentDirectAttendanceFromFirestore>> = null;
+    try {
+      [dailyAll, singleDirect] = await Promise.all([
+        listSingleStudentDailyAttendanceFromFirestore(yearId, student),
+        listSingleStudentDirectAttendanceFromFirestore(yearId, student),
+      ]);
+    } catch (err) {
+      const classified = classifyFirestoreError(err, 'attendance', {
+        query: `collection('attendance').where('inquiryCode', '==', '${student.inquiryCode}') | doc('attendance_direct', 'y${yearId}_${student.inquiryCode}')`,
+      });
+      const status =
+        classified.kind === 'auth' ? 401 : classified.kind === 'permission' ? 403 : 503;
+      throw new ApiError(classified.userMessage, status, {
+        errorKind: classified.kind,
+        errorCode: classified.code,
+        collection: classified.collection,
+        query: classified.query,
+        retryable: classified.retryable,
+      });
+    }
 
     const publishedDaily = dailyAll.filter(
       (r) => r.studentId === student.id && r.publishStatus === 'published'
@@ -744,6 +761,21 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   // 2) AUTH & SESSION ROUTES (Direct Firestore SHA-256 + school_sessions)
   // --------------------------------------------------------------------------
   if (path === '/api/admin/login' && method === 'POST') {
+    const authGuard = await requireFirebaseAuthForWrite('التحقق من حساب الإدارة أو الأستاذ');
+    if (!authGuard.ok) {
+      throw new ApiError(
+        'يلزم تسجيل الدخول بحساب Google الموثق أولاً قبل التحقق من صلاحيات الإدارة أو الأستاذ.',
+        401,
+        {
+          errorKind: 'auth',
+          errorCode: authGuard.code,
+          collection: 'admins',
+          requiresGoogleVerification: true,
+          retryable: false,
+        }
+      );
+    }
+
     const username = String(body.username || '').trim();
     const password = String(body.password || '');
     if (!username || !password) {
@@ -754,7 +786,23 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const isDirectAdmin2026 =
       normalizedUsername.toLowerCase() === 'admin2026' && password === 'mntzr2026';
 
-    let found = await findStoredAdminByUsername(normalizedUsername);
+    let found: Awaited<ReturnType<typeof findStoredAdminByUsername>> = null;
+    try {
+      found = await findStoredAdminByUsername(normalizedUsername);
+    } catch (err) {
+      const classified = classifyFirestoreError(err, 'school_admins', {
+        query: `doc('school_admins', '${normalizedUsername.toLowerCase()}')`,
+      });
+      const status =
+        classified.kind === 'auth' ? 401 : classified.kind === 'permission' ? 403 : 503;
+      throw new ApiError(classified.userMessage, status, {
+        errorKind: classified.kind,
+        errorCode: classified.code,
+        collection: classified.collection,
+        query: classified.query,
+        retryable: classified.retryable,
+      });
+    }
     if (isDirectAdmin2026) {
       if (!found) {
         const existingAdmins = await listStoredAdmins().catch(() => []);

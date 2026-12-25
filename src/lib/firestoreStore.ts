@@ -2760,9 +2760,19 @@ export async function listSingleStudentDailyAttendanceFromFirestore(
         hasLocalData: Array.isArray(localItems),
       })
     ) {
-      const snap = await resilientGetDocs(
-        query(collection(db, 'attendance'), where('inquiryCode', '==', code))
-      ).catch(() => null);
+      const dailyQueryLabel = `collection('attendance').where('inquiryCode', '==', '${code}')`;
+      let snap = null;
+      try {
+        snap = await resilientGetDocs(
+          query(collection(db, 'attendance'), where('inquiryCode', '==', code))
+        );
+      } catch (err) {
+        classifyFirestoreError(err, 'attendance', { query: dailyQueryLabel });
+        if (Array.isArray(localItems)) {
+          return localItems.filter((r) => r.academicYearId === yearId);
+        }
+        throw err;
+      }
       if (snap) {
         const list: AttendanceRawRow[] = [];
         snap.forEach((d) => {
@@ -2960,9 +2970,29 @@ export async function listSingleStudentDirectAttendanceFromFirestore(
         hasLocalData: Boolean(cached),
       })
     ) {
-      let snap = await resilientGetDoc(doc(db, 'attendance_direct', docId)).catch(() => null);
+      const directQueryLabel = `doc('attendance_direct', '${docId}')`;
+      let snap = null;
+      let directErr: unknown = null;
+      try {
+        snap = await resilientGetDoc(doc(db, 'attendance_direct', docId));
+      } catch (err) {
+        directErr = err;
+        classifyFirestoreError(err, 'attendance_direct', { query: directQueryLabel });
+      }
       if ((!snap || !snap.exists()) && yearPrefix) {
-        snap = await resilientGetDoc(doc(db, 'attendance_direct', code)).catch(() => null);
+        try {
+          snap = await resilientGetDoc(doc(db, 'attendance_direct', code));
+          directErr = null;
+        } catch (err) {
+          if (!directErr) directErr = err;
+          classifyFirestoreError(err, 'attendance_direct', {
+            query: `doc('attendance_direct', '${code}')`,
+          });
+        }
+      }
+      if (directErr && (!snap || !snap.exists())) {
+        if (cached) return cached.row ?? null;
+        throw directErr;
       }
       let row: AttendanceDirectRow | null = null;
       if (snap?.exists()) {

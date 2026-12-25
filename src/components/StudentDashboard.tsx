@@ -35,6 +35,8 @@ import {
   classifyFirestoreError,
   requireFirebaseAuthForWrite,
   saveUnifiedSessionCard,
+  shouldShowNotEnrolledBanner,
+  type IdentityErrorKind,
 } from '../core/portalCore.ts';
 import {
   buildAllPublishedReportCard,
@@ -153,11 +155,13 @@ export function StudentDashboard({
   const [objectionNotices, setObjectionNotices] = useState<PublicObjectionNoticeItem[]>([]);
   const [gradesMessage, setGradesMessage] = useState<string | null>(null);
   const [gradesErrorRetryable, setGradesErrorRetryable] = useState(false);
+  const [gradesErrorKind, setGradesErrorKind] = useState<IdentityErrorKind | null>(null);
 
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceReport, setAttendanceReport] = useState<PublicAttendanceReport | null>(null);
   const [attendanceMessage, setAttendanceMessage] = useState<string | null>(null);
   const [attendanceErrorRetryable, setAttendanceErrorRetryable] = useState(false);
+  const [attendanceErrorKind, setAttendanceErrorKind] = useState<IdentityErrorKind | null>(null);
 
   // Parent WhatsApp update on profile tab
   const [whatsappInput, setWhatsappInput] = useState(session.parentWhatsapp || '');
@@ -470,6 +474,7 @@ export function StudentDashboard({
       setLoadingReport(true);
       setGradesMessage(null);
       setGradesErrorRetryable(false);
+      setGradesErrorKind(null);
       if (yearStudentLoaded && !yearStudentError && !resolvedProfile.enrolledInSelectedYear) {
         setReport(null);
         setAllReport(null);
@@ -691,10 +696,14 @@ export function StudentDashboard({
           }
           setGradesMessage('لا توجد درجات منشورة متاحة لهذا العام الدراسي.');
           setGradesErrorRetryable(false);
+          setGradesErrorKind('not_found');
         } catch (fsErr) {
-          const classified = classifyFirestoreError(fsErr, 'grades');
+          const classified = classifyFirestoreError(fsErr, 'grades', {
+            query: `collection('grades').where('inquiryCode', '==', '${effectiveSession.nationalId}')`,
+          });
           setGradesMessage(classified.userMessage);
           setGradesErrorRetryable(classified.retryable);
+          setGradesErrorKind(classified.kind);
         }
       } finally {
         setLoadingReport(false);
@@ -717,6 +726,7 @@ export function StudentDashboard({
     setLoadingAttendance(true);
     setAttendanceMessage(null);
     setAttendanceErrorRetryable(false);
+    setAttendanceErrorKind(null);
     if (yearStudentLoaded && !yearStudentError && !resolvedProfile.enrolledInSelectedYear) {
       setAttendanceReport(null);
       setAttendanceMessage('لا يوجد تسجيل أو سجل غيابات لك في هذا العام الدراسي.');
@@ -746,12 +756,16 @@ export function StudentDashboard({
         effectiveSelectedYearId,
         data.report
       );
-    } catch (apiErr) {
+    } catch (apiErr: any) {
       if (cachedAtt) {
         setLoadingAttendance(false);
         return;
       }
-      classifyFirestoreError(apiErr, 'attendance');
+      const apiClassified = classifyFirestoreError(apiErr, String(apiErr?.data?.collection || 'attendance'), {
+        query: typeof apiErr?.data?.query === 'string'
+          ? apiErr.data.query
+          : `/api/public/attendance (${effectiveSession.nationalId}, y${effectiveSelectedYearId ?? 'any'})`,
+      });
       try {
         const fsAtt = await fetchAttendanceForStudentFromFirestore(
           effectiveSession.nationalId,
@@ -817,14 +831,22 @@ export function StudentDashboard({
               days: [],
             },
           });
+        } else if (apiClassified.kind === 'permission' || apiClassified.kind === 'auth') {
+          setAttendanceMessage(apiClassified.userMessage);
+          setAttendanceErrorRetryable(apiClassified.retryable);
+          setAttendanceErrorKind(apiClassified.kind);
         } else {
           setAttendanceMessage('لا توجد غيابات منشورة مسجلة عليك حالياً.');
           setAttendanceErrorRetryable(false);
+          setAttendanceErrorKind('not_found');
         }
       } catch (fsErr) {
-        const classified = classifyFirestoreError(fsErr, 'attendance');
+        const classified = classifyFirestoreError(fsErr, 'attendance', {
+          query: `collection('attendance').where('inquiryCode', '==', '${effectiveSession.nationalId}') | doc('attendance_direct', 'y${effectiveSelectedYearId ?? 1}_${effectiveSession.nationalId}')`,
+        });
         setAttendanceMessage(classified.userMessage);
         setAttendanceErrorRetryable(classified.retryable);
+        setAttendanceErrorKind(classified.kind);
       }
     } finally {
       setLoadingAttendance(false);
@@ -976,7 +998,13 @@ export function StudentDashboard({
           </div>
         )}
 
-        {yearStudentLoaded && !resolvedProfile.enrolledInSelectedYear && (
+        {shouldShowNotEnrolledBanner({
+          yearStudentLoaded,
+          enrolledInSelectedYear: resolvedProfile.enrolledInSelectedYear,
+          yearStudentError,
+          attendanceErrorKind,
+          gradesErrorKind,
+        }) && (
           <div
             role="status"
             data-testid="student-not-enrolled-year-banner"
@@ -1271,10 +1299,28 @@ export function StudentDashboard({
                 report={attendanceReport}
                 onSwitchToGrades={() => setActiveTab('grades')}
               />
+            ) : attendanceErrorKind === 'permission' || attendanceErrorKind === 'auth' ? (
+              <div
+                role="alert"
+                data-testid="student-attendance-permission-alert"
+                className="bg-amber-50 border border-amber-300 rounded-2xl p-6 text-center text-sm text-amber-950 space-y-3"
+              >
+                <p className="font-bold">{attendanceMessage}</p>
+                {attendanceErrorRetryable && (
+                  <button
+                    type="button"
+                    onClick={() => void loadAttendance()}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
+                    <span>إعادة المحاولة</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-600 space-y-3">
-                <p>{attendanceMessage || 'لا توجد غيابات منشورة مسجلة عليك حالياً.'}</p>
-                {attendanceErrorRetryable && (
+                <p>{attendanceMessage || yearStudentError || 'لا توجد غيابات منشورة مسجلة عليك حالياً.'}</p>
+                {(attendanceErrorRetryable || Boolean(yearStudentError)) && (
                   <button
                     type="button"
                     onClick={() => void loadAttendance()}

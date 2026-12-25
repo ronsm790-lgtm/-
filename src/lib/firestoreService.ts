@@ -521,38 +521,72 @@ export async function fetchAttendanceForStudentFromFirestore(
   direct?: FirestoreAttendanceDirectDoc | null;
   dailyLessons?: FirestoreAttendanceLessonDoc[];
 }> {
-  const code = normalizeNationalIdInput(nationalId);
+  const code = normalizeCompactId(nationalId) || normalizeNationalIdInput(nationalId);
   if (!code) return { direct: null, dailyLessons: [] };
 
+  const directDocId = yearId && yearId > 1 ? `y${yearId}_${code}` : code;
+  const directQueryLabel = `doc('attendance_direct', '${directDocId}')`;
+  const dailyQueryLabel = `collection('attendance').where('inquiryCode', '==', '${code}')`;
+
+  let direct: FirestoreAttendanceDirectDoc | null = null;
+  const dailyLessons: FirestoreAttendanceLessonDoc[] = [];
+  let firstError: unknown = null;
+  let firstErrorKind: 'permission' | 'network' | 'auth' | 'unknown' | null = null;
+  let firstErrorPath = `attendance?inquiryCode=${code}`;
+
+  const recordError = (
+    err: unknown,
+    col: 'attendance_direct' | 'attendance',
+    queryLabel: string,
+    pathLabel: string
+  ) => {
+    const classified = classifyFirestoreError(err, col, { query: queryLabel });
+    if (
+      !firstError ||
+      (firstErrorKind !== 'permission' && classified.kind === 'permission') ||
+      (firstErrorKind !== 'permission' &&
+        firstErrorKind !== 'network' &&
+        classified.kind === 'network')
+    ) {
+      firstError = err;
+      firstErrorKind = classified.kind === 'not_found' ? 'unknown' : classified.kind;
+      firstErrorPath = pathLabel;
+    }
+  };
+
   try {
-    const directDocId = yearId && yearId > 1 ? `y${yearId}_${code}` : code;
     const directDocRef = doc(db, 'attendance_direct', directDocId);
     const directSnap = await resilientGetDoc(directDocRef);
-    let direct = directSnap?.exists()
+    direct = directSnap?.exists()
       ? (directSnap.data() as FirestoreAttendanceDirectDoc)
       : null;
     if (direct && yearId && Number(direct.academicYearId || 1) !== yearId) {
       direct = null;
     }
+  } catch (error) {
+    recordError(error, 'attendance_direct', directQueryLabel, `attendance_direct/${directDocId}`);
+  }
 
+  try {
     const qDaily = query(collection(db, 'attendance'), where('inquiryCode', '==', code));
     const dailySnap = await resilientGetDocs(qDaily);
-    const dailyLessons: FirestoreAttendanceLessonDoc[] = [];
-
     dailySnap?.forEach((d) => {
       const item = d.data() as FirestoreAttendanceLessonDoc;
       if (yearId && Number(item.academicYearId || 1) !== yearId) return;
       dailyLessons.push(item);
     });
-
-    return { direct, dailyLessons };
   } catch (error) {
-    if (isPermissionDeniedError(error)) {
-      handleFirestoreError(error, OperationType.GET, `attendance/${code}`);
-    }
-    console.error('Firestore fetchAttendanceForStudentFromFirestore error:', error);
-    return { direct: null, dailyLessons: [] };
+    recordError(error, 'attendance', dailyQueryLabel, `attendance?inquiryCode=${code}`);
   }
+
+  if (firstError && !direct && dailyLessons.length === 0) {
+    if (firstErrorKind === 'permission') {
+      handleFirestoreError(firstError, OperationType.GET, firstErrorPath);
+    }
+    throw firstError;
+  }
+
+  return { direct, dailyLessons };
 }
 
 /**

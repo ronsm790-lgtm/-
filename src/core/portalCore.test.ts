@@ -13,6 +13,8 @@ import {
   requireFirebaseAuthForWrite,
   resolveIdentity,
   saveUnifiedSessionCard,
+  shouldShowNotEnrolledBanner,
+  shouldStartGoogleAuthBeforeStaffRead,
   subscribeUnifiedSessionCard,
   type IdentityFirestoreAdapter,
   type RawFirestoreRecord,
@@ -288,4 +290,61 @@ test('requireFirebaseAuthForWrite blocks unauthenticated and unverified users wi
     assert.equal(valid.uid, 'u1');
     assert.equal(valid.email, 'parent@example.com');
   }
+});
+
+test('shouldStartGoogleAuthBeforeStaffRead requires Google Auth whenever auth.currentUser is missing', () => {
+  assert.equal(shouldStartGoogleAuthBeforeStaffRead(null), true);
+  assert.equal(shouldStartGoogleAuthBeforeStaffRead(undefined), true);
+  assert.equal(shouldStartGoogleAuthBeforeStaffRead({ uid: '' }), true);
+  assert.equal(shouldStartGoogleAuthBeforeStaffRead({ uid: 'staff_uid_1', email: 'a@b.com' }), false);
+});
+
+test('shouldShowNotEnrolledBanner hides not-enrolled banner when permission-denied or load errors occur', () => {
+  assert.equal(
+    shouldShowNotEnrolledBanner({
+      yearStudentLoaded: true,
+      enrolledInSelectedYear: false,
+      yearStudentError: 'Permission Denied',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowNotEnrolledBanner({
+      yearStudentLoaded: true,
+      enrolledInSelectedYear: false,
+      yearStudentError: null,
+      attendanceErrorKind: 'permission',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowNotEnrolledBanner({
+      yearStudentLoaded: true,
+      enrolledInSelectedYear: false,
+      yearStudentError: null,
+      gradesErrorKind: 'network',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowNotEnrolledBanner({
+      yearStudentLoaded: true,
+      enrolledInSelectedYear: false,
+      yearStudentError: null,
+      attendanceErrorKind: 'not_found',
+      gradesErrorKind: 'not_found',
+    }),
+    true
+  );
+});
+
+test('classifyFirestoreError preserves query string metadata for permission debugging', () => {
+  const err = classifyFirestoreError(
+    Object.assign(new Error('Missing or insufficient permissions'), { code: 'permission-denied' }),
+    'attendance_direct',
+    { log: false, query: "doc('attendance_direct', 'y2_33333')" }
+  );
+  assert.equal(err.collection, 'attendance_direct');
+  assert.equal(err.query, "doc('attendance_direct', 'y2_33333')");
+  assert.equal(err.kind, 'permission');
 });

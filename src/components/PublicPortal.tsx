@@ -31,7 +31,8 @@ import {
   setFirebaseIdToken,
 } from '../lib/api.ts';
 import {
-  getCurrentFirebaseGoogleEmail,
+  auth,
+  ensureAuthReady,
   googleAdminGateSignIn,
 } from '../lib/firebase.ts';
 import {
@@ -47,6 +48,7 @@ import {
   normalizeCompactId,
   requireFirebaseAuthForWrite,
   saveUnifiedSessionCard,
+  shouldStartGoogleAuthBeforeStaffRead,
 } from '../core/portalCore.ts';
 import {
   buildAllPublishedReportCard,
@@ -357,68 +359,80 @@ export function PublicPortal({
     e.preventDefault();
     setStaffError(null);
     setStaffNotice(null);
+    const trimmedUser = staffUsername.trim();
+    if (!trimmedUser || !staffPassword) {
+      setStaffError('يرجى إدخال اسم المستخدم وكلمة المرور.');
+      return;
+    }
     setStaffBusy(true);
     try {
-      const activeGoogleEmail = getCurrentFirebaseGoogleEmail();
-      const preCheck = await apiFetch<{
-        ok?: boolean;
-        requiresFirstTimeGoogleBinding?: boolean;
-        requiresGoogleVerification?: boolean;
-        hasLinkedGoogle?: boolean;
-        username?: string;
-        fullName?: string;
-        role?: string;
-        admin?: AdminUser;
-        sessionToken?: string;
-      }>('/api/admin/login', {
-        method: 'POST',
-        body: JSON.stringify({
-          username: staffUsername.trim(),
-          password: staffPassword,
-          ...(activeGoogleEmail ? { activeGoogleEmail } : {}),
-        }),
-      });
-
-      const targetRole = preCheck.admin?.role || preCheck.role;
-      if (entryRole === 'teacher' && targetRole && targetRole !== 'teacher') {
-        setStaffError('هذا الحساب تابع للإدارة، يرجى اختيار صفة «الإدارة».');
-        return;
-      }
-      if (entryRole === 'admin' && targetRole === 'teacher') {
-        setStaffError('هذا الحساب خاص بالأستاذ (المدرس)، يرجى اختيار صفة «الأستاذ».');
-        return;
-      }
-
-      if (preCheck.ok && preCheck.admin) {
-        if (preCheck.sessionToken) {
-          setAdminSessionToken(preCheck.sessionToken);
+      // Never read `admins` / `users` / `school_admins` before an active Firebase Auth session exists.
+      let currentUser = auth.currentUser;
+      if (!currentUser) {
+        try {
+          await ensureAuthReady();
+          currentUser = auth.currentUser;
+        } catch {
+          currentUser = auth.currentUser;
         }
-        onAdminLogin?.(preCheck.admin);
-        return;
       }
 
-      if (preCheck.requiresFirstTimeGoogleBinding || preCheck.requiresGoogleVerification) {
+      if (shouldStartGoogleAuthBeforeStaffRead(currentUser)) {
         setFirstTimeGoogleStep({
-          username: preCheck.username || staffUsername.trim(),
-          fullName: preCheck.fullName || staffUsername.trim(),
-          role: preCheck.role,
+          username: trimmedUser,
+          fullName: trimmedUser,
+          role: entryRole,
         });
         setStaffNotice(
-          'عند التسجيل لأول مرة يجب ربط حسابك بحساب Google — يرجى اختيار حساب Google الخاص بك للمتابعة.'
+          'يرجى تسجيل أو ربط حساب Google أولاً لإنشاء جلسة موثقة، ثم سيتم التحقق من بياناتك وصلاحية دورك داخل البوابة.'
         );
         const gRes = await googleAdminGateSignIn();
         const chosen = { email: gRes.email, uid: gRes.uid, idToken: gRes.idToken };
         setPendingStaffGoogle(chosen);
+        setFirstTimeGoogleStep(null);
         setStaffNotice(null);
         await completeStaffPasswordAndGoogleLogin(chosen);
+        return;
       }
+
+      const idToken = await currentUser!.getIdToken();
+      const chosen = {
+        email: String(currentUser!.email || '').trim().toLowerCase(),
+        uid: currentUser!.uid,
+        idToken,
+      };
+      setPendingStaffGoogle(chosen);
+      await completeStaffPasswordAndGoogleLogin(chosen);
     } catch (err: any) {
       setStaffNotice(null);
       const msg = String(err?.message || '');
-      if (msg.includes('popup-closed-by-user') || msg.includes('popup-blocked')) {
+      const code = String(err?.code || '').toLowerCase();
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/popup-blocked' ||
+        msg.includes('popup-closed-by-user') ||
+        msg.includes('popup-blocked')
+      ) {
+        setFirstTimeGoogleStep({
+          username: trimmedUser,
+          fullName: trimmedUser,
+          role: entryRole,
+        });
         setStaffNotice(
-          'اضغط على زر «عرض حسابات Google والمتابعة بالربط» أدناه لاختيار حساب Google وإتمام أول تسجيل دخول.'
+          'اضغط على زر «عرض حسابات Google والمتابعة بالربط» أدناه لإتمام تسجيل دخول Google أولاً قبل التحقق من صلاحية الحساب.'
         );
+      } else if (code.startsWith('auth/') || msg.includes('auth/')) {
+        setStaffError(
+          formatFirebaseAuthErrorArabic(err, {
+            hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+            online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+          })
+        );
+      } else if (err instanceof ApiError && err.data?.errorKind === 'permission') {
+        const classified = classifyFirestoreError(err, String(err.data?.collection || 'admins'), {
+          query: typeof err.data?.query === 'string' ? err.data.query : undefined,
+        });
+        setStaffError(err.message || classified.userMessage);
       } else {
         setStaffError(msg || 'اسم المستخدم أو كلمة المرور غير صحيحة.');
       }
