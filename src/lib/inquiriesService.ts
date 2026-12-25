@@ -10,6 +10,10 @@ import {
 } from 'firebase/firestore';
 import { sanitizeTargetIdSegment } from './announcementRules.ts';
 import {
+  classifyFirestoreError,
+  requireFirebaseAuthForWrite,
+} from '../core/portalCore.ts';
+import {
   auth,
   db,
   firestoreCommitOfflineSafe,
@@ -546,6 +550,10 @@ export async function createPrivateInquiry(params: {
   text: string;
   attachment?: PrivateInquiryAttachment | null;
 }): Promise<{ inquiry: PrivateInquiryThread; message: PrivateInquiryMessage }> {
+  const authGuard = await requireFirebaseAuthForWrite('إرسال الاستفسار');
+  if (!authGuard.ok) {
+    throw new Error(authGuard.message);
+  }
   const session = getStoredStudentSession();
   const actor = resolveActor(params.actor);
   if (!actor || actor.kind !== 'student' || !actor.nationalId) {
@@ -638,8 +646,13 @@ export async function createPrivateInquiry(params: {
   saveOfflinePrivateInquiryMessages(inquiryId, [firstMessage]);
   dispatchInquiriesChanged();
 
-  await firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread));
-  await firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage));
+  try {
+    await firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread));
+    await firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage));
+  } catch (err) {
+    const classified = classifyFirestoreError(err, 'private_inquiries');
+    throw new Error(classified.userMessage);
+  }
   bumpSyncMetaSection('inquiries');
 
   try {
@@ -692,6 +705,10 @@ export async function createStaffPrivateInquiryToStudent(params: {
   text: string;
   attachment?: PrivateInquiryAttachment | null;
 }): Promise<{ inquiry: PrivateInquiryThread; message: PrivateInquiryMessage }> {
+  const authGuard = await requireFirebaseAuthForWrite('إرسال الرسالة الخاصة');
+  if (!authGuard.ok) {
+    throw new Error(authGuard.message);
+  }
   const actor = params.actor;
   if (!actor || actor.kind === 'student') {
     throw new Error('إرسال رسالة خاصة مباشرة إلى الطالب متاح لإدارة المدرسة والمدرسين فقط.');
@@ -765,10 +782,15 @@ export async function createStaffPrivateInquiryToStudent(params: {
   saveOfflinePrivateInquiryMessages(inquiryId, [firstMessage]);
   dispatchInquiriesChanged();
 
-  await Promise.all([
-    firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread)),
-    firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage)),
-  ]);
+  try {
+    await Promise.all([
+      firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread)),
+      firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage)),
+    ]);
+  } catch (err) {
+    const classified = classifyFirestoreError(err, 'private_inquiries');
+    throw new Error(classified.userMessage);
+  }
   bumpSyncMetaSection('inquiries');
 
   try {
@@ -800,6 +822,10 @@ export async function sendPrivateInquiryMessage(
     status?: PrivateInquiryStatus;
   }
 ): Promise<{ inquiry: PrivateInquiryThread; message: PrivateInquiryMessage }> {
+  const authGuard = await requireFirebaseAuthForWrite('إرسال الرد');
+  if (!authGuard.ok) {
+    throw new Error(authGuard.message);
+  }
   const actor = resolveActor(params.actor);
   if (!actor) {
     throw new Error('يرجى تسجيل الدخول لإرسال الرد.');
@@ -878,12 +904,17 @@ export async function sendPrivateInquiryMessage(
   saveOfflinePrivateInquiries(mergeThreads(loadOfflinePrivateInquiries(), [updatedThread]));
   dispatchInquiriesChanged();
 
-  await Promise.all([
-    firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), newMessage)),
-    firestoreCommitOfflineSafe(
-      setDoc(doc(db, 'private_inquiries', inquiryId), updatedThread, { merge: true })
-    ),
-  ]);
+  try {
+    await Promise.all([
+      firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), newMessage)),
+      firestoreCommitOfflineSafe(
+        setDoc(doc(db, 'private_inquiries', inquiryId), updatedThread, { merge: true })
+      ),
+    ]);
+  } catch (err) {
+    const classified = classifyFirestoreError(err, 'private_inquiry_messages');
+    throw new Error(classified.userMessage);
+  }
   bumpSyncMetaSection('inquiries');
 
   try {

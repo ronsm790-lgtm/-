@@ -24,6 +24,11 @@ import {
 import { ApiError } from './apiError.ts';
 import { auth, db } from './firebase.ts';
 import {
+  classifyFirestoreError,
+  normalizeCompactId,
+  requireFirebaseAuthForWrite,
+} from '../core/portalCore.ts';
+import {
   evaluateStaffGoogleBinding,
   maskEmailForDisplay,
   resolveStaffPasswordLoginRequirement,
@@ -388,21 +393,37 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   }
 
   if (path === '/api/public/results' && method === 'POST') {
-    const code = cleanCodeString(body.inquiryCode);
+    const code = normalizeCompactId(body.inquiryCode) || cleanCodeString(body.inquiryCode);
     if (!code) {
       throw new ApiError('يرجى إدخال رقم الهوية الوطنية الخاص بالطالب.', 400);
     }
 
     const [structure, settings] = await Promise.all([loadSchoolStructure(), loadSchoolSettings()]);
     const selectedYear = resolveYearFromStructure(structure, body.yearId);
-    const student = await getSingleStudentFromFirestore(
-      code,
-      body.yearId ? selectedYear.id : null,
-      structure
-    );
+    let student: Student | null = null;
+    try {
+      student = await getSingleStudentFromFirestore(
+        code,
+        body.yearId ? selectedYear.id : null,
+        structure
+      );
+    } catch (err) {
+      const classified = classifyFirestoreError(err, 'students');
+      const status =
+        classified.kind === 'auth' ? 401 : classified.kind === 'permission' ? 403 : 503;
+      throw new ApiError(classified.userMessage, status, {
+        errorKind: classified.kind,
+        errorCode: classified.code,
+        collection: classified.collection,
+        retryable: classified.retryable,
+      });
+    }
 
-    if (!student || (body.yearId && student.academicYearId !== selectedYear.id)) {
-      throw new ApiError('لا يوجد طالب مسجل بهذا الرقم في العام الدراسي المختار.', 404);
+    if (!student) {
+      throw new ApiError('لا يوجد طالب مسجل بهذا الرقم في السجلات.', 404, {
+        errorKind: 'not_found',
+        collection: 'students',
+      });
     }
     if (!student.isActive) {
       throw new ApiError(`حساب الطالب «${student.fullName}» معطّل حالياً من قبل الإدارة.`, 403);
@@ -553,7 +574,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   }
 
   if (path === '/api/public/attendance' && method === 'POST') {
-    const code = cleanCodeString(body.inquiryCode);
+    const code = normalizeCompactId(body.inquiryCode) || cleanCodeString(body.inquiryCode);
     if (!code) {
       throw new ApiError('يرجى إدخال رقم الهوية الوطنية الخاص بالطالب.', 400);
     }
@@ -563,14 +584,30 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       loadSchoolSettings(),
     ]);
     const selectedYear = resolveYearFromStructure(structure, body.yearId);
-    const student = await getSingleStudentFromFirestore(
-      code,
-      body.yearId ? selectedYear.id : null,
-      structure
-    );
+    let student: Student | null = null;
+    try {
+      student = await getSingleStudentFromFirestore(
+        code,
+        body.yearId ? selectedYear.id : null,
+        structure
+      );
+    } catch (err) {
+      const classified = classifyFirestoreError(err, 'students');
+      const status =
+        classified.kind === 'auth' ? 401 : classified.kind === 'permission' ? 403 : 503;
+      throw new ApiError(classified.userMessage, status, {
+        errorKind: classified.kind,
+        errorCode: classified.code,
+        collection: classified.collection,
+        retryable: classified.retryable,
+      });
+    }
 
-    if (!student || (body.yearId && student.academicYearId !== selectedYear.id)) {
-      throw new ApiError('لا يوجد طالب مسجل برقم الهوية الوطنية المدخل.', 404);
+    if (!student) {
+      throw new ApiError('لا يوجد طالب مسجل برقم الهوية الوطنية المدخل.', 404, {
+        errorKind: 'not_found',
+        collection: 'students',
+      });
     }
     if (!student.isActive) {
       throw new ApiError(`قيد الطالب «${student.fullName}» معطّل حالياً.`, 403);
@@ -606,7 +643,17 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   }
 
   if (path === '/api/public/objections' && method === 'POST') {
-    const code = cleanCodeString(body.inquiryCode);
+    const authGuard = await requireFirebaseAuthForWrite('إرسال اعتراض على الدرجة');
+    if (!authGuard.ok) {
+      throw new ApiError(authGuard.message, 401, {
+        errorKind: 'auth',
+        errorCode: authGuard.code,
+        collection: 'objections',
+        retryable: false,
+      });
+    }
+
+    const code = normalizeCompactId(body.inquiryCode) || cleanCodeString(body.inquiryCode);
     const examId = Number(body.examId);
     const subjectId = Number(body.subjectId);
     const reason = String(body.reason || '').trim();
@@ -619,9 +666,25 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (!yearObj.isCurrent) {
       throw new ApiError('لا يمكن تقديم اعتراض على درجات عام دراسي مؤرشف (للعرض فقط).', 403);
     }
-    const student = await getSingleStudentFromFirestore(code, yearObj.id, structure);
+    let student: Student | null = null;
+    try {
+      student = await getSingleStudentFromFirestore(code, yearObj.id, structure);
+    } catch (err) {
+      const classified = classifyFirestoreError(err, 'students');
+      const status =
+        classified.kind === 'auth' ? 401 : classified.kind === 'permission' ? 403 : 503;
+      throw new ApiError(classified.userMessage, status, {
+        errorKind: classified.kind,
+        errorCode: classified.code,
+        collection: classified.collection,
+        retryable: classified.retryable,
+      });
+    }
     if (!student) {
-      throw new ApiError('الطالب غير موجود في السجلات.', 404);
+      throw new ApiError('الطالب غير موجود في السجلات.', 404, {
+        errorKind: 'not_found',
+        collection: 'students',
+      });
     }
 
     const exam = structure.exams.find((e) => e.id === examId);
@@ -655,7 +718,24 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       resolvedBy: null,
       createdAt: now,
     };
-    await setDoc(doc(db, 'objections', String(id)), { ...entry, updatedAt: now } as any);
+    try {
+      await setDoc(doc(db, 'objections', String(id)), {
+        ...entry,
+        updatedAt: now,
+        submittedByUid: authGuard.uid,
+        submittedByEmail: authGuard.email,
+      } as any);
+    } catch (err) {
+      const classified = classifyFirestoreError(err, 'objections');
+      const status =
+        classified.kind === 'auth' ? 401 : classified.kind === 'permission' ? 403 : 503;
+      throw new ApiError(classified.userMessage, status, {
+        errorKind: classified.kind,
+        errorCode: classified.code,
+        collection: classified.collection,
+        retryable: classified.retryable,
+      });
+    }
     await bumpSyncMetaSection('grades').catch(() => {});
     return { ok: true, objection: entry } as T;
   }

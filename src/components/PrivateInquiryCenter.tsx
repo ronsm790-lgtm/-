@@ -38,6 +38,10 @@ import {
   loadSchoolStructure,
 } from '../lib/firestoreStore.ts';
 import {
+  classifyFirestoreError,
+  requireFirebaseAuthForWrite,
+} from '../core/portalCore.ts';
+import {
   getEligibleStudentsForStaffComposer,
   getStaffStudentClassOptions,
   getStaffStudentSectionOptions,
@@ -459,6 +463,12 @@ export function PrivateInquiryCenter({
       return;
     }
 
+    const authGuard = await requireFirebaseAuthForWrite('إرسال الاستفسار');
+    if (!authGuard.ok) {
+      setNewFormError(authGuard.message);
+      return;
+    }
+
     setSubmittingNew(true);
     try {
       const res = await createPrivateInquiry({
@@ -479,7 +489,8 @@ export function PrivateInquiryCenter({
       await loadList();
       setSelectedInquiryId(res.inquiry.id);
     } catch (err: any) {
-      setNewFormError(err?.message || 'تعذر إرسال الاستفسار.');
+      const classified = classifyFirestoreError(err, 'private_inquiries');
+      setNewFormError(err?.message || classified.userMessage);
     } finally {
       setSubmittingNew(false);
     }
@@ -516,6 +527,12 @@ export function PrivateInquiryCenter({
       return;
     }
 
+    const authGuard = await requireFirebaseAuthForWrite('إرسال الرسالة الخاصة للطالب');
+    if (!authGuard.ok) {
+      setStaffFormError(authGuard.message);
+      return;
+    }
+
     setSubmittingStaffMsg(true);
     try {
       const res = await createStaffPrivateInquiryToStudent({
@@ -544,7 +561,8 @@ export function PrivateInquiryCenter({
       await loadList();
       setSelectedInquiryId(res.inquiry.id);
     } catch (err: any) {
-      setStaffFormError(err?.message || 'تعذر إرسال الرسالة الخاصة للطالب.');
+      const classified = classifyFirestoreError(err, 'private_inquiries');
+      setStaffFormError(err?.message || classified.userMessage);
     } finally {
       setSubmittingStaffMsg(false);
     }
@@ -554,6 +572,11 @@ export function PrivateInquiryCenter({
     e.preventDefault();
     if (!selectedInquiryId || (!replyText.trim() && !replyAttachment)) return;
     setReplyError(null);
+    const authGuard = await requireFirebaseAuthForWrite('إرسال الرد');
+    if (!authGuard.ok) {
+      setReplyError(authGuard.message);
+      return;
+    }
     setSubmittingReply(true);
 
     try {
@@ -568,7 +591,8 @@ export function PrivateInquiryCenter({
       setReplyAttachment(null);
       await loadList();
     } catch (err: any) {
-      setReplyError(err?.message || 'تعذر إرسال الرد.');
+      const classified = classifyFirestoreError(err, 'private_inquiry_messages');
+      setReplyError(err?.message || classified.userMessage);
     } finally {
       setSubmittingReply(false);
     }

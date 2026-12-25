@@ -32,6 +32,11 @@ import {
 } from '../lib/firestoreService.ts';
 import { getSingleStudentFromFirestore, loadSchoolStructure } from '../lib/firestoreStore.ts';
 import {
+  classifyFirestoreError,
+  requireFirebaseAuthForWrite,
+  saveUnifiedSessionCard,
+} from '../core/portalCore.ts';
+import {
   buildAllPublishedReportCard,
   buildComputedSingleExamReportCard,
 } from '../lib/gradeRules.ts';
@@ -147,10 +152,12 @@ export function StudentDashboard({
   const [allReport, setAllReport] = useState<AllPublishedReportCard | null>(null);
   const [objectionNotices, setObjectionNotices] = useState<PublicObjectionNoticeItem[]>([]);
   const [gradesMessage, setGradesMessage] = useState<string | null>(null);
+  const [gradesErrorRetryable, setGradesErrorRetryable] = useState(false);
 
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceReport, setAttendanceReport] = useState<PublicAttendanceReport | null>(null);
   const [attendanceMessage, setAttendanceMessage] = useState<string | null>(null);
+  const [attendanceErrorRetryable, setAttendanceErrorRetryable] = useState(false);
 
   // Parent WhatsApp update on profile tab
   const [whatsappInput, setWhatsappInput] = useState(session.parentWhatsapp || '');
@@ -190,23 +197,28 @@ export function StudentDashboard({
 
   const [yearStudentRecord, setYearStudentRecord] = useState<Student | null>(null);
   const [yearStudentLoaded, setYearStudentLoaded] = useState<boolean>(false);
+  const [yearStudentError, setYearStudentError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     if (!session.nationalId || !effectiveSelectedYearId) {
       setYearStudentRecord(null);
       setYearStudentLoaded(false);
+      setYearStudentError(null);
       return;
     }
     setYearStudentLoaded(false);
+    setYearStudentError(null);
     getSingleStudentFromFirestore(session.nationalId, effectiveSelectedYearId)
       .then((rec) => {
         if (!active) return;
         setYearStudentRecord(rec);
         setYearStudentLoaded(true);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
+        const classified = classifyFirestoreError(err, 'students');
+        setYearStudentError(classified.userMessage);
         setYearStudentLoaded(true);
       });
     return () => {
@@ -220,11 +232,35 @@ export function StudentDashboard({
         session,
         yearStudentRecord,
         effectiveSelectedYearId,
-        yearStudentLoaded
+        yearStudentLoaded && !yearStudentError
       ),
-    [session, yearStudentRecord, effectiveSelectedYearId, yearStudentLoaded]
+    [session, yearStudentRecord, effectiveSelectedYearId, yearStudentLoaded, yearStudentError]
   );
   const effectiveSession = resolvedProfile.effectiveSession;
+
+  useEffect(() => {
+    if (!effectiveSession.nationalId) return;
+    saveUnifiedSessionCard({
+      role: 'student',
+      collection: 'students',
+      docId: effectiveSession.nationalId,
+      id: effectiveSession.studentId ?? effectiveSession.nationalId,
+      code: effectiveSession.nationalId,
+      inquiryCode: effectiveSession.nationalId,
+      studentId: effectiveSession.studentId ?? null,
+      nationalId: effectiveSession.nationalId,
+      email: effectiveSession.googleEmail,
+      fullName: effectiveSession.fullName,
+      classId: effectiveSession.classId,
+      className: effectiveSession.className,
+      sectionId: effectiveSession.sectionId,
+      sectionName: effectiveSession.sectionName,
+      academicYearId: effectiveSelectedYearId,
+      isActive: true,
+      uid: effectiveSession.googleUid ?? null,
+      resolvedAt: new Date().toISOString(),
+    });
+  }, [effectiveSelectedYearId, effectiveSession]);
 
   // When switching to an archived year, lock UI exclusively to official grades & attendance
   useEffect(() => {
@@ -433,7 +469,8 @@ export function StudentDashboard({
       const targetExamId = overrideExamId ?? selectedExamId;
       setLoadingReport(true);
       setGradesMessage(null);
-      if (yearStudentLoaded && !resolvedProfile.enrolledInSelectedYear) {
+      setGradesErrorRetryable(false);
+      if (yearStudentLoaded && !yearStudentError && !resolvedProfile.enrolledInSelectedYear) {
         setReport(null);
         setAllReport(null);
         setObjectionNotices([]);
@@ -502,11 +539,12 @@ export function StudentDashboard({
             data.message || 'لم تُنشر درجات معتمدة لهذا الامتحان بعد.'
           );
         }
-      } catch {
+      } catch (apiErr) {
         if (cached) {
           setLoadingReport(false);
           return;
         }
+        classifyFirestoreError(apiErr, 'grades');
         try {
           const [fsGrades, structure] = await Promise.all([
             fetchGradesForStudentFromFirestore(
@@ -652,8 +690,11 @@ export function StudentDashboard({
             }
           }
           setGradesMessage('لا توجد درجات منشورة متاحة لهذا العام الدراسي.');
-        } catch {
-          setGradesMessage('تعذر تحميل الدرجات حالياً.');
+          setGradesErrorRetryable(false);
+        } catch (fsErr) {
+          const classified = classifyFirestoreError(fsErr, 'grades');
+          setGradesMessage(classified.userMessage);
+          setGradesErrorRetryable(classified.retryable);
         }
       } finally {
         setLoadingReport(false);
@@ -667,6 +708,7 @@ export function StudentDashboard({
       selectedExamId,
       selectedYearObj?.name,
       settings,
+      yearStudentError,
       yearStudentLoaded,
     ]
   );
@@ -674,7 +716,8 @@ export function StudentDashboard({
   const loadAttendance = useCallback(async () => {
     setLoadingAttendance(true);
     setAttendanceMessage(null);
-    if (yearStudentLoaded && !resolvedProfile.enrolledInSelectedYear) {
+    setAttendanceErrorRetryable(false);
+    if (yearStudentLoaded && !yearStudentError && !resolvedProfile.enrolledInSelectedYear) {
       setAttendanceReport(null);
       setAttendanceMessage('لا يوجد تسجيل أو سجل غيابات لك في هذا العام الدراسي.');
       setLoadingAttendance(false);
@@ -703,11 +746,12 @@ export function StudentDashboard({
         effectiveSelectedYearId,
         data.report
       );
-    } catch {
+    } catch (apiErr) {
       if (cachedAtt) {
         setLoadingAttendance(false);
         return;
       }
+      classifyFirestoreError(apiErr, 'attendance');
       try {
         const fsAtt = await fetchAttendanceForStudentFromFirestore(
           effectiveSession.nationalId,
@@ -775,9 +819,12 @@ export function StudentDashboard({
           });
         } else {
           setAttendanceMessage('لا توجد غيابات منشورة مسجلة عليك حالياً.');
+          setAttendanceErrorRetryable(false);
         }
-      } catch {
-        setAttendanceMessage('لا توجد غيابات منشورة مسجلة عليك حالياً.');
+      } catch (fsErr) {
+        const classified = classifyFirestoreError(fsErr, 'attendance');
+        setAttendanceMessage(classified.userMessage);
+        setAttendanceErrorRetryable(classified.retryable);
       }
     } finally {
       setLoadingAttendance(false);
@@ -788,6 +835,7 @@ export function StudentDashboard({
     resolvedProfile.enrolledInSelectedYear,
     selectedYearObj?.name,
     settings,
+    yearStudentError,
     yearStudentLoaded,
   ]);
 
@@ -838,8 +886,13 @@ export function StudentDashboard({
   const handleSubmitObjection = async (e: FormEvent) => {
     e.preventDefault();
     if (!yearPermissions.canSubmitObjection || !objSubjectId || !objExamId || objReason.trim().length < 4) return;
-    setObjSubmitting(true);
     setObjNotice(null);
+    const authGuard = await requireFirebaseAuthForWrite('إرسال اعتراض على الدرجة');
+    if (!authGuard.ok) {
+      setObjNotice(authGuard.message);
+      return;
+    }
+    setObjSubmitting(true);
     try {
       const result = await saveWithOfflineFallback(
         '/api/public/objections',
@@ -861,7 +914,8 @@ export function StudentDashboard({
       setObjReason('');
       setShowObjectionForm(false);
     } catch (err: any) {
-      setObjNotice(err?.message || 'تعذر إرسال الاعتراض.');
+      const classified = classifyFirestoreError(err, 'objections');
+      setObjNotice(err?.message || classified.userMessage);
     } finally {
       setObjSubmitting(false);
     }
@@ -1081,8 +1135,18 @@ export function StudentDashboard({
                 onShowAllResults={() => setSelectedExamId('all')}
               />
             ) : (
-              <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-600">
-                {gradesMessage || 'لا توجد درجات منشورة حالياً.'}
+              <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-600 space-y-3">
+                <p>{gradesMessage || 'لا توجد درجات منشورة حالياً.'}</p>
+                {gradesErrorRetryable && (
+                  <button
+                    type="button"
+                    onClick={() => void loadGrades()}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
+                    <span>إعادة المحاولة</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1208,8 +1272,18 @@ export function StudentDashboard({
                 onSwitchToGrades={() => setActiveTab('grades')}
               />
             ) : (
-              <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-600">
-                {attendanceMessage || 'لا توجد غيابات منشورة مسجلة عليك حالياً.'}
+              <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-600 space-y-3">
+                <p>{attendanceMessage || 'لا توجد غيابات منشورة مسجلة عليك حالياً.'}</p>
+                {attendanceErrorRetryable && (
+                  <button
+                    type="button"
+                    onClick={() => void loadAttendance()}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
+                    <span>إعادة المحاولة</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1308,9 +1382,11 @@ export function StudentDashboard({
                 <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                   <span className="text-xs text-slate-500 block">الصف والشعبة ({selectedYearObj?.name || ''})</span>
                   <span className="font-bold text-[#0B1F3A] mt-0.5 block">
-                    {resolvedProfile.enrolledInSelectedYear
-                      ? `${effectiveSession.className} — شعبة ${effectiveSession.sectionName}`
-                      : 'غير مسجل في هذا العام الدراسي'}
+                    {yearStudentError
+                      ? yearStudentError
+                      : resolvedProfile.enrolledInSelectedYear
+                        ? `${effectiveSession.className} — شعبة ${effectiveSession.sectionName}`
+                        : 'غير مسجل في هذا العام الدراسي'}
                   </span>
                 </div>
                 <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">

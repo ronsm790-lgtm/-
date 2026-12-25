@@ -15,6 +15,7 @@ import {
   Lock,
   LogOut,
   MessageSquareWarning,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
@@ -40,6 +41,13 @@ import {
 } from '../lib/firestoreService.ts';
 import { loadSchoolStructure } from '../lib/firestoreStore.ts';
 import { formatFirebaseAuthErrorArabic } from '../lib/pwaAuthRules.ts';
+import {
+  classifyFirestoreError,
+  clearUnifiedSessionCard,
+  normalizeCompactId,
+  requireFirebaseAuthForWrite,
+  saveUnifiedSessionCard,
+} from '../core/portalCore.ts';
 import {
   buildAllPublishedReportCard,
   buildComputedSingleExamReportCard,
@@ -187,6 +195,8 @@ export function PublicPortal({
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
+  const lastRetryActionRef = useRef<(() => void) | null>(null);
   const [report, setReport] = useState<PublicReportCard | null>(null);
   const [reportExamId, setReportExamId] = useState<number | null>(null);
   const [allReport, setAllReport] = useState<AllPublishedReportCard | null>(null);
@@ -498,6 +508,7 @@ export function PublicPortal({
 
   const runInquiry = async (codeRaw: string, targetExamValue: string) => {
     setError(null);
+    setErrorRetryable(false);
     setReport(null);
     setReportExamId(null);
     setAllReport(null);
@@ -508,7 +519,7 @@ export function PublicPortal({
     setObjSuccess(null);
     setObjError(null);
 
-    const code = codeRaw.trim();
+    const code = normalizeCompactId(codeRaw);
     if (!code) {
       setError('يرجى إدخال رقم الهوية الوطنية الخاص بالطالب.');
       return;
@@ -517,6 +528,9 @@ export function PublicPortal({
       setError('يرجى اختيار نوع الامتحان المطلوب.');
       return;
     }
+    lastRetryActionRef.current = () => {
+      void runInquiry(code, targetExamValue);
+    };
 
     const isAll = targetExamValue === 'all';
     const usePublishSlug =
@@ -566,6 +580,21 @@ export function PublicPortal({
           yearId: data.yearId ?? selectedYearId ?? null,
           savedAt: new Date().toISOString(),
           persistent: true,
+        });
+        saveUnifiedSessionCard({
+          role: 'parent',
+          collection: 'students',
+          docId: code,
+          id: data.allReport.student.inquiryCode || code,
+          code: data.allReport.student.inquiryCode || code,
+          inquiryCode: data.allReport.student.inquiryCode || code,
+          nationalId: data.allReport.student.inquiryCode || code,
+          fullName: data.allReport.student.fullName,
+          className: data.allReport.student.className,
+          sectionName: data.allReport.student.sectionName,
+          academicYearId: data.yearId ?? selectedYearId ?? null,
+          isActive: true,
+          resolvedAt: new Date().toISOString(),
         });
         void fetchSyncMetaFromFirestore().then((meta) => {
           const ts = meta.sections.grades || meta.updatedAt || new Date().toISOString();
@@ -802,10 +831,23 @@ export function PublicPortal({
           });
           return;
         }
-      } catch {
-        // Ignore Firestore fallback error and show original API message
+      } catch (fsErr) {
+        const fsClassified = classifyFirestoreError(fsErr, 'students');
+        if (fsClassified.kind === 'permission' || fsClassified.kind === 'network' || fsClassified.kind === 'auth') {
+          setError(fsClassified.userMessage);
+          setErrorRetryable(fsClassified.retryable);
+          return;
+        }
       }
-      setError(err?.message || 'تعذر الاستعلام عن النتيجة.');
+      const apiErrKind = err?.data?.errorKind;
+      if (apiErrKind === 'not_found' || err?.status === 404) {
+        setError(err?.message || 'لا يوجد طالب مسجل بهذا الرقم في السجلات.');
+        setErrorRetryable(false);
+      } else {
+        const classified = classifyFirestoreError(err, 'students');
+        setError(err?.message || classified.userMessage);
+        setErrorRetryable(classified.retryable);
+      }
     } finally {
       setLoading(false);
     }
@@ -813,6 +855,7 @@ export function PublicPortal({
 
   const runAttendanceInquiry = async (codeRaw: string) => {
     setError(null);
+    setErrorRetryable(false);
     setReport(null);
     setReportExamId(null);
     setAllReport(null);
@@ -821,11 +864,14 @@ export function PublicPortal({
     setObjectionNotices([]);
     setShowObjectionForm(false);
 
-    const code = codeRaw.trim();
+    const code = normalizeCompactId(codeRaw);
     if (!code) {
       setError('يرجى إدخال رقم الهوية الوطنية الخاص بالطالب.');
       return;
     }
+    lastRetryActionRef.current = () => {
+      void runAttendanceInquiry(code);
+    };
 
     setLoading(true);
     try {
@@ -955,10 +1001,23 @@ export function PublicPortal({
           });
           return;
         }
-      } catch {
-        // fallback ignored
+      } catch (fsErr) {
+        const fsClassified = classifyFirestoreError(fsErr, 'students');
+        if (fsClassified.kind === 'permission' || fsClassified.kind === 'network' || fsClassified.kind === 'auth') {
+          setError(fsClassified.userMessage);
+          setErrorRetryable(fsClassified.retryable);
+          return;
+        }
       }
-      setError(err?.message || 'تعذر الاستعلام عن سجل الغيابات.');
+      const apiErrKind = err?.data?.errorKind;
+      if (apiErrKind === 'not_found' || err?.status === 404) {
+        setError(err?.message || 'لا يوجد طالب مسجل برقم الهوية الوطنية المدخل.');
+        setErrorRetryable(false);
+      } else {
+        const classified = classifyFirestoreError(err, 'students');
+        setError(err?.message || classified.userMessage);
+        setErrorRetryable(classified.retryable);
+      }
     } finally {
       setLoading(false);
     }
@@ -1050,6 +1109,7 @@ export function PublicPortal({
 
   const handleParentLogout = async () => {
     clearStoredParentSession();
+    clearUnifiedSessionCard();
     setParentSessionActive(false);
     setInquiryCode('');
     setReport(null);
@@ -1062,6 +1122,7 @@ export function PublicPortal({
     setShowObjectionForm(false);
     setSyncNotice(null);
     setError(null);
+    setErrorRetryable(false);
     await new Promise((resolve) => window.setTimeout(resolve, 0));
     resetInMemorySyncMeta();
     await clearAllLocalRoleCaches();
@@ -1271,6 +1332,12 @@ export function PublicPortal({
     setObjError(null);
     setObjSuccess(null);
 
+    const authGuard = await requireFirebaseAuthForWrite('إرسال اعتراض على الدرجة');
+    if (!authGuard.ok) {
+      setObjError(authGuard.message);
+      return;
+    }
+
     const targetExam = activeObjExam?.examId;
     const targetSubject = Number(objSubjectId || activeObjExam?.subjects[0]?.subjectId);
     const trimmedReason = objReason.trim();
@@ -1289,7 +1356,7 @@ export function PublicPortal({
         method: 'POST',
         body: JSON.stringify({
           yearId: resultYearId ?? selectedYearId,
-          inquiryCode: inquiryCode.trim(),
+          inquiryCode: normalizeCompactId(inquiryCode),
           examId: targetExam,
           subjectId: targetSubject,
           reason: trimmedReason,
@@ -1299,7 +1366,12 @@ export function PublicPortal({
       setObjReason('');
       setShowObjectionForm(false);
     } catch (err: any) {
-      setObjError(err?.message || 'تعذر إرسال الاعتراض.');
+      if (err?.status === 401 || err?.data?.errorKind === 'auth') {
+        setObjError(err?.message || 'يلزم تسجيل الدخول بحساب Google الموثق قبل إرسال الاعتراض.');
+      } else {
+        const classified = classifyFirestoreError(err, 'objections');
+        setObjError(err?.message || classified.userMessage);
+      }
     } finally {
       setObjSubmitting(false);
     }
@@ -1709,10 +1781,22 @@ export function PublicPortal({
                     {error && (
                       <div
                         role="alert"
-                        className="flex items-start gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm"
+                        className="flex flex-wrap items-start justify-between gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm"
                       >
-                        <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                        <p className="leading-relaxed">{error}</p>
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                          <p className="leading-relaxed">{error}</p>
+                        </div>
+                        {errorRetryable && lastRetryActionRef.current && (
+                          <button
+                            type="button"
+                            onClick={() => lastRetryActionRef.current?.()}
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer shrink-0"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
+                            <span>إعادة المحاولة</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2053,10 +2137,22 @@ export function PublicPortal({
                   <div className="no-print w-full max-w-[1600px] mx-auto px-3 sm:px-5 pt-4">
                     <div
                       role="alert"
-                      className="flex items-start gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm"
+                      className="flex flex-wrap items-start justify-between gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm"
                     >
-                      <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                      <p className="leading-relaxed">{error}</p>
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <p className="leading-relaxed">{error}</p>
+                      </div>
+                      {errorRetryable && lastRetryActionRef.current && (
+                        <button
+                          type="button"
+                          onClick={() => lastRetryActionRef.current?.()}
+                          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer shrink-0"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5 text-[#C59B27]" />
+                          <span>إعادة المحاولة</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2356,7 +2452,7 @@ export function PublicPortal({
                             {objError && (
                               <div
                                 role="alert"
-                                className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-80 text-xs sm:text-sm"
+                                className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm"
                               >
                                 {objError}
                               </div>

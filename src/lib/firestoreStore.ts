@@ -45,6 +45,13 @@ import {
 } from './academicYearRules.ts';
 import { classifyAuditOperation } from './auditRules.ts';
 import {
+  classifyFirestoreError,
+  matchesIdentityRecord,
+  normalizeCompactId,
+  parseNumericId,
+  pickIdentityByYear,
+} from '../core/portalCore.ts';
+import {
   getLocalBucketSync,
   getLocalCacheEpoch,
   getLocalKvSync,
@@ -1677,7 +1684,7 @@ export async function getSingleStudentFromFirestore(
   yearId?: number | null,
   structure?: StoredStructure
 ): Promise<Student | null> {
-  const code = normalizeNationalId(inquiryCode);
+  const code = normalizeCompactId(inquiryCode) || normalizeNationalId(inquiryCode);
   if (!code) return null;
   const stStruct = structure || (await loadSchoolStructure());
   const bucketKey = `scoped_student:${code}:${yearId ?? 'any'}`;
@@ -1713,7 +1720,7 @@ export async function getSingleStudentFromFirestore(
     });
 
     if (!needsSync && cached) {
-      if (!yearId || cached.academicYearId === yearId) return cached;
+      if (!yearId || !cached.academicYearId || cached.academicYearId === yearId) return cached;
     }
 
     const saveMatch = (stu: Student) => {
@@ -1737,34 +1744,100 @@ export async function getSingleStudentFromFirestore(
     }
     candidateDocIds.add(code);
 
+    let firstError: unknown = null;
+    let firstErrorKind: 'permission' | 'network' | 'auth' | 'unknown' | null = null;
+    const recordError = (err: unknown) => {
+      const classified = classifyFirestoreError(err, 'students');
+      if (
+        !firstError ||
+        (firstErrorKind !== 'permission' && classified.kind === 'permission') ||
+        (firstErrorKind !== 'permission' &&
+          firstErrorKind !== 'network' &&
+          classified.kind === 'network')
+      ) {
+        firstError = err;
+        firstErrorKind =
+          classified.kind === 'not_found' ? 'unknown' : classified.kind;
+      }
+    };
+
+    const matchedStudents: Student[] = [];
+    const seenDocIds = new Set<string>();
+    const collectCandidate = (docId: string, raw: Record<string, unknown> | undefined) => {
+      if (!raw || seenDocIds.has(docId)) return;
+      seenDocIds.add(docId);
+      if (!matchesIdentityRecord(docId, raw, code)) return;
+      const stu = normalizeStudentDoc(docId, raw, stStruct);
+      if (stu) matchedStudents.push(stu);
+    };
+
     for (const candidateId of candidateDocIds) {
-      const snap = await resilientGetDoc(doc(db, 'students', candidateId)).catch(() => null);
-      if (snap?.exists()) {
-        const stu = normalizeStudentDoc(snap.id, snap.data() as Record<string, unknown>, stStruct);
-        if (stu && (!yearId || stu.academicYearId === yearId)) {
-          return saveMatch(stu);
+      try {
+        const snap = await resilientGetDoc(doc(db, 'students', candidateId));
+        if (snap && snap.exists()) {
+          collectCandidate(snap.id, snap.data() as Record<string, unknown>);
+          const exact = pickIdentityByYear(matchedStudents, yearId, false);
+          if (exact && (!yearId || !exact.academicYearId || exact.academicYearId === yearId)) {
+            return saveMatch(exact);
+          }
+        }
+      } catch (err) {
+        recordError(err);
+      }
+    }
+
+    const numericCode = parseNumericId(code);
+    const searchFields = ['inquiryCode', 'nationalId', 'code', 'studentId'] as const;
+    const searchValues: Array<string | number> = numericCode !== null ? [code, numericCode] : [code];
+
+    if (auth.currentUser) {
+      for (const field of searchFields) {
+        for (const val of searchValues) {
+          try {
+            const qSnap = await resilientGetDocs(
+              query(collection(db, 'students'), where(field, '==', val))
+            );
+            qSnap?.forEach((d) => collectCandidate(d.id, d.data() as Record<string, unknown>));
+          } catch (err) {
+            recordError(err);
+          }
+        }
+      }
+    } else if (matchedStudents.length === 0) {
+      // Even without a signed-in user, try string/numeric lookup by inquiryCode/nationalId so rules permitting public reads work cleanly
+      for (const field of ['inquiryCode', 'nationalId'] as const) {
+        for (const val of searchValues) {
+          try {
+            const qSnap = await resilientGetDocs(
+              query(collection(db, 'students'), where(field, '==', val))
+            );
+            qSnap?.forEach((d) => collectCandidate(d.id, d.data() as Record<string, unknown>));
+          } catch (err) {
+            recordError(err);
+          }
         }
       }
     }
 
-    if (auth.currentUser) {
-      const qSnap = await resilientGetDocs(
-        query(collection(db, 'students'), where('inquiryCode', '==', code))
-      ).catch(() => null);
-      if (qSnap && !qSnap.empty) {
-        const validDocs = qSnap.docs
-          .map((d) => normalizeStudentDoc(d.id, d.data() as Record<string, unknown>, stStruct))
-          .filter((s): s is Student => Boolean(s));
-        const exact = pickBestApprovedStudentRecord(validDocs, yearId);
-        if (exact) {
-          return saveMatch(exact);
-        }
-        // Online authoritative query succeeded and returned zero records for this yearId:
-        // remove any stale cache for this year instead of serving outdated year data.
-        removeLocalKv(bucketKey);
-        return null;
+    if (matchedStudents.length > 0) {
+      const best =
+        pickBestApprovedStudentRecord(matchedStudents, yearId) ??
+        pickIdentityByYear(matchedStudents, yearId, false);
+      if (best) {
+        return saveMatch(best);
       }
     }
+
+    if (firstError) {
+      if (cached) return cached;
+      throw firstError;
+    }
+
+    // Online authoritative query succeeded with zero matches: clear stale cache
+    if (auth.currentUser) {
+      removeLocalKv(bucketKey);
+    }
+    return null;
   }
 
   return cached ?? null;

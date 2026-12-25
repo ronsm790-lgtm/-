@@ -27,6 +27,13 @@ import {
   resolveEffectiveSelectedYearId,
 } from './academicYearRules.ts';
 import {
+  classifyFirestoreError,
+  matchesIdentityRecord,
+  normalizeCompactId,
+  parseNumericId,
+  pickIdentityByYear,
+} from '../core/portalCore.ts';
+import {
   bumpSyncMetaSection,
   bumpSyncMetaSections,
 } from './syncMetaService.ts';
@@ -161,48 +168,80 @@ export async function getStudentFromFirestore(
   preferredYearId?: number | null,
   strictYear = false
 ): Promise<Student | null> {
-  const cleanCode = normalizeNationalIdInput(nationalId);
+  const cleanCode = normalizeCompactId(nationalId) || normalizeNationalIdInput(nationalId);
   if (!cleanCode) return null;
 
-  const docPath = `students/${cleanCode}`;
+  const numericCode = parseNumericId(cleanCode);
+  const searchValues: Array<string | number> =
+    numericCode !== null ? [cleanCode, numericCode] : [cleanCode];
+  const fields = ['inquiryCode', 'nationalId', 'code', 'studentId'] as const;
+
+  const candidates: Student[] = [];
+  const seenDocIds = new Set<string>();
+  let firstError: unknown = null;
+  let firstErrorKind: 'permission' | 'network' | 'auth' | 'unknown' | null = null;
+
+  const recordError = (err: unknown) => {
+    const classified = classifyFirestoreError(err, 'students');
+    if (
+      !firstError ||
+      (firstErrorKind !== 'permission' && classified.kind === 'permission') ||
+      (firstErrorKind !== 'permission' &&
+        firstErrorKind !== 'network' &&
+        classified.kind === 'network')
+    ) {
+      firstError = err;
+      firstErrorKind = classified.kind === 'not_found' ? 'unknown' : classified.kind;
+    }
+  };
+
+  const collect = (id: string, raw: Record<string, unknown> | undefined) => {
+    if (!raw || seenDocIds.has(id)) return;
+    seenDocIds.add(id);
+    if (!matchesIdentityRecord(id, raw, cleanCode)) return;
+    const normalized = normalizeFirestoreStudent(id, raw);
+    if (normalized) {
+      candidates.push(normalized);
+    }
+  };
+
   try {
-    const [directSnap, byInquirySnap, byNationalSnap] = await Promise.all([
-      resilientGetDoc(doc(db, 'students', cleanCode)).catch(() => null),
-      resilientGetDocs(query(collection(db, 'students'), where('inquiryCode', '==', cleanCode))),
-      resilientGetDocs(query(collection(db, 'students'), where('nationalId', '==', cleanCode))).catch(
-        () => null
-      ),
-    ]);
-
-    const candidates: Student[] = [];
-    const seenDocIds = new Set<string>();
-    const collect = (id: string, raw: Record<string, unknown> | undefined) => {
-      if (!raw || seenDocIds.has(id)) return;
-      seenDocIds.add(id);
-      const normalized = normalizeFirestoreStudent(id, raw);
-      if (normalized && normalized.inquiryCode === cleanCode) {
-        candidates.push(normalized);
-      }
-    };
-
-    if (directSnap?.exists()) {
-      collect(directSnap.id, directSnap.data());
+    const directSnap = await resilientGetDoc(doc(db, 'students', cleanCode));
+    if (directSnap && directSnap.exists()) {
+      collect(directSnap.id, directSnap.data() as Record<string, unknown>);
     }
-    byInquirySnap?.forEach((d) => collect(d.id, d.data()));
-    byNationalSnap?.forEach((d) => collect(d.id, d.data()));
-
-    if (preferredYearId) {
-      const exact = pickBestApprovedStudentRecord(candidates, preferredYearId);
-      if (exact || strictYear) return exact;
-    }
-    return pickBestApprovedStudentRecord(candidates);
-  } catch (error) {
-    if (isPermissionDeniedError(error)) {
-      handleFirestoreError(error, OperationType.GET, docPath);
-    }
-    console.error('Firestore getStudentFromFirestore error:', error);
-    return null;
+  } catch (err) {
+    recordError(err);
   }
+
+  for (const field of fields) {
+    for (const val of searchValues) {
+      try {
+        const snap = await resilientGetDocs(
+          query(collection(db, 'students'), where(field, '==', val))
+        );
+        snap?.forEach((d) => collect(d.id, d.data() as Record<string, unknown>));
+      } catch (err) {
+        recordError(err);
+      }
+    }
+  }
+
+  if (candidates.length > 0) {
+    const best =
+      pickBestApprovedStudentRecord(candidates, preferredYearId ?? undefined) ??
+      pickIdentityByYear(candidates, preferredYearId, strictYear);
+    return best ?? pickIdentityByYear(candidates, preferredYearId, false);
+  }
+
+  if (firstError) {
+    if (firstErrorKind === 'permission') {
+      handleFirestoreError(firstError, OperationType.GET, `students/${cleanCode}`);
+    }
+    throw firstError;
+  }
+
+  return null;
 }
 
 /**
