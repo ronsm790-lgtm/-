@@ -128,7 +128,7 @@ test('supervisor RBAC permissions control access to main sections and administra
   assert.equal(canAccessMainSection(limitedSupervisor, 'grades'), true);
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'school_structure'), false);
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'operations_log'), false);
-  assert.equal(canAccessAdminSubsection(limitedSupervisor, 'teachers_staff'), false);
+  assert.equal(canAccessAdminSubsection(limitedSupervisor, 'teachers_staff'), true);
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'admins_permissions'), false);
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'weekly_schedules'), false);
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'general_settings'), true);
@@ -196,11 +196,11 @@ test('teacher role sees home, grades, schedules, administration and is restricte
   });
 });
 
-test('deleteTeachers permission lets supervisors access teachers_staff and delete any teacher without requiring manageSettings', () => {
+test('owner and all supervisors can access teachers_staff and delete any teacher while teachers cannot', () => {
   const owner = { role: 'owner' as const, permissions: fullPerms };
   assert.equal(canDeleteTeacherAccount(owner), true);
 
-  const supDeleteOnly = {
+  const supMinimal = {
     role: 'supervisor' as const,
     permissions: {
       manageStudents: false,
@@ -212,12 +212,11 @@ test('deleteTeachers permission lets supervisors access teachers_staff and delet
       manageSettings: false,
       manageNotes: false,
       manageSchedules: false,
-      deleteTeachers: true,
     },
   };
-  assert.equal(canDeleteTeacherAccount(supDeleteOnly), true);
-  assert.equal(canAccessAdminSubsection(supDeleteOnly, 'teachers_staff'), true);
-  assert.equal(canAccessAdminSubsection(supDeleteOnly, 'admins_permissions'), false);
+  assert.equal(canDeleteTeacherAccount(supMinimal), true);
+  assert.equal(canAccessAdminSubsection(supMinimal, 'teachers_staff'), true);
+  assert.equal(canAccessAdminSubsection(supMinimal, 'admins_permissions'), false);
 
   const supLegacySettings = {
     role: 'supervisor' as const,
@@ -235,15 +234,9 @@ test('deleteTeachers permission lets supervisors access teachers_staff and delet
   };
   assert.equal(canDeleteTeacherAccount(supLegacySettings), true);
 
-  const supExplicitlyDenied = {
-    role: 'supervisor' as const,
-    permissions: { ...supLegacySettings.permissions, deleteTeachers: false },
-  };
-  assert.equal(canDeleteTeacherAccount(supExplicitlyDenied), false);
-
   const teacher = {
     role: 'teacher' as const,
-    permissions: { ...fullPerms, deleteTeachers: true },
+    permissions: { ...fullPerms },
   };
   assert.equal(canDeleteTeacherAccount(teacher), false);
 });

@@ -160,12 +160,7 @@ function canSupervisorManageSchedules(admin: Pick<AdminUser, 'role' | 'permissio
 export function canDeleteTeacherAccount(
   admin: Pick<AdminUser, 'role' | 'permissions'>
 ): boolean {
-  if (admin.role === 'owner') return true;
-  if (admin.role !== 'supervisor') return false;
-  if (admin.permissions?.deleteTeachers === false) return false;
-  if (admin.permissions?.deleteTeachers === true) return true;
-  // Backward compatibility for existing supervisor accounts created before deleteTeachers flag existed
-  return Boolean(admin.permissions?.manageSettings);
+  return admin.role === 'owner' || admin.role === 'supervisor';
 }
 
 export function canAccessAdminSubsection(
@@ -186,7 +181,7 @@ export function canAccessAdminSubsection(
     case 'school_structure':
       return hasPerm(admin, 'manageStructure');
     case 'teachers_staff':
-      return hasPerm(admin, 'manageSettings') || canDeleteTeacherAccount(admin);
+      return canDeleteTeacherAccount(admin);
     case 'admins_permissions':
     case 'operations_log':
       return hasPerm(admin, 'manageSettings');
