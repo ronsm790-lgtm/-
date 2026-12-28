@@ -7,6 +7,7 @@ import {
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { canDeleteTeacherAccount } from './adminNavigation.ts';
 import { resolveFilenameFromContentDisposition } from './controlGrouping.ts';
 import {
   isControlAllowedExamName,
@@ -2229,12 +2230,18 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
   if (userIdMatch && method === 'DELETE') {
     assertManager(admin);
-    assertPerm(admin, 'manageSettings');
     const targetId = Number(userIdMatch[1]);
     const target = await findStoredAdminById(targetId);
     if (!target) throw new ApiError('الحساب غير موجود.', 404);
     if (target.role === 'owner') {
       throw new ApiError('لا يمكن حذف حساب المدير للنظام.', 400);
+    }
+    if (target.role === 'teacher') {
+      if (!canDeleteTeacherAccount(admin)) {
+        throw new ApiError('ليس لديك صلاحية حذف حسابات الأساتذة والمدرسين.', 403);
+      }
+    } else {
+      assertPerm(admin, 'manageSettings');
     }
     await deleteStoredAdmin(target.username);
     return { ok: true } as T;

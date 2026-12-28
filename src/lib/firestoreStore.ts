@@ -141,6 +141,7 @@ export const OWNER_DEFAULT_PERMISSIONS: AdminPermissions = {
   manageSettings: true,
   manageNotes: true,
   manageSchedules: true,
+  deleteTeachers: true,
 };
 
 export const TEACHER_DEFAULT_PERMISSIONS: AdminPermissions = {
@@ -153,6 +154,7 @@ export const TEACHER_DEFAULT_PERMISSIONS: AdminPermissions = {
   manageSettings: false,
   manageNotes: false,
   manageSchedules: false,
+  deleteTeachers: false,
 };
 
 export interface StoredAdminRecord {

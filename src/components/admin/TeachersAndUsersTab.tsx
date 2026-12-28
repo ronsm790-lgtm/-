@@ -17,6 +17,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { canDeleteTeacherAccount } from '../../lib/adminNavigation.ts';
 import { apiFetch } from '../../lib/api.ts';
 import {
   deduplicateTeacherAssignments,
@@ -71,6 +72,7 @@ const PERMISSION_LABELS: Record<keyof AdminPermissions, string> = {
   manageSettings: 'تعديل إعدادات المدرسة والصلاحيات',
   manageNotes: 'إدارة المفكرة الإدارية',
   manageSchedules: 'إدارة الجداول الأسبوعية والامتحانات',
+  deleteTeachers: 'حذف حسابات الأساتذة والمدرسين',
 };
 
 const FULL_SUPERVISOR_PERMS: AdminPermissions = {
@@ -83,6 +85,7 @@ const FULL_SUPERVISOR_PERMS: AdminPermissions = {
   manageSettings: true,
   manageNotes: true,
   manageSchedules: true,
+  deleteTeachers: true,
 };
 
 export function TeachersAndUsersTab({
@@ -507,9 +510,10 @@ export function TeachersAndUsersTab({
     }
   };
 
-  const canDeleteTeacher =
+  const canManageSettings =
     currentAdmin.role === 'owner' ||
     (currentAdmin.role === 'supervisor' && Boolean(currentAdmin.permissions?.manageSettings));
+  const canDeleteTeacher = canDeleteTeacherAccount(currentAdmin);
 
   const handleDeleteUser = async (u: AdminUser) => {
     if (deletingUserId !== null) return;
@@ -758,7 +762,7 @@ export function TeachersAndUsersTab({
                 <History className="w-4 h-4 text-[#1E4E8C]" />
                 <span>سجل التجاوزات التدقيقي</span>
               </button>
-              {!teacherFormOpen && (
+              {canManageSettings && !teacherFormOpen && (
                 <button
                   type="button"
                   onClick={openNewTeacherForm}
@@ -1342,28 +1346,32 @@ export function TeachersAndUsersTab({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleUserActive(t)}
-                        className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg cursor-pointer border ${
-                          t.isActive
-                            ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
-                            : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-200'
-                        }`}
-                      >
-                        {t.isActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-                        <span>{t.isActive ? 'تعطيل' : 'تنشيط'}</span>
-                      </button>
+                      {canManageSettings && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleUserActive(t)}
+                            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg cursor-pointer border ${
+                              t.isActive
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-200'
+                            }`}
+                          >
+                            {t.isActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                            <span>{t.isActive ? 'تعطيل' : 'تنشيط'}</span>
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => startEditTeacher(t)}
-                        aria-label={`تعديل المدرس ${t.fullName}`}
-                        className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-bold bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white rounded-lg cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5 text-[#C59B27]" />
-                        <span>تعديل الإسنادات والبيانات</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => startEditTeacher(t)}
+                            aria-label={`تعديل المدرس ${t.fullName}`}
+                            className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-bold bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white rounded-lg cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-[#C59B27]" />
+                            <span>تعديل الإسنادات والبيانات</span>
+                          </button>
+                        </>
+                      )}
 
                       {canDeleteTeacher && (
                         confirmDeleteId === t.id ? (
@@ -1545,7 +1553,11 @@ export function TeachersAndUsersTab({
           <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
             {supervisorsAndOwner.map((u) => {
               const activePermLabels = (Object.keys(PERMISSION_LABELS) as Array<keyof AdminPermissions>)
-                .filter((k) => Boolean(u.permissions?.[k]))
+                .filter((k) =>
+                  k === 'deleteTeachers'
+                    ? canDeleteTeacherAccount(u)
+                    : Boolean(u.permissions?.[k])
+                )
                 .map((k) => PERMISSION_LABELS[k]);
               return (
                 <div

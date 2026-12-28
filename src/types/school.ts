@@ -37,6 +37,7 @@ export interface AdminPermissions {
   manageSettings: boolean;
   manageNotes: boolean;
   manageSchedules?: boolean;
+  deleteTeachers?: boolean;
 }
 
 export interface AdminUser {

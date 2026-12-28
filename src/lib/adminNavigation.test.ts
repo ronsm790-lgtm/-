@@ -5,6 +5,7 @@ import {
   MAIN_SECTIONS_ORDER,
   canAccessAdminSubsection,
   canAccessMainSection,
+  canDeleteTeacherAccount,
   getDefaultAdminSubsection,
   getDefaultMainSection,
   getVisibleAdminSubsections,
@@ -194,3 +195,56 @@ test('teacher role sees home, grades, schedules, administration and is restricte
     gradesSub: 'group_results',
   });
 });
+
+test('deleteTeachers permission lets supervisors access teachers_staff and delete any teacher without requiring manageSettings', () => {
+  const owner = { role: 'owner' as const, permissions: fullPerms };
+  assert.equal(canDeleteTeacherAccount(owner), true);
+
+  const supDeleteOnly = {
+    role: 'supervisor' as const,
+    permissions: {
+      manageStudents: false,
+      manageStructure: false,
+      manageGrades: false,
+      publishGrades: false,
+      manageImportExport: false,
+      manageAnnouncements: false,
+      manageSettings: false,
+      manageNotes: false,
+      manageSchedules: false,
+      deleteTeachers: true,
+    },
+  };
+  assert.equal(canDeleteTeacherAccount(supDeleteOnly), true);
+  assert.equal(canAccessAdminSubsection(supDeleteOnly, 'teachers_staff'), true);
+  assert.equal(canAccessAdminSubsection(supDeleteOnly, 'admins_permissions'), false);
+
+  const supLegacySettings = {
+    role: 'supervisor' as const,
+    permissions: {
+      manageStudents: false,
+      manageStructure: false,
+      manageGrades: false,
+      publishGrades: false,
+      manageImportExport: false,
+      manageAnnouncements: false,
+      manageSettings: true,
+      manageNotes: false,
+      manageSchedules: false,
+    },
+  };
+  assert.equal(canDeleteTeacherAccount(supLegacySettings), true);
+
+  const supExplicitlyDenied = {
+    role: 'supervisor' as const,
+    permissions: { ...supLegacySettings.permissions, deleteTeachers: false },
+  };
+  assert.equal(canDeleteTeacherAccount(supExplicitlyDenied), false);
+
+  const teacher = {
+    role: 'teacher' as const,
+    permissions: { ...fullPerms, deleteTeachers: true },
+  };
+  assert.equal(canDeleteTeacherAccount(teacher), false);
+});
+
