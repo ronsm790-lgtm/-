@@ -1344,37 +1344,25 @@ export function TeachersAndUsersTab({
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="w-full sm:w-auto min-w-0 flex flex-wrap items-center gap-2">
                       {canManageSettings && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleUserActive(t)}
-                            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg cursor-pointer border ${
-                              t.isActive
-                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
-                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-200'
-                            }`}
-                          >
-                            {t.isActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-                            <span>{t.isActive ? 'تعطيل' : 'تنشيط'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => startEditTeacher(t)}
-                            aria-label={`تعديل المدرس ${t.fullName}`}
-                            className="min-h-[38px] inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-bold bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white rounded-lg cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5 text-[#C59B27]" />
-                            <span>تعديل الإسنادات والبيانات</span>
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleUserActive(t)}
+                          className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg cursor-pointer border ${
+                            t.isActive
+                              ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border-emerald-200'
+                          }`}
+                        >
+                          {t.isActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                          <span>{t.isActive ? 'تعطيل' : 'تنشيط'}</span>
+                        </button>
                       )}
 
                       {canDeleteTeacher && t.role === 'teacher' && (
                         confirmDeleteId === t.id ? (
-                          <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
+                          <div className="flex flex-wrap items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
                             <button
                               type="button"
                               disabled={deletingUserId === t.id}
@@ -1397,12 +1385,24 @@ export function TeachersAndUsersTab({
                             type="button"
                             onClick={() => setConfirmDeleteId(t.id)}
                             aria-label={`حذف المدرس ${t.fullName}`}
-                            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer transition-colors"
+                            className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>حذف</span>
                           </button>
                         )
+                      )}
+
+                      {canManageSettings && (
+                        <button
+                          type="button"
+                          onClick={() => startEditTeacher(t)}
+                          aria-label={`تعديل المدرس ${t.fullName}`}
+                          className="w-full sm:w-auto min-h-[38px] inline-flex items-center justify-center gap-1 px-3.5 py-1.5 text-xs font-bold bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white rounded-lg cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5 text-[#C59B27]" />
+                          <span>تعديل الإسنادات والبيانات</span>
+                        </button>
                       )}
                     </div>
                   </div>
