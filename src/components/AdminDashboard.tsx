@@ -25,6 +25,7 @@ import {
   WifiOff,
   Activity,
   ArrowRight,
+  UserCheck,
 } from "lucide-react";
 import {
   ADMINISTRATION_SUBSECTION_META,
@@ -99,6 +100,7 @@ import { StructureTab } from "./admin/StructureTab.tsx";
 import { StudentsTab } from "./admin/StudentsTab.tsx";
 import { TeacherSchedulesView } from "./admin/TeacherSchedulesView.tsx";
 import { TeachersAndUsersTab } from "./admin/TeachersAndUsersTab.tsx";
+import { AccountRequestsTab } from "./admin/AccountRequestsTab.tsx";
 import { HomeFeedSection } from "./HomeFeedSection.tsx";
 import { PrivateInquiryCenter } from "./PrivateInquiryCenter.tsx";
 import { NotificationsCenterDrawer } from "./NotificationsCenterDrawer.tsx";
@@ -137,7 +139,8 @@ var ADMIN_SUBSECTION_ICONS = {
 	admins_permissions: UserCog,
 	weekly_schedules: CalendarRange,
 	exam_schedules: CalendarCheck2,
-	operations_log: Activity
+	operations_log: Activity,
+	account_requests: UserCheck
 };
 function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdated, onPublicDataChanged, onLogout, onViewPublic }) {
 	const { setNotificationsHandler, setAcademicYearHandler } = useAppearance();
@@ -151,7 +154,6 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	const [homeSubTab, setHomeSubTab] = (0, useState)("feed");
 	const [adminSubTab, setAdminSubTab] = (0, useState)(() => getDefaultAdminSubsection(admin));
 	const [staffAvatarUrl, setStaffAvatarUrl] = (0, useState)(admin.avatarUrl ?? null);
-	const [studentsSubTab, setStudentsSubTab] = (0, useState)("list");
 	const [gradesSubTab, setGradesSubTab] = (0, useState)(isTeacher ? "grades" : "control");
 	(0, useEffect)(() => {
 		if (!canAccessMainSection(admin, activeSection)) setActiveSection(getDefaultMainSection(admin));
@@ -676,7 +678,6 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		if (resolved.section === "administration") {
 			if (resolved.adminSub) setAdminSubTab(resolved.adminSub);
 		}
-		if (resolved.studentsSub) setStudentsSubTab(resolved.studentsSub);
 		if (resolved.gradesSub) setGradesSubTab(resolved.gradesSub);
 	}, [admin]);
 	(0, useEffect)(() => {
@@ -703,7 +704,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		const homeTotal = unreadNotificationsCount + openInquiriesCount;
 		return {
 			home: homeTotal > 0 ? homeTotal : void 0,
-			students: pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0,
+			administration: pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0,
 			grades: pendingObjectionsCount > 0 ? pendingObjectionsCount : void 0
 		};
 	}, [
@@ -739,7 +740,6 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			return ADMINISTRATION_SUBSECTION_META[adminSubTab]?.label ?? "";
 		}
 		if (activeSection === "students") {
-			if (studentsSubTab === "requests") return "طلبات تغيير الحسابات";
 			return "سجلات الطلبة والملفات";
 		}
 		if (activeSection === "schedules") {
@@ -758,8 +758,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		adminSubTab,
 		gradesSubTab,
 		homeSubTab,
-		isTeacher,
-		studentsSubTab
+		isTeacher
 	]);
 	return /* @__PURE__ */ _jsxs("div", {
 		className: "min-h-[calc(100vh-8rem)] bg-[#F8FAFC] dark:bg-[#071224] flex flex-col lg:flex-row print:block print:bg-white print:min-h-0 transition-colors",
@@ -1080,7 +1079,8 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 										items: visibleAdminSubsections.map((sub) => ({
 											id: sub.id,
 											label: sub.shortLabel || sub.label,
-											icon: ADMIN_SUBSECTION_ICONS[sub.id]
+											icon: ADMIN_SUBSECTION_ICONS[sub.id],
+											badge: sub.id === "account_requests" && pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0
 										}))
 									}),
 									/* @__PURE__ */ _jsxs(Fragment, { children: [
@@ -1155,6 +1155,10 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 										selectedYearId,
 										settings,
 										lockedSubTab: "exams"
+									}),
+									adminSubTab === "account_requests" && canAccessAdminSubsection(admin, "account_requests") && /* @__PURE__ */ _jsx(AccountRequestsTab, {
+										currentAdmin: admin,
+										onPendingCountChanged: setPendingAccountRequestsCount
 									})
 								] })]
 							}),
@@ -1166,9 +1170,6 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								exams,
 								selectedYearId,
 								canManage: isManager || admin.permissions.manageStudents,
-								initialSubTab: studentsSubTab,
-								pendingAccountRequestsCount,
-								onPendingAccountRequestsChange: setPendingAccountRequestsCount,
 								onStudentDeleted: (deletedStudent) => {
 									setStudents((prev) => prev.filter((s) => s.id !== deletedStudent.id));
 									setStats((prev) => prev ? {

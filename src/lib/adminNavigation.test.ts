@@ -26,7 +26,7 @@ const fullPerms: AdminPermissions = {
   manageSchedules: true,
 };
 
-test('owner sees the 5 main sections starting with home plus 7 administration subsections', () => {
+test('owner sees the 5 main sections starting with home plus 8 administration subsections', () => {
   const owner = { role: 'owner' as const, permissions: fullPerms };
   const main = getVisibleMainSections(owner);
   assert.deepEqual(
@@ -43,8 +43,10 @@ test('owner sees the 5 main sections starting with home plus 7 administration su
     subs.map((s) => s.id),
     ADMINISTRATION_SUBSECTIONS_ORDER
   );
-  assert.equal(subs.length, 7);
+  assert.equal(subs.length, 8);
   assert.equal(subs.some((s) => s.id === 'operations_log'), true);
+  assert.equal(subs.some((s) => s.id === 'account_requests'), true);
+  assert.equal(subs[subs.length - 1].id, 'account_requests');
   assert.equal(subs.some((s) => (s.id as string) === 'print_settings'), false);
   assert.equal(getDefaultMainSection(owner), 'home');
   assert.equal(getDefaultAdminSubsection(owner), 'general_settings');
@@ -104,6 +106,14 @@ test('attendance remains independent while inquiry and communication/schedule ta
     section: 'administration',
     adminSub: 'exam_schedules',
   });
+  assert.deepEqual(resolveAdminNavigationTarget('students:requests', owner), {
+    section: 'administration',
+    adminSub: 'account_requests',
+  });
+  assert.deepEqual(resolveAdminNavigationTarget('account_requests', owner), {
+    section: 'administration',
+    adminSub: 'account_requests',
+  });
 });
 
 test('supervisor RBAC permissions control access to main sections and administration subsections', () => {
@@ -131,6 +141,7 @@ test('supervisor RBAC permissions control access to main sections and administra
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'teachers_staff'), true);
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'admins_permissions'), false);
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'weekly_schedules'), false);
+  assert.equal(canAccessAdminSubsection(limitedSupervisor, 'account_requests'), false);
   assert.equal(canAccessAdminSubsection(limitedSupervisor, 'general_settings'), true);
 
   assert.equal(resolveAdminNavigationTarget('students', limitedSupervisor), null);
@@ -170,6 +181,7 @@ test('teacher role sees home, grades, schedules, administration and is restricte
   assert.equal(canAccessAdminSubsection(teacher, 'operations_log'), false);
   assert.equal(canAccessAdminSubsection(teacher, 'weekly_schedules'), false);
   assert.equal(canAccessAdminSubsection(teacher, 'exam_schedules'), false);
+  assert.equal(canAccessAdminSubsection(teacher, 'account_requests'), false);
 
   assert.equal(resolveAdminNavigationTarget('students', teacher), null);
   assert.equal(resolveAdminNavigationTarget('attendance', teacher), null);

@@ -51,8 +51,6 @@ import {
 } from '../../types/school.ts';
 import { AllResultsReportCard, ReportCard } from '../ReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
-import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
-import { AccountRequestsTab } from './AccountRequestsTab.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 import {
   ValidationFeedbackPanel,
@@ -67,9 +65,6 @@ interface StudentsTabProps {
   exams: Exam[];
   selectedYearId?: number | null;
   canManage: boolean;
-  initialSubTab?: 'list' | 'requests';
-  pendingAccountRequestsCount?: number;
-  onPendingAccountRequestsChange?: (count: number) => void;
   onStudentDeleted?: (student: Student) => void;
   onChanged: () => void;
 }
@@ -82,15 +77,11 @@ export function StudentsTab({
   exams,
   selectedYearId = null,
   canManage,
-  initialSubTab = 'list',
-  pendingAccountRequestsCount = 0,
-  onPendingAccountRequestsChange,
   onStudentDeleted,
   onChanged,
 }: StudentsTabProps) {
   const { pushUndo } = useUndo();
 
-  const [studentsSubTab, setStudentsSubTab] = useState<'list' | 'requests'>(initialSubTab);
   const [portalAccountsMap, setPortalAccountsMap] = useState<Record<string, PortalUserDoc>>({});
   const [googleFilter, setGoogleFilter] = useState<'all' | 'linked' | 'unlinked'>('all');
   const [confirmUnlinkCode, setConfirmUnlinkCode] = useState<string | null>(null);
@@ -99,7 +90,9 @@ export function StudentsTab({
   const [optimisticallyDeletedIds, setOptimisticallyDeletedIds] = useState<Set<number>>(() => new Set());
 
   const [query, setQuery] = useState('');
-  const [filterClassId, setFilterClassId] = useState<string>('');
+  const [filterClassId, setFilterClassId] = useState<string>(() =>
+    classes[0] ? String(classes[0].id) : ''
+  );
   const [filterSectionId, setFilterSectionId] = useState<string>('');
   const [showStudentsList, setShowStudentsList] = useState<boolean>(true);
   const [showImportPanel, setShowImportPanel] = useState<boolean>(false);
@@ -152,8 +145,19 @@ export function StudentsTab({
   const [previewAllReport, setPreviewAllReport] = useState<AllPublishedReportCard | null>(null);
 
   useEffect(() => {
-    setStudentsSubTab(initialSubTab);
-  }, [initialSubTab]);
+    if (classes.length === 0) {
+      if (filterClassId !== '') {
+        setFilterClassId('');
+        setFilterSectionId('');
+      }
+      return;
+    }
+    const exists = classes.some((c) => String(c.id) === filterClassId);
+    if (!filterClassId || !exists) {
+      setFilterClassId(String(classes[0].id));
+      setFilterSectionId('');
+    }
+  }, [classes, filterClassId]);
 
   useEffect(() => {
     let mounted = true;
@@ -203,10 +207,30 @@ export function StudentsTab({
     return students.filter((st) => !optimisticallyDeletedIds.has(st.id));
   }, [students, optimisticallyDeletedIds]);
 
+  const classCounts = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const st of visibleStudents) {
+      map.set(st.classId, (map.get(st.classId) ?? 0) + 1);
+    }
+    return map;
+  }, [visibleStudents]);
+
+  const selectedClassObj = useMemo(
+    () => classes.find((c) => String(c.id) === filterClassId) ?? classes[0] ?? null,
+    [classes, filterClassId]
+  );
+
+  const selectedClassSections = useMemo(
+    () => (selectedClassObj ? sections.filter((s) => s.classId === selectedClassObj.id) : []),
+    [sections, selectedClassObj]
+  );
+
+  const effectiveFilterClassId = selectedClassObj ? String(selectedClassObj.id) : '';
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matched = visibleStudents.filter((st) => {
-      if (filterClassId && st.classId !== Number(filterClassId)) return false;
+      if (effectiveFilterClassId && st.classId !== Number(effectiveFilterClassId)) return false;
       if (filterSectionId && st.sectionId !== Number(filterSectionId)) return false;
       if (googleFilter !== 'all') {
         const linkedEmail = portalAccountsMap[st.inquiryCode]?.linkedGoogleEmail;
@@ -224,7 +248,7 @@ export function StudentsTab({
       return true;
     });
     return sortStudentsAlphabetically(matched);
-  }, [visibleStudents, query, filterClassId, filterSectionId, googleFilter, portalAccountsMap]);
+  }, [visibleStudents, query, effectiveFilterClassId, filterSectionId, googleFilter, portalAccountsMap]);
 
   const handleUnlinkStudentGoogle = async (st: Student) => {
     setError(null);
@@ -295,8 +319,10 @@ export function StudentsTab({
   );
 
   const openCreate = () => {
-    const defaultCls = classes[0]?.id ?? '';
-    const defaultSec = sections.find((s) => s.classId === Number(defaultCls))?.id ?? '';
+    const defaultCls = effectiveFilterClassId || (classes[0]?.id ? String(classes[0].id) : '');
+    const defaultSec =
+      filterSectionId ||
+      String(sections.find((s) => s.classId === Number(defaultCls))?.id ?? '');
     setEditing(null);
     setCreating(true);
     setFullName('');
@@ -513,7 +539,7 @@ export function StudentsTab({
     try {
       const qs = new URLSearchParams({
         ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
-        ...(filterClassId ? { classId: filterClassId } : {}),
+        ...(effectiveFilterClassId ? { classId: effectiveFilterClassId } : {}),
         ...(filterSectionId ? { sectionId: filterSectionId } : {}),
       }).toString();
       await apiDownload(`/api/admin/export/students.xlsx?${qs}`, 'سجل-الطلبة.xlsx');
@@ -530,7 +556,7 @@ export function StudentsTab({
     try {
       const qs = new URLSearchParams({
         ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
-        ...(filterClassId ? { classId: filterClassId } : {}),
+        ...(effectiveFilterClassId ? { classId: effectiveFilterClassId } : {}),
         ...(filterSectionId ? { sectionId: filterSectionId } : {}),
       }).toString();
       await apiDownload(
@@ -673,223 +699,198 @@ export function StudentsTab({
     }
   };
 
-  const studentTabs: Array<{
-    id: 'list' | 'requests';
-    label: string;
-    icon: typeof UsersRound;
-    badge?: number;
-  }> = [
-    {
-      id: 'list',
-      label: `سجل الطلبة (${visibleStudents.length})`,
-      icon: UsersRound,
-    },
-    ...(currentAdmin && (currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor')
-      ? [
-          {
-            id: 'requests' as const,
-            label: 'طلبات تغيير الحسابات',
-            icon: UserCog,
-            badge: pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : undefined,
-          },
-        ]
-      : []),
-  ];
+  const classTabsGridClass =
+    classes.length <= 2
+      ? 'grid-cols-2'
+      : classes.length === 3
+        ? 'grid-cols-3'
+        : 'grid-cols-2 sm:grid-cols-4';
+
+  const selectedClassTheme = getClassColorTheme(selectedClassObj?.name || '');
 
   return (
     <div className="space-y-3 print:space-y-0">
-      <UnifiedSubTabs
-        ariaLabel="أقسام الطلبة"
-        activeId={studentsSubTab}
-        onChange={setStudentsSubTab}
-        items={studentTabs.map((tab) => ({
-          id: tab.id,
-          label: tab.label,
-          icon: tab.icon,
-          badge: tab.badge,
-        }))}
-      />
+      {/* Horizontal Class Tabs — Replaces "كل الصفوف" dropdown */}
+      {classes.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="اختيار الصف الدراسي"
+          className={`no-print grid ${classTabsGridClass} gap-1.5 w-full`}
+        >
+          {classes.map((c) => {
+            const theme = getClassColorTheme(c.name);
+            const cnt = classCounts.get(c.id) ?? 0;
+            const active = selectedClassObj?.id === c.id;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-active={active ? 'true' : 'false'}
+                onClick={() => {
+                  setFilterClassId(String(c.id));
+                  setFilterSectionId('');
+                }}
+                className={`min-h-[38px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 rounded-xl border text-center transition-all cursor-pointer flex items-center justify-center gap-1.5 min-w-0 ${
+                  active
+                    ? 'bg-[#0B1F3A] text-white border-[#0B1F3A] ring-1 ring-[#C59B27]/60 shadow-xs'
+                    : `${theme.badgeBg} ${theme.badgeText} ${theme.badgeBorder} hover:brightness-95 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200`
+                }`}
+              >
+                <span className="text-[11px] sm:text-xs font-extrabold truncate leading-tight">
+                  {c.name}
+                </span>
+                <span
+                  className={`min-w-[20px] h-[18px] px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 leading-none ${
+                    active
+                      ? 'bg-[#C59B27] text-[#0B1F3A]'
+                      : 'bg-white/80 dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-200'
+                  }`}
+                >
+                  {cnt}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-      {studentsSubTab === 'requests' && currentAdmin ? (
-        <AccountRequestsTab
-          currentAdmin={currentAdmin}
-          onPendingCountChanged={onPendingAccountRequestsChange}
-        />
-      ) : (
-        <div className="space-y-3">
-      {/* Toolbar */}
-      <div className="no-print ui-panel space-y-2.5">
+      {/* Selected Class Card — Compact Filters, Search, and Horizontal Actions */}
+      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-3.5 space-y-2.5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <SectionIconBadge icon={UsersRound} tone="navy" size="sm" />
-            <h3 className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
-              دليل وسجلات الطلبة
-            </h3>
+            <div className="min-w-0">
+              <h3 className="font-display text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate leading-tight">
+                {selectedClassObj ? `طلبة ${selectedClassObj.name}` : 'دليل وسجلات الطلبة'}
+              </h3>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums leading-tight">
+                إجمالي الصف: {selectedClassObj ? classCounts.get(selectedClassObj.id) ?? 0 : visibleStudents.length} طالب · مرتبون أبجدياً
+              </p>
+            </div>
           </div>
-          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-xs font-bold text-[#0B1F3A] dark:text-[#E3B946] tabular-nums">
+          <span
+            className={`px-2 py-0.5 rounded-md border text-[11px] font-bold tabular-nums shrink-0 ${selectedClassTheme.badgeBg} ${selectedClassTheme.badgeText} ${selectedClassTheme.badgeBorder}`}
+          >
             المطابقون: {filtered.length}
           </span>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
-            <div className="relative flex-1 min-w-[200px] max-w-xs">
-            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-3.5" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="بحث بالاسم، الهوية الوطنية، أو واتساب..."
-              className="min-h-[44px] w-full pr-9 pl-3 py-2 text-sm rounded-lg border border-slate-300 focus:border-[#1E4E8C] focus:outline-none"
-            />
-          </div>
 
-          <select
-            aria-label="تصفية حسب الصف"
-            value={filterClassId}
-            onChange={(e) => {
-              setFilterClassId(e.target.value);
-              setFilterSectionId('');
-            }}
-            className="min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
-          >
-            <option value="">كل الصفوف</option>
-            {classes.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-
+        {/* Section Dropdown + Google Link Status + Search */}
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2">
           <select
             aria-label="تصفية حسب الشعبة"
             value={filterSectionId}
             onChange={(e) => setFilterSectionId(e.target.value)}
-            className="min-h-[44px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
+            className="min-h-[36px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 sm:min-w-[135px] focus:border-[#1E4E8C] focus:outline-none"
           >
             <option value="">كل الشعب</option>
-            {sections
-              .filter((s) => !filterClassId || s.classId === Number(filterClassId))
-              .map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.className} — {s.name}
-                </option>
-              ))}
+            {selectedClassSections.map((s) => (
+              <option key={s.id} value={s.id}>
+                شعبة {s.name}
+              </option>
+            ))}
           </select>
 
           <select
             aria-label="حالة ربط Google"
             value={googleFilter}
             onChange={(e) => setGoogleFilter(e.target.value as 'all' | 'linked' | 'unlinked')}
-            className="min-h-[44px] px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 bg-white"
+            className="min-h-[36px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 sm:min-w-[130px] focus:border-[#1E4E8C] focus:outline-none"
           >
             <option value="all">كل حالات الربط</option>
             <option value="linked">مرتبط بحساب Google</option>
             <option value="unlinked">غير مرتبط</option>
           </select>
+
+          <div className="relative col-span-2 sm:flex-1 sm:min-w-[200px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="بحث بالاسم، الهوية الوطنية، أو واتساب..."
+              className="min-h-[36px] w-full pr-8 pl-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C] focus:outline-none"
+            />
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <ActionMenu
-            label={
-              exporting
-                ? 'جاري تصدير Excel...'
-                : downloadingTpl
-                  ? 'جاري تنزيل القالب...'
-                  : 'أوامر الطلبة والتصدير'
-            }
-            icon={FileSpreadsheet}
-            variant="navy"
-            disabled={exporting || downloadingTpl}
-            items={[
-              ...(canManage
-                ? [
-                    {
-                      id: 'st-create',
-                      label: 'إضافة طالب جديد',
-                      description: 'تسجيل طالب منفرد وتحديد الصف والشعبة',
-                      icon: Plus,
-                      tone: 'primary' as const,
-                      onClick: openCreate,
-                    },
-                    {
-                      id: 'st-import-toggle',
-                      label: showImportPanel
-                        ? 'إغلاق لوحة استيراد Excel'
-                        : 'استيراد الطلبة من Excel',
-                      description: 'رفع ملف Excel / CSV لمعاينة واعتماد الطلبة دفعة واحدة',
-                      icon: Upload,
-                      onClick: () => setShowImportPanel((v) => !v),
-                    },
-                    {
-                      id: 'st-template',
-                      label: 'تنزيل قالب الطلبة (Excel)',
-                      description: 'قالب منسق للصف والشعبة المختارة',
-                      icon: Download,
-                      onClick: () => void handleDownloadStudentTemplate(),
-                    },
-                  ]
-                : []),
-              {
-                id: 'st-export',
-                label: 'تصدير قائمة الطلبة (Excel)',
-                description: 'تصدير بيانات الطلبة المطابقين للتصفية الحالية',
-                icon: FileSpreadsheet,
-                tone: 'emerald',
-                dividerBefore: canManage,
-                onClick: () => void handleExportExcel(),
-              },
-              {
-                id: 'st-toggle-list',
-                label: showStudentsList
-                  ? `إخفاء جدول الطلبة (${filtered.length})`
-                  : `عرض جدول الطلبة (${filtered.length})`,
-                icon: showStudentsList ? EyeOff : Eye,
-                dividerBefore: true,
-                onClick: () => setShowStudentsList((v) => !v),
-              },
-              ...(actorRole === 'owner' || actorRole === 'supervisor'
-                ? [
-                    {
-                      id: 'st-audit-overrides',
-                      label: 'سجل التجاوزات التدقيقي',
-                      description: 'مراجعة أسباب تجاوز التحذيرات وسجلات الاستيراد',
-                      icon: History,
-                      onClick: () => setShowAuditModal(true),
-                    },
-                  ]
-                : []),
-            ]}
-          />
-        </div>
-        </div>
-      </div>
-
-      {/* Color legend for quick visual differentiation of classes */}
-      {classes.length > 0 && (
-        <div className="no-print flex flex-wrap items-center gap-2 text-[11px] font-bold">
-          <span className="text-slate-500">تمييز الصفوف (أ → ي):</span>
-          {classes.map((c) => {
-            const theme = getClassColorTheme(c.name);
-            const cnt = students.filter((s) => s.classId === c.id).length;
-            return (
+        {/* Compact Horizontal Action Buttons */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {canManage && (
+            <>
               <button
-                key={c.id}
                 type="button"
-                onClick={() => {
-                  setFilterClassId(filterClassId === String(c.id) ? '' : String(c.id));
-                  setFilterSectionId('');
-                }}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border cursor-pointer transition-colors ${theme.badgeBg} ${theme.badgeText} ${theme.badgeBorder} ${
-                  filterClassId === String(c.id) ? 'ring-2 ring-[#0B1F3A]/40' : ''
+                onClick={openCreate}
+                className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#C59B27] shrink-0" />
+                <span>إضافة طالب</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowImportPanel((v) => !v)}
+                className={`min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
+                  showImportPanel
+                    ? 'bg-[#1E4E8C] text-white border-[#1E4E8C]'
+                    : 'bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-100 border-slate-300 dark:border-slate-700'
                 }`}
               >
-                <span>{c.name}</span>
-                <span className="tabular-nums opacity-80">({cnt})</span>
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span>{showImportPanel ? 'إغلاق الاستيراد' : 'استيراد Excel'}</span>
               </button>
-            );
-          })}
+            </>
+          )}
+
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => void handleExportExcel()}
+            className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <span>{exporting ? 'جاري التصدير...' : 'تصدير Excel'}</span>
+          </button>
+
+          {canManage && (
+            <button
+              type="button"
+              disabled={downloadingTpl}
+              onClick={() => void handleDownloadStudentTemplate()}
+              className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#1E4E8C] dark:text-[#C59B27] shrink-0" />
+              <span>{downloadingTpl ? 'جاري التنزيل...' : 'القالب'}</span>
+            </button>
+          )}
+
+          {(actorRole === 'owner' || actorRole === 'supervisor') && (
+            <button
+              type="button"
+              onClick={() => setShowAuditModal(true)}
+              className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <History className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
+              <span>سجل التجاوزات</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowStudentsList((v) => !v)}
+            className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap"
+          >
+            {showStudentsList ? (
+              <EyeOff className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{showStudentsList ? 'إخفاء الجدول' : 'عرض الجدول'}</span>
+          </button>
         </div>
-      )}
+      </div>
 
       {notice && (
         <div role="status" className="no-print flex items-center gap-2 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm">
@@ -1448,10 +1449,10 @@ export function StudentsTab({
                                   onClick={() => openDeleteConfirm(st)}
                                   title={`حذف الطالب ${st.fullName}`}
                                   aria-label={`حذف الطالب ${st.fullName}`}
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                                  className="inline-flex items-center gap-1 px-1.5 py-1 text-[10.5px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md cursor-pointer transition-colors whitespace-nowrap shrink-0"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                  <span>حذف الطالب</span>
+                                  <Trash2 className="w-3 h-3 shrink-0" />
+                                  <span>حذف</span>
                                 </button>
                               </>
                             )}
@@ -1572,8 +1573,6 @@ export function StudentsTab({
               <ReportCard report={previewReport} />
             </div>
           )}
-        </div>
-      )}
         </div>
       )}
 

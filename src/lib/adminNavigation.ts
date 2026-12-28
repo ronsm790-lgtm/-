@@ -15,7 +15,8 @@ export type AdministrationSubSectionKey =
   | 'admins_permissions'
   | 'weekly_schedules'
   | 'exam_schedules'
-  | 'operations_log';
+  | 'operations_log'
+  | 'account_requests';
 
 export type StudentsSubSectionKey = 'list' | 'requests';
 export type GradesSubSectionKey =
@@ -59,13 +60,13 @@ export const MAIN_SECTION_META: Record<MainAdminSectionKey, MainSectionMeta> = {
     id: 'administration',
     label: 'الإدارة',
     shortLabel: 'الإدارة',
-    description: 'الإعدادات العامة، الهيكل الدراسي، الكادر، الصلاحيات، والجداول',
+    description: 'الإعدادات العامة، الهيكل الدراسي، الكادر، الصلاحيات، الجداول، وطلبات الحسابات',
   },
   students: {
     id: 'students',
     label: 'الطلبة',
     shortLabel: 'الطلبة',
-    description: 'سجلات الطلبة، الهويات، وطلبات تغيير الحسابات',
+    description: 'سجلات الطلبة، الهويات، والملفات الأكاديمية حسب الصف والشعبة',
   },
   grades: {
     id: 'grades',
@@ -95,6 +96,7 @@ export const ADMINISTRATION_SUBSECTIONS_ORDER: AdministrationSubSectionKey[] = [
   'weekly_schedules',
   'exam_schedules',
   'operations_log',
+  'account_requests',
 ];
 
 export const ADMINISTRATION_SUBSECTION_META: Record<
@@ -143,6 +145,12 @@ export const ADMINISTRATION_SUBSECTION_META: Record<
     shortLabel: 'جداول الامتحانات',
     description: 'جداول الامتحانات الشهرية ونصف السنة والنهائية والدورين',
   },
+  account_requests: {
+    id: 'account_requests',
+    label: 'طلبات تغيير الحسابات',
+    shortLabel: 'طلبات تغيير الحسابات',
+    description: 'مراجعة والموافقة على طلبات تغيير حساب Google للطلبة والكادر',
+  },
 };
 
 function hasPerm(admin: Pick<AdminUser, 'role' | 'permissions'>, key: keyof AdminPermissions): boolean {
@@ -188,6 +196,8 @@ export function canAccessAdminSubsection(
     case 'weekly_schedules':
     case 'exam_schedules':
       return canSupervisorManageSchedules(admin);
+    case 'account_requests':
+      return hasPerm(admin, 'manageStudents');
     default:
       return false;
   }
@@ -365,7 +375,8 @@ export function resolveAdminNavigationTarget(
       return trySection({ section: 'students', studentsSub: 'list' });
     case 'students:requests':
     case 'account_requests':
-      return trySection({ section: 'students', studentsSub: 'requests' });
+    case 'administration:account_requests':
+      return trySection({ section: 'administration', adminSub: 'account_requests' });
 
     case 'attendance':
       return trySection({ section: 'attendance' });

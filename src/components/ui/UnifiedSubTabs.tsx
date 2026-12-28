@@ -25,6 +25,7 @@ function getResponsiveGridClass(count: number): string {
   if (count === 4) return 'grid-cols-2 sm:grid-cols-4';
   if (count === 5) return 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5';
   if (count === 6) return 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6';
+  if (count === 8) return 'grid-cols-2 sm:grid-cols-4';
   return 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-7';
 }
 
