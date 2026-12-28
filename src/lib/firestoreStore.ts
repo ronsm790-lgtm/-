@@ -1488,6 +1488,36 @@ export async function saveStoredAdmin(record: StoredAdminRecord): Promise<void> 
   void bumpSyncMetaSection('admins').catch(() => {});
 }
 
+export async function deleteStoredAdmin(username: string): Promise<void> {
+  const key = username.trim().toLowerCase();
+  try {
+    await deleteDoc(doc(db, 'school_admins', key));
+  } catch (err) {
+    logAuthFirestoreError({
+      collection: 'school_admins',
+      operation: 'delete',
+      error: err,
+      query: `doc('school_admins', '${key}')`,
+    });
+    throw err;
+  }
+
+  await deleteDoc(doc(db, 'users', `staff_${key}`)).catch((err) => {
+    logAuthFirestoreError({
+      collection: 'users',
+      operation: 'delete',
+      error: err,
+      query: `doc('users', 'staff_${key}')`,
+    });
+  });
+
+  const prevAdmins = getLocalBucketSync<StoredAdminRecord>('school_admins_v1') ?? [];
+  const nextAdmins = prevAdmins.filter((a) => a.username.toLowerCase() !== key);
+  setLocalBucket('school_admins_v1', nextAdmins);
+  await syncPublicTeachersIndex(nextAdmins).catch(() => {});
+  await bumpSyncMetaSection('admins', [key]).catch(() => {});
+}
+
 export async function verifyAdminLogin(
   username: string,
   password: string

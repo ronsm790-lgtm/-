@@ -30,11 +30,12 @@ test('owner sees the 5 main sections starting with home plus 7 administration su
   const main = getVisibleMainSections(owner);
   assert.deepEqual(
     main.map((s) => s.id),
-    MAIN_SECTIONS_ORDER
+    MAIN_SECTIONS_ORDER.filter((id) => id !== 'schedules')
   );
   assert.equal(main.length, 5);
   assert.equal(main[0].id, 'home');
   assert.equal(main[1].id, 'attendance');
+  assert.equal(canAccessMainSection(owner, 'schedules'), false);
 
   const subs = getVisibleAdminSubsections(owner);
   assert.deepEqual(
@@ -144,7 +145,7 @@ test('supervisor RBAC permissions control access to main sections and administra
   assert.equal(resolveAdminNavigationTarget('administration:print_settings', limitedSupervisor), null);
 });
 
-test('teacher role sees home, grades, administration and is restricted from students and staff management', () => {
+test('teacher role sees home, grades, schedules, administration and is restricted from students and staff management', () => {
   const teacher = {
     role: 'teacher' as const,
     permissions: {
@@ -161,22 +162,32 @@ test('teacher role sees home, grades, administration and is restricted from stud
   };
 
   const mainIds = getVisibleMainSections(teacher).map((s) => s.id);
-  assert.deepEqual(mainIds, ['home', 'grades', 'administration']);
+  assert.deepEqual(mainIds, ['home', 'grades', 'schedules', 'administration']);
 
   const subIds = getVisibleAdminSubsections(teacher).map((s) => s.id);
-  assert.deepEqual(subIds, ['general_settings', 'weekly_schedules', 'exam_schedules']);
+  assert.deepEqual(subIds, ['general_settings']);
   assert.equal(canAccessAdminSubsection(teacher, 'operations_log'), false);
+  assert.equal(canAccessAdminSubsection(teacher, 'weekly_schedules'), false);
+  assert.equal(canAccessAdminSubsection(teacher, 'exam_schedules'), false);
 
   assert.equal(resolveAdminNavigationTarget('students', teacher), null);
   assert.equal(resolveAdminNavigationTarget('attendance', teacher), null);
   assert.deepEqual(resolveAdminNavigationTarget('administration:operations_log', teacher), {
     section: 'administration',
-    adminSub: 'weekly_schedules',
+    adminSub: 'general_settings',
   });
   assert.equal(resolveAdminNavigationTarget('administration:print_settings', teacher), null);
+  assert.deepEqual(resolveAdminNavigationTarget('schedules', teacher), {
+    section: 'schedules',
+  });
+  assert.deepEqual(resolveAdminNavigationTarget('schedules:weekly', teacher), {
+    section: 'schedules',
+  });
   assert.deepEqual(resolveAdminNavigationTarget('schedules:exams', teacher), {
-    section: 'administration',
-    adminSub: 'exam_schedules',
+    section: 'schedules',
+  });
+  assert.deepEqual(resolveAdminNavigationTarget('exam_seating', teacher), {
+    section: 'schedules',
   });
   assert.deepEqual(resolveAdminNavigationTarget('group_results', teacher), {
     section: 'grades',

@@ -5,6 +5,7 @@ export type MainAdminSectionKey =
   | 'attendance'
   | 'grades'
   | 'students'
+  | 'schedules'
   | 'administration';
 
 export type AdministrationSubSectionKey =
@@ -43,6 +44,7 @@ export const MAIN_SECTIONS_ORDER: MainAdminSectionKey[] = [
   'attendance',
   'grades',
   'students',
+  'schedules',
   'administration',
 ];
 
@@ -70,6 +72,12 @@ export const MAIN_SECTION_META: Record<MainAdminSectionKey, MainSectionMeta> = {
     label: 'الدرجات والتحصيل الدراسي',
     shortLabel: 'الدرجات',
     description: 'الكنترول، رصد الدرجات اليدوي وExcel، قوائم النتائج، والاعتراضات',
+  },
+  schedules: {
+    id: 'schedules',
+    label: 'الجداول',
+    shortLabel: 'الجداول',
+    description: 'الجدول الأسبوعي وجداول الامتحانات للصفوف والشعب المسندة إليك',
   },
   attendance: {
     id: 'attendance',
@@ -156,7 +164,7 @@ export function canAccessAdminSubsection(
   if (admin.role === 'owner') return true;
 
   if (admin.role === 'teacher') {
-    return sub === 'weekly_schedules' || sub === 'exam_schedules' || sub === 'general_settings';
+    return sub === 'general_settings';
   }
 
   // Supervisor RBAC checks
@@ -190,7 +198,9 @@ export function canAccessMainSection(
   admin: Pick<AdminUser, 'role' | 'permissions'>,
   section: MainAdminSectionKey
 ): boolean {
-  if (admin.role === 'owner') return true;
+  if (admin.role === 'owner') {
+    return section !== 'schedules';
+  }
 
   if (admin.role === 'teacher') {
     if (section === 'students' || section === 'attendance') return false;
@@ -201,7 +211,7 @@ export function canAccessMainSection(
         hasPerm(admin, 'manageImportExport')
       );
     }
-    return section === 'home' || section === 'administration';
+    return section === 'home' || section === 'schedules' || section === 'administration';
   }
 
   // Supervisor RBAC
@@ -245,9 +255,6 @@ export function getDefaultAdminSubsection(
   admin: Pick<AdminUser, 'role' | 'permissions'>
 ): AdministrationSubSectionKey {
   const visible = getVisibleAdminSubsections(admin);
-  if (admin.role === 'teacher') {
-    if (visible.some((s) => s.id === 'weekly_schedules')) return 'weekly_schedules';
-  }
   return visible[0]?.id ?? 'general_settings';
 }
 
@@ -335,9 +342,15 @@ export function resolveAdminNavigationTarget(
     case 'schedules':
     case 'schedules:weekly':
     case 'administration:weekly_schedules':
+      if (admin.role === 'teacher') {
+        return trySection({ section: 'schedules' });
+      }
       return trySection({ section: 'administration', adminSub: 'weekly_schedules' });
     case 'schedules:exams':
     case 'administration:exam_schedules':
+      if (admin.role === 'teacher') {
+        return trySection({ section: 'schedules' });
+      }
       return trySection({ section: 'administration', adminSub: 'exam_schedules' });
 
     case 'students':
@@ -371,6 +384,9 @@ export function resolveAdminNavigationTarget(
       });
     case 'exam_seating':
     case 'schedules:seating':
+      if (admin.role === 'teacher') {
+        return trySection({ section: 'schedules' });
+      }
       return trySection({ section: 'administration', adminSub: 'exam_schedules' });
     case 'objections':
     case 'grades:objections':

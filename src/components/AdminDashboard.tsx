@@ -73,7 +73,7 @@ import {
   flushOfflineQueue,
   syncLiveNow,
 } from "../lib/offlineSync.ts";
-import { subscribeToWeeklySchedules } from "../lib/schedulesService.ts";
+import { subscribeToExamSchedules, subscribeToWeeklySchedules } from "../lib/schedulesService.ts";
 import {
   subscribeToNotifications,
   syncPushNotificationsIfPermitted,
@@ -97,6 +97,7 @@ import { SchedulesHubTab } from "./admin/SchedulesHubTab.tsx";
 import { SettingsAndUsersTab } from "./admin/SettingsAndUsersTab.tsx";
 import { StructureTab } from "./admin/StructureTab.tsx";
 import { StudentsTab } from "./admin/StudentsTab.tsx";
+import { TeacherSchedulesView } from "./admin/TeacherSchedulesView.tsx";
 import { TeachersAndUsersTab } from "./admin/TeachersAndUsersTab.tsx";
 import { HomeFeedSection } from "./HomeFeedSection.tsx";
 import { PrivateInquiryCenter } from "./PrivateInquiryCenter.tsx";
@@ -126,6 +127,7 @@ var MAIN_SECTION_ICONS = {
 	attendance: CalendarX2,
 	grades: GraduationCap,
 	students: Users,
+	schedules: CalendarRange,
 	administration: Building2
 };
 var ADMIN_SUBSECTION_ICONS = {
@@ -176,6 +178,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	const [exams, setExams] = (0, useState)([]);
 	const [announcements, setAnnouncements] = (0, useState)([]);
 	const [weeklySchedules, setWeeklySchedules] = (0, useState)([]);
+	const [examSchedules, setExamSchedules] = (0, useState)([]);
 	const [offlineQueueCount, setOfflineQueueCount] = (0, useState)(0);
 	const [syncingQueue, setSyncingQueue] = (0, useState)(false);
 	const [syncVersion, setSyncVersion] = (0, useState)(0);
@@ -322,6 +325,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	}, [isManager]);
 	(0, useEffect)(() => {
 		const unsubWeekly = subscribeToWeeklySchedules(setWeeklySchedules);
+		const unsubExams = subscribeToExamSchedules(setExamSchedules);
 		const unsubNotifs = subscribeToNotifications({
 			recipientKey: isTeacher ? admin.username : "admin",
 			role: isTeacher ? "teacher" : "admin",
@@ -364,6 +368,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		window.addEventListener("almuntadhar_private_inquiries_changed", refreshInquiryCount);
 		return () => {
 			unsubWeekly();
+			unsubExams();
 			unsubNotifs();
 			unsubMetaInq();
 			window.removeEventListener("almuntadhar_private_inquiries_changed", refreshInquiryCount);
@@ -736,6 +741,9 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		if (activeSection === "students") {
 			if (studentsSubTab === "requests") return "طلبات تغيير الحسابات";
 			return "سجلات الطلبة والملفات";
+		}
+		if (activeSection === "schedules") {
+			return "الجدول الأسبوعي وجداول الامتحانات للصفوف المسندة";
 		}
 		if (activeSection === "grades") {
 			if (gradesSubTab === "daily_evaluation") return "التقييم اليومي للطلبة";
@@ -1170,6 +1178,16 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								},
 								onChanged: handleDataChanged
 							}),
+							activeSection === "schedules" && canAccessMainSection(admin, "schedules") && isTeacher && /* @__PURE__ */ _jsx(TeacherSchedulesView, {
+								currentAdmin: admin,
+								classes,
+								sections,
+								subjects,
+								selectedYearId,
+								settings,
+								weeklySchedules,
+								examSchedules
+							}),
 							activeSection === "grades" && canAccessMainSection(admin, "grades") && /* @__PURE__ */ _jsx(GradesHubTab, {
 								currentAdmin: admin,
 								classes,
@@ -1251,7 +1269,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 				"aria-label": "شريط الأقسام الرئيسية",
 				className: "no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.08)] pb-safe",
 				children: /* @__PURE__ */ _jsx("div", {
-					className: "grid grid-cols-5",
+					className: visibleMainSections.length === 4 ? "grid grid-cols-4" : visibleMainSections.length === 3 ? "grid grid-cols-3" : visibleMainSections.length === 2 ? "grid grid-cols-2" : "grid grid-cols-5",
 					children: visibleMainSections.map((sec) => {
 						const Icon = MAIN_SECTION_ICONS[sec.id];
 						const active = activeSection === sec.id;

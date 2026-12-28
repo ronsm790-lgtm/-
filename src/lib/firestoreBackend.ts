@@ -65,6 +65,7 @@ import {
   createFirestoreSession,
   DEFAULT_SCHOOL_SETTINGS,
   deleteFirestoreSession,
+  deleteStoredAdmin,
   deleteStudentCascadeFromFirestore,
   emitFirestoreSyncEvent,
   findStoredAdminByGoogleEmail,
@@ -2235,9 +2236,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     if (target.role === 'owner') {
       throw new ApiError('لا يمكن حذف حساب المدير للنظام.', 400);
     }
-    await deleteDoc(doc(db, 'school_admins', target.username.toLowerCase()));
-    await deleteDoc(doc(db, 'users', `staff_${target.username.toLowerCase()}`)).catch(() => {});
-    await bumpSyncMetaSection('admins', [target.username.toLowerCase()]).catch(() => {});
+    await deleteStoredAdmin(target.username);
     return { ok: true } as T;
   }
 

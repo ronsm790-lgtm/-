@@ -20,6 +20,7 @@ import {
   getArabicWeekdayFromDate,
   inferExamTypeFromName,
   isMonthlyExamForSchedule,
+  isTeacherAssignedSubjectForScope,
   normalizeExamInstructionsScopeKey,
   normalizeExamMaterialInput,
   planConsecutiveWeeklySlots,
@@ -32,6 +33,7 @@ import {
   prepareWeeklyScheduleForFirestore,
   resolveEligibleTeachersForSubject,
   resolveExamInstructions,
+  resolveTeacherAssignedScopes,
   selectStudentHomeScheduleSummary,
   validateExamScheduleInput,
   validateWeeklySlotInput,
@@ -979,6 +981,63 @@ test('dynamic deterministic exam IDs distinguish all days/classes/sections and F
   });
   assertNoUndefinedOrNestedArrays(cleanRev, 'revision');
 });
+
+test('resolveTeacherAssignedScopes expands null sections, deduplicates scopes, and merges assigned subjects', () => {
+  const scopes = resolveTeacherAssignedScopes({
+    classes: [
+      { id: 4, name: 'الرابع العلمي' },
+      { id: 5, name: 'الخامس العلمي' },
+    ],
+    sections: [
+      { id: 10, classId: 4, name: 'أ' },
+      { id: 11, classId: 4, name: 'ب' },
+      { id: 20, classId: 5, name: 'أ' },
+    ],
+    subjects: [
+      { id: 1, name: 'اللغة العربية' },
+      { id: 2, name: 'الرياضيات' },
+    ],
+    assignments: [
+      { classId: 4, sectionId: null, subjectId: 1, className: 'الرابع العلمي', subjectName: 'اللغة العربية' },
+      { classId: 4, sectionId: 10, subjectId: 2, className: 'الرابع العلمي', sectionName: 'أ', subjectName: 'الرياضيات' },
+      { classId: 5, sectionId: 20, subjectId: 1, className: 'الخامس العلمي', sectionName: 'أ', subjectName: 'اللغة العربية' },
+    ],
+  });
+
+  assert.equal(scopes.length, 3);
+  assert.deepEqual(
+    scopes.map((s) => s.key),
+    ['4_10', '4_11', '5_20']
+  );
+  assert.deepEqual(scopes[0].subjectIds, [1, 2]);
+  assert.deepEqual(scopes[1].subjectIds, [1]);
+  assert.deepEqual(scopes[2].subjectNames, ['اللغة العربية']);
+});
+
+test('isTeacherAssignedSubjectForScope matches by username, subjectId, normalized name, and monthly subdivision base', () => {
+  const scope = {
+    subjectIds: [2],
+    subjectNames: ['اللغة العربية'],
+  };
+
+  assert.equal(
+    isTeacherAssignedSubjectForScope({ subjectId: 2, subjectName: 'الرياضيات' }, scope, 'ali'),
+    true
+  );
+  assert.equal(
+    isTeacherAssignedSubjectForScope({ subjectId: 99, subjectName: 'اللغه العربيه / القواعد' }, scope, 'ali'),
+    true
+  );
+  assert.equal(
+    isTeacherAssignedSubjectForScope({ subjectId: 99, subjectName: 'الفيزياء', teacherUsername: 'ali' }, scope, 'ali'),
+    true
+  );
+  assert.equal(
+    isTeacherAssignedSubjectForScope({ subjectId: 77, subjectName: 'الكيمياء', teacherUsername: 'other' }, scope, 'ali'),
+    false
+  );
+});
+
 
 
 

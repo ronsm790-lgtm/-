@@ -366,6 +366,132 @@ export function filterExamScheduleForStaff(
   return sortExamScheduleEntries(filtered);
 }
 
+export interface TeacherAssignedScope {
+  key: string;
+  classId: number;
+  className: string;
+  sectionId: number;
+  sectionName: string;
+  subjectIds: number[];
+  subjectNames: string[];
+}
+
+export function normalizeSubjectLabelForMatch(value?: string | null): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه');
+}
+
+/**
+ * Expands a teacher's assignments into unique (class, section) scopes.
+ * Assignments with sectionId === null expand to all sections belonging to that class.
+ */
+export function resolveTeacherAssignedScopes(params: {
+  assignments?: TeacherAssignment[] | null;
+  classes: Array<{ id: number; name: string }>;
+  sections: Array<{ id: number; classId: number; name: string }>;
+  subjects?: Array<{ id: number; name: string }>;
+}): TeacherAssignedScope[] {
+  const assignments = params.assignments ?? [];
+  if (assignments.length === 0) return [];
+
+  const classMap = new Map(params.classes.map((c) => [c.id, c]));
+  const sectionMap = new Map(params.sections.map((s) => [s.id, s]));
+  const subjectMap = new Map((params.subjects ?? []).map((s) => [s.id, s]));
+  const scopeMap = new Map<string, TeacherAssignedScope>();
+
+  for (const a of assignments) {
+    if (!a.classId) continue;
+    const clsName = classMap.get(a.classId)?.name || a.className || `صف ${a.classId}`;
+    const subName = subjectMap.get(a.subjectId)?.name || a.subjectName || '';
+
+    let targetSections: Array<{ id: number; name: string }>;
+    if (a.sectionId === null) {
+      const classSections = params.sections.filter((s) => s.classId === a.classId);
+      targetSections =
+        classSections.length > 0
+          ? classSections.map((s) => ({ id: s.id, name: s.name }))
+          : [{ id: 0, name: a.sectionName || 'كل الشعب' }];
+    } else {
+      const found = sectionMap.get(a.sectionId);
+      targetSections = [
+        {
+          id: a.sectionId,
+          name: found?.name || a.sectionName || String(a.sectionId),
+        },
+      ];
+    }
+
+    for (const sec of targetSections) {
+      const key = `${a.classId}_${sec.id}`;
+      let entry = scopeMap.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          classId: a.classId,
+          className: clsName,
+          sectionId: sec.id,
+          sectionName: sec.name,
+          subjectIds: [],
+          subjectNames: [],
+        };
+        scopeMap.set(key, entry);
+      }
+      if (a.subjectId && !entry.subjectIds.includes(a.subjectId)) {
+        entry.subjectIds.push(a.subjectId);
+      }
+      if (subName && !entry.subjectNames.includes(subName)) {
+        entry.subjectNames.push(subName);
+      }
+    }
+  }
+
+  return Array.from(scopeMap.values()).sort((a, b) => {
+    if (a.classId !== b.classId) return a.classId - b.classId;
+    return a.sectionName.localeCompare(b.sectionName, 'ar');
+  });
+}
+
+/**
+ * Checks whether a weekly period or exam row belongs to the teacher's assigned subject(s)
+ * inside the given (class, section) scope so the UI can highlight it in light green.
+ */
+export function isTeacherAssignedSubjectForScope(
+  entry: {
+    subjectId?: number | null;
+    subjectName?: string | null;
+    teacherUsername?: string | null;
+  },
+  scope: Pick<TeacherAssignedScope, 'subjectIds' | 'subjectNames'>,
+  teacherUsername?: string | null
+): boolean {
+  if (
+    teacherUsername &&
+    entry.teacherUsername &&
+    entry.teacherUsername.trim().toLowerCase() === teacherUsername.trim().toLowerCase()
+  ) {
+    return true;
+  }
+
+  if (entry.subjectId && scope.subjectIds.includes(Number(entry.subjectId))) {
+    return true;
+  }
+
+  const rawName = normalizeSubjectLabelForMatch(entry.subjectName);
+  if (!rawName) return false;
+  const baseName = rawName.split('/')[0]?.trim() || rawName;
+
+  return scope.subjectNames.some((assigned) => {
+    const normAssigned = normalizeSubjectLabelForMatch(assigned);
+    if (!normAssigned) return false;
+    return normAssigned === rawName || normAssigned === baseName;
+  });
+}
+
 export interface StudentScheduleHomeSummary {
   todayDayKey: DayOfWeekKey;
   todayDayLabel: string;

@@ -1432,7 +1432,14 @@ service cloud.firestore {
     // Legacy staff directory (restricted to signed-in users for Auth-first login; owner-managed writes)
     match /school_admins/{adminId} {
       allow get, list: if isSignedIn();
-      allow create, update, delete: if isVerifiedUser() && isOwnerAdmin();
+      allow create, update: if isVerifiedUser() && isOwnerAdmin();
+      allow delete: if isVerifiedUser() && (
+        isOwnerAdmin() || (
+          isAdmin() &&
+          ('role' in existing()) &&
+          existing().role == 'teacher'
+        )
+      );
     }
     match /school_sessions/{sessionId} {
       allow get: if isValidId(sessionId) && isVerifiedUser();

@@ -10,6 +10,7 @@ interface ExamMaterialSheetProps {
   className: string;
   sectionName?: string | null;
   entries: ExamScheduleEntry[];
+  highlightEntryIds?: Set<string>;
 }
 
 export function ExamMaterialSheet({
@@ -19,6 +20,7 @@ export function ExamMaterialSheet({
   className,
   sectionName,
   entries,
+  highlightEntryIds,
 }: ExamMaterialSheetProps) {
   const rows = buildExamMaterialSheetRows(entries);
   const scopeText = sectionName ? `${className} — شعبة ${sectionName}` : `${className} — كل الشعب`;
@@ -85,20 +87,29 @@ export function ExamMaterialSheet({
                   </td>
                 </tr>
               ) : (
-                rows.map((row) => (
-                  <tr key={row.id} className="odd:bg-white even:bg-slate-50/80">
-                    <td className="print-text p-3 border border-black text-center font-extrabold text-[#0B1F3A] align-middle">
-                      {row.subjectName}
-                    </td>
-                    <td className="print-text p-3 border border-black text-center align-middle whitespace-pre-line leading-relaxed">
-                      {row.hasDefinedMaterial ? (
-                        <span className="print-text font-bold text-black">{row.examMaterial}</span>
-                      ) : (
-                        <span className="print-text-sm text-neutral-500 font-medium">لم تُحدد المادة بعد</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                rows.map((row) => {
+                  const isHighlighted = Boolean(highlightEntryIds?.has(row.id));
+                  return (
+                    <tr key={row.id} className="odd:bg-white even:bg-slate-50/80">
+                      <td
+                        className={`print-text p-3 border border-black text-center font-extrabold align-middle [print-color-adjust:exact] ${
+                          isHighlighted
+                            ? 'bg-emerald-100 text-emerald-950'
+                            : 'text-[#0B1F3A]'
+                        }`}
+                      >
+                        {row.subjectName}
+                      </td>
+                      <td className="print-text p-3 border border-black text-center align-middle whitespace-pre-line leading-relaxed">
+                        {row.hasDefinedMaterial ? (
+                          <span className="print-text font-bold text-black">{row.examMaterial}</span>
+                        ) : (
+                          <span className="print-text-sm text-neutral-500 font-medium">لم تُحدد المادة بعد</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

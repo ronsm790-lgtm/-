@@ -104,6 +104,7 @@ export function TeachersAndUsersTab({
   const [error, setError] = useState<string | null>(null);
   const [teacherSearch, setTeacherSearch] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<number | null>(null);
   const [diagRunning, setDiagRunning] = useState(false);
   const [diagReport, setDiagReport] = useState<PortalDiagnosticsReport | null>(null);
 
@@ -506,18 +507,26 @@ export function TeachersAndUsersTab({
     }
   };
 
+  const canDeleteTeacher =
+    currentAdmin.role === 'owner' ||
+    (currentAdmin.role === 'supervisor' && Boolean(currentAdmin.permissions?.manageSettings));
+
   const handleDeleteUser = async (u: AdminUser) => {
+    if (deletingUserId !== null) return;
     setError(null);
     setMessage(null);
+    setDeletingUserId(u.id);
     try {
       await apiFetch(`/api/admin/users/${u.id}`, { method: 'DELETE' });
       if (editingTeacher?.id === u.id) resetTeacherForm(false);
       if (editingSupervisor?.id === u.id) resetSupervisorForm();
       setConfirmDeleteId(null);
-      setMessage(`تم حذف الحساب (${u.fullName}).`);
+      setMessage(`تم حذف حساب ${u.role === 'teacher' ? 'المدرس' : 'المعاون'} (${u.fullName}) بنجاح.`);
       await loadUsers();
     } catch (err: any) {
       setError(err?.message || 'تعذر حذف الحساب.');
+    } finally {
+      setDeletingUserId(null);
     }
   };
 
@@ -1356,32 +1365,37 @@ export function TeachersAndUsersTab({
                         <span>تعديل الإسنادات والبيانات</span>
                       </button>
 
-                      {confirmDeleteId === t.id ? (
-                        <div className="flex items-center gap-1 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                      {canDeleteTeacher && (
+                        confirmDeleteId === t.id ? (
+                          <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
+                            <button
+                              type="button"
+                              disabled={deletingUserId === t.id}
+                              onClick={() => void handleDeleteUser(t)}
+                              className="min-h-[30px] px-2.5 py-1 bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold rounded cursor-pointer disabled:opacity-60"
+                            >
+                              {deletingUserId === t.id ? 'جاري الحذف...' : 'تأكيد الحذف'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingUserId === t.id}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="min-h-[30px] px-2.5 py-1 bg-white border border-slate-300 text-slate-700 text-[11px] font-bold rounded cursor-pointer disabled:opacity-60"
+                            >
+                              إلغاء
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => void handleDeleteUser(t)}
-                            className="px-2 py-1 bg-rose-700 text-white text-[11px] font-bold rounded cursor-pointer"
+                            onClick={() => setConfirmDeleteId(t.id)}
+                            aria-label={`حذف حساب المدرس ${t.fullName}`}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer transition-colors"
                           >
-                            تأكيد الحذف
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>حذف الحساب</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="px-2 py-1 bg-white border border-slate-300 text-slate-700 text-[11px] font-bold rounded cursor-pointer"
-                          >
-                            إلغاء
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(t.id)}
-                          aria-label={`حذف المدرس ${t.username}`}
-                          className="min-h-[38px] p-2 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        )
                       )}
                     </div>
                   </div>
