@@ -391,7 +391,7 @@ function isApprovedSourceStatus(status: GradeStatus | null): boolean {
 export function computeTermEffortRow(
   input: TermEffortRowInput,
   maxScore: number,
-  requireApprovedSources = true
+  requireApprovedSources = false
 ): TermEffortRowCalc {
   const safeMax = Number.isFinite(maxScore) && maxScore > 0 ? maxScore : 100;
   const m1Valid = input.m1Score !== null && Number.isFinite(input.m1Score);
@@ -465,7 +465,6 @@ export function getTeacherGradeStatusDisplay(
     return hasScore ? { label: 'مرصود', key: 'draft' } : { label: 'غير مرصود', key: 'empty' };
   }
   if (status === 'published') return { label: 'منشورة', key: 'published' };
-  if (status === 'ready' || status === 'in_review') return { label: 'مرصود · معتمد', key: 'saved' };
   if (status === 'withdrawn') return { label: 'مسحوبة', key: 'withdrawn' };
   return { label: 'مرصود', key: 'draft' };
 }
@@ -501,8 +500,8 @@ export function buildAdvisoryGradeWarning(params: {
   const safeMax = Number.isFinite(params.maxScore) && params.maxScore > 0 ? params.maxScore : 100;
   const termLabel = params.semester === 'sem1' ? 'الفصل الأول' : 'الفصل الثاني';
 
-  // 1) Manual Term Effort entered vs (M1 + M2) / 2
-  if (params.workType === 'term_effort' && params.effortMode === 'manual') {
+  // 1) Term Effort entered vs (M1 + M2) / 2 (works in unified manual + auto mode)
+  if (params.workType === 'term_effort') {
     if (
       params.enteredScore !== null &&
       Number.isFinite(params.enteredScore) &&

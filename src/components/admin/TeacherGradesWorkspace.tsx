@@ -63,7 +63,6 @@ import {
   scaleDailyPercentageToMax,
   stripCalcMetaFromNotes,
   type AdvisoryGradeWarning,
-  type EffortEntryMode,
   type MonthlyCalcMode,
   type TeacherWorkType,
 } from '../../lib/monthlyScoreCalcRules.ts';
@@ -229,7 +228,6 @@ export function TeacherGradesWorkspace({
   const [searchQuery, setSearchQuery] = useState('');
 
   const [monthlyMode, setMonthlyMode] = useState<MonthlyCalcMode>('exam_only');
-  const [effortMode, setEffortMode] = useState<EffortEntryMode>('auto_effort');
 
   const selectedSubject = useMemo(
     () => subjects.find((s) => s.id === subjectId) ?? null,
@@ -387,13 +385,6 @@ export function TeacherGradesWorkspace({
         setLinkedEffortRows(sorted);
         setM1Rows(m1Res?.rows || []);
         setM2Rows(m2Res?.rows || []);
-
-        const storedChoice = readStoredMode<EffortEntryMode>(modeStorageKey);
-        if (storedChoice === 'manual' || storedChoice === 'auto_effort') {
-          setEffortMode(storedChoice);
-        } else {
-          setEffortMode('auto_effort');
-        }
 
         const nextEdits: Record<number, EditableRowState> = {};
         for (const r of sorted) {
@@ -590,7 +581,7 @@ export function TeacherGradesWorkspace({
         };
       }
 
-      // term_effort
+      // term_effort (unified manual + auto — any recorded monthly score counts immediately)
       const effortCalc = computeTermEffortRow(
         {
           studentId: row.studentId,
@@ -603,12 +594,11 @@ export function TeacherGradesWorkspace({
           existingEffortNotes: row.notes,
         },
         maxScore,
-        true
+        false
       );
 
       const advisoryWarning: AdvisoryGradeWarning | null = buildAdvisoryGradeWarning({
         workType: 'term_effort',
-        effortMode,
         semester,
         enteredScore: parsedRaw,
         m1Score: hasRecordedScore(m1Row) ? m1Row!.score : null,
@@ -640,7 +630,6 @@ export function TeacherGradesWorkspace({
     dailyPctByStudent,
     edits,
     effortByStudentId,
-    effortMode,
     m1ByStudentId,
     m2ByStudentId,
     maxScore,
@@ -661,8 +650,7 @@ export function TeacherGradesWorkspace({
   }, [searchQuery, viewRows]);
 
   const counts = useMemo(() => {
-    let draft = 0;
-    let saved = 0;
+    let recordedCount = 0;
     let published = 0;
     let needsReview = 0;
     let dirty = 0;
@@ -673,11 +661,10 @@ export function TeacherGradesWorkspace({
       if (v.advisoryWarning) warnings += 1;
       if (v.recorded) {
         if (v.effectiveStatus === 'published') published += 1;
-        else if (v.effectiveStatus === 'ready' || v.effectiveStatus === 'in_review') saved += 1;
-        else draft += 1;
+        else if (v.effectiveStatus !== 'withdrawn') recordedCount += 1;
       }
     }
-    return { total: viewRows.length, draft, saved, published, needsReview, dirty, warnings };
+    return { total: viewRows.length, recorded: recordedCount, published, needsReview, dirty, warnings };
   }, [viewRows]);
 
   // Ref holding latest viewRows for race-free debounced auto-save
@@ -775,7 +762,7 @@ export function TeacherGradesWorkspace({
             });
           }
         } else {
-          if (effortMode === 'auto_effort' && v.edit.calcAppliedLocally && v.effortCalc?.canCalculate && v.effortCalc.computedScore !== null) {
+          if (v.edit.calcAppliedLocally && v.effortCalc?.canCalculate && v.effortCalc.computedScore !== null) {
             entriesToSave.push({
               studentId: v.row.studentId,
               fullName: v.row.fullName,
@@ -964,7 +951,6 @@ export function TeacherGradesWorkspace({
       activeExam,
       admin.username,
       canEdit,
-      effortMode,
       month,
       monthlyMode,
       onChanged,
@@ -999,12 +985,6 @@ export function TeacherGradesWorkspace({
 
   const handleSelectMonthlyMode = (next: MonthlyCalcMode) => {
     setMonthlyMode(next);
-    writeStoredMode(modeStorageKey, next);
-    setFeedback(null);
-  };
-
-  const handleSelectEffortMode = (next: EffortEntryMode) => {
-    setEffortMode(next);
     writeStoredMode(modeStorageKey, next);
     setFeedback(null);
   };
@@ -1052,7 +1032,7 @@ export function TeacherGradesWorkspace({
             calcAppliedLocally: true,
             dirty: true,
           };
-        } else if (workType === 'term_effort' && effortMode === 'auto_effort') {
+        } else if (workType === 'term_effort') {
           if (!v.effortCalc?.canCalculate || v.effortCalc.computedScore === null) {
             skippedMissing += 1;
             continue;
@@ -1065,6 +1045,7 @@ export function TeacherGradesWorkspace({
           readyCount += 1;
           next[v.row.studentId] = {
             ...v.edit,
+            rawInput: String(v.effortCalc.computedScore),
             pendingCalculatedScore: v.effortCalc.computedScore,
             calcAppliedLocally: true,
             dirty: true,
@@ -1085,7 +1066,7 @@ export function TeacherGradesWorkspace({
         message:
           workType === 'monthly'
             ? 'لا توجد درجات مكتملة (درجة امتحان + تقييم يومي) جاهزة للدمج.'
-            : 'لا توجد درجتا شهر أول وثانٍ معتمدتان جاهزتان لاحتساب السعي.',
+            : 'لا توجد درجتا شهر أول وثانٍ مرصودتان جاهزتان لاحتساب السعي.',
       });
     } else {
       const pubNote =
@@ -1306,64 +1287,35 @@ export function TeacherGradesWorkspace({
           )}
         </div>
 
-        {/* STEP 2: Calculation Method */}
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5">
-          {workType === 'monthly' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => handleSelectMonthlyMode('exam_only')}
-                className={`h-9 px-2.5 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
-                  monthlyMode === 'exam_only'
-                    ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">درجة الامتحان فقط</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectMonthlyMode('average_with_daily')}
-                className={`h-9 px-2.5 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
-                  monthlyMode === 'average_with_daily'
-                    ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">الامتحان + التقييم اليومي</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => handleSelectEffortMode('manual')}
-                className={`h-9 px-2.5 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
-                  effortMode === 'manual'
-                    ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">إدخال يدوي</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectEffortMode('auto_effort')}
-                className={`h-9 px-2.5 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
-                  effortMode === 'auto_effort'
-                    ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <Calculator className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">احتساب تلقائي</span>
-              </button>
-            </>
-          )}
-        </div>
+        {/* STEP 2: Calculation Method (monthly only — term effort merges manual & auto in one view) */}
+        {workType === 'monthly' && (
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleSelectMonthlyMode('exam_only')}
+              className={`h-9 px-2.5 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
+                monthlyMode === 'exam_only'
+                  ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <Edit3 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">درجة الامتحان فقط</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectMonthlyMode('average_with_daily')}
+              className={`h-9 px-2.5 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
+                monthlyMode === 'average_with_daily'
+                  ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">الامتحان + التقييم اليومي</span>
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Missing Exam / Daily Sheet Alerts */}
@@ -1384,10 +1336,10 @@ export function TeacherGradesWorkspace({
           </div>
         )}
 
-      {/* Status Summary Strip */}
-      <div className="grid grid-cols-4 gap-1.5">
+      {/* Status Summary Strip (no separate 'معتمد' tier — every recorded grade is accepted) */}
+      <div className="grid grid-cols-3 gap-2">
         <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-2 py-2 text-center">
-          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 truncate">
+          <p className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
             الطلبة
           </p>
           <p className="text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white tabular-nums">
@@ -1395,23 +1347,15 @@ export function TeacherGradesWorkspace({
           </p>
         </div>
         <div className="bg-white dark:bg-[#0D1E35] border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-2 py-2 text-center">
-          <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 truncate">
+          <p className="text-[10.5px] font-bold text-amber-700 dark:text-amber-300 truncate">
             مرصود
           </p>
           <p className="text-sm sm:text-base font-extrabold text-amber-800 dark:text-amber-200 tabular-nums">
-            {counts.draft}
-          </p>
-        </div>
-        <div className="bg-white dark:bg-[#0D1E35] border border-blue-200/80 dark:border-blue-800/60 rounded-xl px-2 py-2 text-center">
-          <p className="text-[10px] font-bold text-[#1E4E8C] dark:text-blue-300 truncate">
-            معتمد
-          </p>
-          <p className="text-sm sm:text-base font-extrabold text-[#1E4E8C] dark:text-blue-200 tabular-nums">
-            {counts.saved}
+            {counts.recorded}
           </p>
         </div>
         <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-2 text-center">
-          <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+          <p className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
             منشورة
           </p>
           <p className="text-sm sm:text-base font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">
@@ -1437,7 +1381,7 @@ export function TeacherGradesWorkspace({
         <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/35 px-3 py-2 flex items-center gap-2 text-xs font-bold text-amber-900 dark:text-amber-200">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>
-            يوجد {counts.needsReview} نتيجة منشورة تغيّر مصدرها — اضغط «احتساب ومراجعة» ثم أعد النشر عند التأكد.
+            يوجد {counts.needsReview} نتيجة منشورة تغيّر مصدرها — اضغط «احتساب» ثم أعد النشر عند التأكد.
           </span>
         </div>
       )}
@@ -1531,14 +1475,13 @@ export function TeacherGradesWorkspace({
               publishing ||
               loading ||
               !activeExam ||
-              (workType === 'monthly' && monthlyMode === 'exam_only') ||
-              (workType === 'term_effort' && effortMode === 'manual')
+              (workType === 'monthly' && monthlyMode === 'exam_only')
             }
             onClick={handleCalculatePreview}
-            className="h-9 px-2 rounded-lg border border-[#1E4E8C]/30 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-[#1E4E8C] dark:text-blue-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
+            className="h-9 px-2 rounded-lg border border-[#1E4E8C]/30 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-[#1E4E8C] dark:text-blue-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
           >
             <Calculator className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">احتساب ومراجعة</span>
+            <span>{workType === 'term_effort' ? 'حساب السعي' : 'احتساب'}</span>
           </button>
 
           {/* Merged Single Save Button (keeps draft status; publishing remains separate) */}
@@ -1592,41 +1535,51 @@ export function TeacherGradesWorkspace({
           <div className="overflow-x-auto">
             <table className="w-full text-right border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-700 text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
-                  <th className="py-2.5 px-2 w-8 text-center">#</th>
-                  <th className="py-2.5 px-2.5 min-w-[140px]">اسم الطالب</th>
+                <tr className="bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-700 text-[10.5px] sm:text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
+                  <th className="py-2 px-1 sm:px-2 w-6 sm:w-8 text-center">#</th>
+                  <th className="py-2 px-1.5 sm:px-2.5">اسم الطالب</th>
 
                   {workType === 'monthly' && monthlyMode === 'exam_only' && (
                     <>
-                      <th className="py-2.5 px-2 w-24 text-center">درجة الامتحان</th>
-                      <th className="py-2.5 px-2 w-24 text-center">الحالة</th>
-                      <th className="py-2.5 px-2 hidden sm:table-cell">ملاحظة</th>
+                      <th className="py-2 px-1 sm:px-2 w-16 sm:w-24 text-center">الامتحان</th>
+                      <th className="py-2 px-1 sm:px-2 w-[66px] sm:w-24 text-center">الحالة</th>
+                      <th className="py-2 px-2 hidden sm:table-cell">ملاحظة</th>
                     </>
                   )}
 
                   {workType === 'monthly' && monthlyMode === 'average_with_daily' && (
                     <>
-                      <th className="py-2.5 px-2 w-24 text-center">درجة الامتحان</th>
-                      <th className="py-2.5 px-2 w-24 text-center">التقييم اليومي</th>
-                      <th className="py-2.5 px-2 w-24 text-center">النهائية</th>
-                      <th className="py-2.5 px-2 w-24 text-center">الحالة</th>
+                      <th className="py-2 px-1 sm:px-2 w-14 sm:w-20 text-center">
+                        <span className="sm:hidden">امتحان</span>
+                        <span className="hidden sm:inline">درجة الامتحان</span>
+                      </th>
+                      <th className="py-2 px-1 sm:px-2 w-10 sm:w-20 text-center">
+                        <span className="sm:hidden">يومي</span>
+                        <span className="hidden sm:inline">التقييم اليومي</span>
+                      </th>
+                      <th className="py-2 px-1 sm:px-2 w-11 sm:w-20 text-center">
+                        <span className="sm:hidden">نهائي</span>
+                        <span className="hidden sm:inline">النهائية</span>
+                      </th>
+                      <th className="py-2 px-1 sm:px-2 w-[60px] sm:w-24 text-center">الحالة</th>
                     </>
                   )}
 
-                  {workType === 'term_effort' && effortMode === 'manual' && (
+                  {workType === 'term_effort' && (
                     <>
-                      <th className="py-2.5 px-2 w-24 text-center">درجة السعي</th>
-                      <th className="py-2.5 px-2 w-24 text-center">الحالة</th>
-                      <th className="py-2.5 px-2 hidden sm:table-cell">ملاحظة</th>
-                    </>
-                  )}
-
-                  {workType === 'term_effort' && effortMode === 'auto_effort' && (
-                    <>
-                      <th className="py-2.5 px-2 w-20 text-center">الشهر الأول</th>
-                      <th className="py-2.5 px-2 w-20 text-center">الشهر الثاني</th>
-                      <th className="py-2.5 px-2 w-24 text-center">السعي المحسوب</th>
-                      <th className="py-2.5 px-2 w-24 text-center">الحالة</th>
+                      <th className="py-2 px-1 sm:px-2 w-9 sm:w-20 text-center">
+                        <span className="sm:hidden">ش1</span>
+                        <span className="hidden sm:inline">الشهر الأول</span>
+                      </th>
+                      <th className="py-2 px-1 sm:px-2 w-9 sm:w-20 text-center">
+                        <span className="sm:hidden">ش2</span>
+                        <span className="hidden sm:inline">الشهر الثاني</span>
+                      </th>
+                      <th className="py-2 px-1 sm:px-2 w-14 sm:w-24 text-center">
+                        <span className="sm:hidden">السعي</span>
+                        <span className="hidden sm:inline">درجة السعي</span>
+                      </th>
+                      <th className="py-2 px-1 sm:px-2 w-[60px] sm:w-24 text-center">الحالة</th>
                     </>
                   )}
                 </tr>
@@ -1647,11 +1600,11 @@ export function TeacherGradesWorkspace({
                               : ''
                       }`}
                     >
-                      <td className="py-1.5 px-2 text-center font-mono text-[11px] text-slate-400">
+                      <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[10.5px] sm:text-[11px] text-slate-400">
                         {idx + 1}
                       </td>
                       <td
-                        className="py-1.5 px-2.5 font-bold text-[#0B1F3A] dark:text-slate-100"
+                        className="py-1.5 px-1.5 sm:px-2.5 font-bold text-[11.5px] sm:text-xs text-[#0B1F3A] dark:text-slate-100"
                         title={v.row.inquiryCode}
                       >
                         <span className="line-clamp-1">{v.row.fullName}</span>
@@ -1716,7 +1669,7 @@ export function TeacherGradesWorkspace({
                       {/* Monthly: Exam + Daily Evaluation */}
                       {workType === 'monthly' && monthlyMode === 'average_with_daily' && (
                         <>
-                          <td className="py-1.5 px-2 text-center">
+                          <td className="py-1.5 px-1 sm:px-2 text-center">
                             <input
                               type="text"
                               inputMode="decimal"
@@ -1730,7 +1683,7 @@ export function TeacherGradesWorkspace({
                                   calcAppliedLocally: false,
                                 })
                               }
-                              className={`w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
+                              className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
                                 !v.scoreCheck.valid
                                   ? 'border-rose-500 text-rose-700'
                                   : v.advisoryWarning
@@ -1739,45 +1692,69 @@ export function TeacherGradesWorkspace({
                               }`}
                             />
                           </td>
-                          <td className="py-1.5 px-2 text-center font-mono text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
+                          <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
                             {v.dailyScaled === null ? (
                               <span className="text-slate-400">—</span>
                             ) : (
                               fmtNum(v.dailyScaled)
                             )}
                           </td>
-                          <td className="py-1.5 px-2 text-center">
+                          <td className="py-1.5 px-1 sm:px-2 text-center">
                             {v.computedAvg === null ? (
                               <span className="font-mono text-slate-400">
                                 {v.parsedRaw !== null ? fmtNum(v.parsedRaw) : '—'}
                               </span>
                             ) : (
-                              <span className="inline-flex items-center justify-center min-w-[42px] h-7 px-2 rounded-lg bg-[#0B1F3A] text-[#E3B946] font-mono text-xs font-extrabold">
+                              <span className="inline-flex items-center justify-center min-w-[34px] sm:min-w-[42px] h-7 px-1.5 sm:px-2 rounded-lg bg-[#0B1F3A] text-[#E3B946] font-mono text-[11px] sm:text-xs font-extrabold">
                                 {fmtNum(v.computedAvg)}
                               </span>
                             )}
                           </td>
-                          <td className="py-1.5 px-2 text-center">
+                          <td className="py-1.5 px-1 sm:px-2 text-center">
                             <span
-                              className={`inline-flex items-center justify-center min-w-[66px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
+                              className={`inline-flex items-center justify-center min-w-[52px] sm:min-w-[66px] px-1 sm:px-1.5 py-0.5 rounded-md border text-[9.5px] sm:text-[10px] font-bold whitespace-nowrap ${getStatusPillClass(
                                 v.edit.dirty || v.needsReview ? 'draft' : statusMeta.key
                               )}`}
                             >
-                              {v.edit.dirty ? 'جارٍ الحفظ' : v.needsReview ? 'تحتاج مراجعة' : statusMeta.label}
+                              {v.edit.dirty ? 'جارٍ الحفظ' : v.needsReview ? 'مراجعة' : statusMeta.label}
                             </span>
                           </td>
                         </>
                       )}
 
-                      {/* Term Effort: Manual */}
-                      {workType === 'term_effort' && effortMode === 'manual' && (
+                      {/* Term Effort: Unified Manual + Auto (any recorded M1/M2 accepted directly) */}
+                      {workType === 'term_effort' && (
                         <>
-                          <td className="py-1.5 px-2 text-center">
+                          <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px]">
+                            {hasRecordedScore(v.m1Row) ? (
+                              <span className="font-bold text-slate-800 dark:text-slate-100">
+                                {fmtNum(v.m1Row!.score)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px]">
+                            {hasRecordedScore(v.m2Row) ? (
+                              <span className="font-bold text-slate-800 dark:text-slate-100">
+                                {fmtNum(v.m2Row!.score)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 px-1 sm:px-2 text-center">
                             <input
                               type="text"
                               inputMode="decimal"
                               dir="ltr"
-                              placeholder="—"
+                              aria-label={`سعي الطالب ${v.row.fullName}`}
+                              placeholder={
+                                v.effortCalc?.computedScore !== null &&
+                                v.effortCalc?.computedScore !== undefined
+                                  ? String(v.effortCalc.computedScore)
+                                  : '—'
+                              }
                               disabled={!canEdit}
                               value={v.edit.rawInput}
                               onChange={(e) =>
@@ -1786,101 +1763,28 @@ export function TeacherGradesWorkspace({
                                   calcAppliedLocally: false,
                                 })
                               }
-                              className={`w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
+                              className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:text-[#1E4E8C]/60 dark:placeholder:text-blue-300/60 ${
                                 !v.scoreCheck.valid
                                   ? 'border-rose-500 text-rose-700'
                                   : v.advisoryWarning
                                     ? 'border-amber-500 text-amber-900 dark:text-amber-200'
-                                    : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
+                                    : v.edit.calcAppliedLocally
+                                      ? 'border-[#1E4E8C] bg-blue-50/50 text-[#0B1F3A] dark:bg-blue-950/40 dark:text-blue-100'
+                                      : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
                               }`}
                             />
                           </td>
-                          <td className="py-1.5 px-2 text-center">
+                          <td className="py-1.5 px-1 sm:px-2 text-center">
                             <span
-                              className={`inline-flex items-center justify-center min-w-[66px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
-                                v.edit.dirty ? 'draft' : statusMeta.key
-                              )}`}
-                            >
-                              {v.edit.dirty ? 'جارٍ الحفظ' : statusMeta.label}
-                            </span>
-                          </td>
-                          <td className="py-1.5 px-2 hidden sm:table-cell">
-                            <input
-                              type="text"
-                              disabled={!canEdit}
-                              value={v.edit.cleanNotes}
-                              placeholder="—"
-                              onChange={(e) =>
-                                patchEdit(v.row.studentId, { cleanNotes: e.target.value })
-                              }
-                              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
-                            />
-                          </td>
-                        </>
-                      )}
-
-                      {/* Term Effort: Auto from Approved M1 + M2 */}
-                      {workType === 'term_effort' && effortMode === 'auto_effort' && (
-                        <>
-                          <td className="py-1.5 px-2 text-center font-mono text-[11.5px]">
-                            {v.effortCalc?.m1ApprovedScore !== null &&
-                            v.effortCalc?.m1ApprovedScore !== undefined ? (
-                              <span className="font-bold text-slate-800 dark:text-slate-100">
-                                {fmtNum(v.effortCalc.m1ApprovedScore)}
-                              </span>
-                            ) : hasRecordedScore(v.m1Row) ? (
-                              <span
-                                title="مرصود غير معتمد"
-                                className="text-amber-600 dark:text-amber-400 font-bold"
-                              >
-                                {fmtNum(v.m1Row!.score)}*
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="py-1.5 px-2 text-center font-mono text-[11.5px]">
-                            {v.effortCalc?.m2ApprovedScore !== null &&
-                            v.effortCalc?.m2ApprovedScore !== undefined ? (
-                              <span className="font-bold text-slate-800 dark:text-slate-100">
-                                {fmtNum(v.effortCalc.m2ApprovedScore)}
-                              </span>
-                            ) : hasRecordedScore(v.m2Row) ? (
-                              <span
-                                title="مرصود غير معتمد"
-                                className="text-amber-600 dark:text-amber-400 font-bold"
-                              >
-                                {fmtNum(v.m2Row!.score)}*
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="py-1.5 px-2 text-center">
-                            {v.effortCalc?.computedScore !== null &&
-                            v.effortCalc?.computedScore !== undefined ? (
-                              <span className="inline-flex items-center justify-center min-w-[42px] h-7 px-2 rounded-lg bg-[#0B1F3A] text-[#E3B946] font-mono text-xs font-extrabold">
-                                {fmtNum(v.effortCalc.computedScore)}
-                              </span>
-                            ) : (
-                              <span className="font-mono text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="py-1.5 px-2 text-center">
-                            <span
-                              className={`inline-flex items-center justify-center min-w-[66px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
-                                v.edit.dirty || v.needsReview || v.effortCalc?.hasUnapprovedSource
-                                  ? 'draft'
-                                  : statusMeta.key
+                              className={`inline-flex items-center justify-center min-w-[52px] sm:min-w-[66px] px-1 sm:px-1.5 py-0.5 rounded-md border text-[9.5px] sm:text-[10px] font-bold whitespace-nowrap ${getStatusPillClass(
+                                v.edit.dirty || v.needsReview ? 'draft' : statusMeta.key
                               )}`}
                             >
                               {v.edit.dirty
                                 ? 'جارٍ الحفظ'
                                 : v.needsReview
-                                  ? 'تحتاج مراجعة'
-                                  : v.effortCalc?.hasUnapprovedSource
-                                    ? 'بانتظار اعتماد'
-                                    : statusMeta.label}
+                                  ? 'مراجعة'
+                                  : statusMeta.label}
                             </span>
                           </td>
                         </>

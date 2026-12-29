@@ -200,8 +200,26 @@ test('computeMonthlyScoreRows keeps exam_only mode untouched and never treats mi
   assert.equal(missing.results[1].status, 'missing_exam');
 });
 
-test('computeTermEffortRow requires approved sources, prevents duplicate calc, and flags review', () => {
-  // Draft m2 blocks auto-calculation
+test('computeTermEffortRow accepts any recorded score by default, prevents duplicate calc, and flags review', () => {
+  // Default (requireApprovedSources = false): draft m2 is immediately accepted!
+  const draftAccepted = computeTermEffortRow(
+    {
+      studentId: 1,
+      m1Score: 80,
+      m1Status: 'published',
+      m2Score: 90,
+      m2Status: 'draft',
+      existingEffortScore: null,
+      existingEffortStatus: null,
+      existingEffortNotes: '',
+    },
+    100
+  );
+  assert.equal(draftAccepted.canCalculate, true);
+  assert.equal(draftAccepted.computedScore, 85);
+  assert.equal(draftAccepted.hasUnapprovedSource, false);
+
+  // Explicit opt-in requireApprovedSources = true still blocks draft m2
   const unapproved = computeTermEffortRow(
     {
       studentId: 1,
@@ -219,21 +237,20 @@ test('computeTermEffortRow requires approved sources, prevents duplicate calc, a
   assert.equal(unapproved.canCalculate, false);
   assert.equal(unapproved.hasUnapprovedSource, true);
 
-  // Approved m1 + m2 already synced -> alreadySynced = true
+  // Recorded m1 + m2 already synced -> alreadySynced = true
   const syncedNotes = buildEffortCalcNotes('', 80, 90);
   const synced = computeTermEffortRow(
     {
       studentId: 2,
       m1Score: 80,
-      m1Status: 'published',
+      m1Status: 'draft',
       m2Score: 90,
-      m2Status: 'ready',
+      m2Status: 'draft',
       existingEffortScore: 85,
       existingEffortStatus: 'published',
       existingEffortNotes: syncedNotes,
     },
-    100,
-    true
+    100
   );
   assert.equal(synced.canCalculate, true);
   assert.equal(synced.computedScore, 85);
@@ -247,13 +264,12 @@ test('computeTermEffortRow requires approved sources, prevents duplicate calc, a
       m1Score: 80,
       m1Status: 'published',
       m2Score: 96,
-      m2Status: 'published',
+      m2Status: 'draft',
       existingEffortScore: 85,
       existingEffortStatus: 'published',
       existingEffortNotes: syncedNotes,
     },
-    100,
-    true
+    100
   );
   assert.equal(stale.computedScore, 88);
   assert.equal(stale.alreadySynced, false);
@@ -297,19 +313,18 @@ test('checkMonthlyNeedsReview flags published grade only when source or mode cha
   );
 });
 
-test('getTeacherGradeStatusDisplay returns مرصود whenever a score is saved and never غير مرصود', () => {
+test('getTeacherGradeStatusDisplay returns مرصود for all non-published recorded scores (no separate معتمد)', () => {
   assert.equal(getTeacherGradeStatusDisplay(null, false).label, 'غير مرصود');
   assert.equal(getTeacherGradeStatusDisplay(null, true).label, 'مرصود');
   assert.equal(getTeacherGradeStatusDisplay('draft', true).label, 'مرصود');
-  assert.equal(getTeacherGradeStatusDisplay('ready', true).label, 'مرصود · معتمد');
-  assert.equal(getTeacherGradeStatusDisplay('in_review', true).label, 'مرصود · معتمد');
+  assert.equal(getTeacherGradeStatusDisplay('ready', true).label, 'مرصود');
+  assert.equal(getTeacherGradeStatusDisplay('in_review', true).label, 'مرصود');
   assert.equal(getTeacherGradeStatusDisplay('published', true).label, 'منشورة');
 });
 
-test('buildAdvisoryGradeWarning flags manual effort mismatch (80+80 vs 90) and linked monthly edits', () => {
+test('buildAdvisoryGradeWarning flags unified term effort mismatch (80+80 vs 90) and linked monthly edits', () => {
   const mismatch = buildAdvisoryGradeWarning({
     workType: 'term_effort',
-    effortMode: 'manual',
     semester: 'sem1',
     enteredScore: 90,
     m1Score: 80,
@@ -324,7 +339,6 @@ test('buildAdvisoryGradeWarning flags manual effort mismatch (80+80 vs 90) and l
 
   const exact = buildAdvisoryGradeWarning({
     workType: 'term_effort',
-    effortMode: 'manual',
     semester: 'sem1',
     enteredScore: 80,
     m1Score: 80,
