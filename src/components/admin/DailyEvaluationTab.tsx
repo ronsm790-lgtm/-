@@ -1149,7 +1149,7 @@ export function DailyEvaluationTab({
 
       {/* TEACHER FILTER & WORKSPACE */}
       {isTeacher && (
-        <div className="space-y-4">
+        <div className="space-y-2.5">
           {availableSubjects.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-2">
               <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
@@ -1163,7 +1163,7 @@ export function DailyEvaluationTab({
           ) : (
             <>
               {/* Compact Filter Bar (Unified order: الصف · المادة · الشعبة · الفصل · الشهر) */}
-              <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5">
                 <div className="space-y-1">
                   <label htmlFor="de-class-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                     الصف

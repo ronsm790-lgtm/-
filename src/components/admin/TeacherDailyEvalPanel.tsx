@@ -10,7 +10,6 @@ import {
   Plus,
   RotateCcw,
   Save,
-  Search,
   Send,
   Settings2,
   Trash2,
@@ -35,7 +34,6 @@ import { TONE_BADGE_CLASSES } from './DailyEvaluationWorkspace.tsx';
 
 export type TeacherDailySubTab = 'prep' | 'general' | 'summary';
 export type GeneralEntrySubMode = 'detailed' | 'direct';
-export type CompletenessFilter = 'all' | 'complete' | 'incomplete';
 
 interface TeacherDailyEvalPanelProps {
   sheet: DailyEvaluationSheet;
@@ -133,8 +131,6 @@ export function TeacherDailyEvalPanel({
   const [subTab, setSubTab] = useState<TeacherDailySubTab>('prep');
   const [generalMode, setGeneralMode] = useState<GeneralEntrySubMode>('detailed');
   const [selectedCritId, setSelectedCritId] = useState<string>(() => criteria[0]?.id || '');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [completenessFilter, setCompletenessFilter] = useState<CompletenessFilter>('all');
   const [bulkPrepLevelId, setBulkPrepLevelId] = useState<string>(defaultPrepLevelId);
   const [bulkCritLevelId, setBulkCritLevelId] = useState<string>(
     () => scale[scale.length - 1]?.id || defaultPrepLevelId
@@ -189,23 +185,6 @@ export function TeacherDailyEvalPanel({
     return map;
   }, [sheet, entries]);
 
-  const filteredEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return entries.filter((entry) => {
-      if (q) {
-        const matchesName = entry.studentFullName.toLowerCase().includes(q);
-        const matchesId = entry.studentNationalId.toLowerCase().includes(q);
-        if (!matchesName && !matchesId) return false;
-      }
-      if (completenessFilter !== 'all') {
-        const isComplete = rowComputed.get(entry.studentNationalId)?.completeness.isComplete ?? false;
-        if (completenessFilter === 'complete' && !isComplete) return false;
-        if (completenessFilter === 'incomplete' && isComplete) return false;
-      }
-      return true;
-    });
-  }, [entries, searchQuery, completenessFilter, rowComputed]);
-
   const prepCountsByCol = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const col of sheet.prepColumns) {
@@ -241,35 +220,35 @@ export function TeacherDailyEvalPanel({
   const maxScaleNumeric = scale[scale.length - 1]?.numericValue || 100;
 
   return (
-    <div className="space-y-2.5" dir="rtl">
+    <div className="space-y-2" dir="rtl">
       {/* 1. Compact Sheet Header & Save Status */}
-      <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <span className="font-display text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate">
+      <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-2.5 py-2 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="font-display text-xs font-extrabold text-[#0B1F3A] dark:text-white truncate">
             {sheet.subjectName} · {sheet.className} ({sheet.sectionName})
           </span>
           <span
-            className={`px-2 py-0.5 rounded-md border text-[10.5px] font-bold shrink-0 ${STATUS_BADGE_CLASSES[sheet.status]}`}
+            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${STATUS_BADGE_CLASSES[sheet.status]}`}
           >
             {DAILY_EVAL_STATUS_LABELS[sheet.status]}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           {autoSaveState === 'saving' || hasUnsavedChanges ? (
-            <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-[#1E4E8C] dark:text-blue-200 border border-blue-200 dark:border-blue-800 text-[10.5px] font-bold">
+            <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-[#1E4E8C] dark:text-blue-200 border border-blue-200 dark:border-blue-800 text-[10px] font-bold">
               جارٍ الحفظ...
             </span>
           ) : autoSaveState === 'error' ? (
-            <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800 text-[10.5px] font-bold">
+            <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800 text-[10px] font-bold">
               فشل الحفظ
             </span>
           ) : autoSaveState === 'saved' ? (
-            <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-[10.5px] font-bold">
+            <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
               تم الحفظ
             </span>
           ) : (
-            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10.5px] font-bold">
+            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] font-bold">
               محفوظ محلياً
             </span>
           )}
@@ -278,49 +257,49 @@ export function TeacherDailyEvalPanel({
               type="button"
               disabled={busy}
               onClick={onSaveEntries}
-              className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className="h-7 inline-flex items-center gap-1 px-2.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[10.5px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
-              <Save className="w-3.5 h-3.5 text-[#E3B946]" />
+              <Save className="w-3 h-3 text-[#E3B946]" />
               <span>حفظ</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* 2. Three-Card Summary Strip (unified with TeacherGradesWorkspace) */}
-      <div className="grid grid-cols-3 gap-2">
-        <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-2 py-2 text-center">
-          <p className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
-            الطلبة
+      {/* 2. Compact Three-Card Classification Strip (الكل / مكتمل / غير مكتمل) */}
+      <div className="grid grid-cols-3 gap-1.5">
+        <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-lg px-1.5 py-1.5 text-center">
+          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-tight">
+            الكل
           </p>
-          <p className="text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white tabular-nums">
+          <p className="text-sm font-extrabold text-[#0B1F3A] dark:text-white tabular-nums leading-tight mt-0.5">
             {sheetCompleteness.totalCount}
           </p>
         </div>
-        <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-2 text-center">
-          <p className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+        <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-lg px-1.5 py-1.5 text-center">
+          <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 leading-tight">
             مكتمل
           </p>
-          <p className="text-sm sm:text-base font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
+          <p className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums leading-tight mt-0.5">
             {sheetCompleteness.completeCount}
           </p>
         </div>
-        <div className="bg-white dark:bg-[#0D1E35] border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-2 py-2 text-center">
-          <p className="text-[10.5px] font-bold text-amber-700 dark:text-amber-300 truncate">
-            متبقٍ
+        <div className="bg-white dark:bg-[#0D1E35] border border-amber-200/80 dark:border-amber-800/60 rounded-lg px-1.5 py-1.5 text-center">
+          <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 leading-tight">
+            غير مكتمل
           </p>
-          <p className="text-sm sm:text-base font-extrabold text-amber-700 dark:text-amber-300 tabular-nums">
+          <p className="text-sm font-extrabold text-amber-700 dark:text-amber-300 tabular-nums leading-tight mt-0.5">
             {sheetCompleteness.incompleteCount}
           </p>
         </div>
       </div>
 
-      {/* 3. Three Independent Sub-section Tabs */}
-      <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-1.5 grid grid-cols-3 gap-1.5">
+      {/* 3. Three Independent Sub-section Tabs (stacked icon on small mobile so Arabic labels never truncate) */}
+      <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-1 grid grid-cols-3 gap-1">
         <button
           type="button"
           onClick={() => setSubTab('prep')}
-          className={`h-9 px-2 rounded-lg border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
+          className={`min-h-[34px] py-1.5 sm:py-0 sm:h-8 px-1.5 rounded-lg border text-[10.5px] sm:text-[11px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 cursor-pointer transition-colors ${
             subTab === 'prep'
               ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
               : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
@@ -329,7 +308,7 @@ export function TeacherDailyEvalPanel({
           <BookOpenCheck
             className={`w-3.5 h-3.5 shrink-0 ${subTab === 'prep' ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-blue-300'}`}
           />
-          <span className="truncate">التحاضير</span>
+          <span className="leading-tight">التحاضير</span>
           <span
             className={`hidden sm:inline px-1.5 py-0.5 rounded text-[10px] tabular-nums leading-none ${
               subTab === 'prep'
@@ -344,7 +323,7 @@ export function TeacherDailyEvalPanel({
         <button
           type="button"
           onClick={() => setSubTab('general')}
-          className={`h-9 px-2 rounded-lg border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
+          className={`min-h-[34px] py-1.5 sm:py-0 sm:h-8 px-1.5 rounded-lg border text-[10.5px] sm:text-[11px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 cursor-pointer transition-colors ${
             subTab === 'general'
               ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
               : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
@@ -353,13 +332,13 @@ export function TeacherDailyEvalPanel({
           <ListChecks
             className={`w-3.5 h-3.5 shrink-0 ${subTab === 'general' ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-blue-300'}`}
           />
-          <span className="truncate">المعايير العامة</span>
+          <span className="leading-tight whitespace-nowrap">المعايير العامة</span>
         </button>
 
         <button
           type="button"
           onClick={() => setSubTab('summary')}
-          className={`h-9 px-2 rounded-lg border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors truncate ${
+          className={`min-h-[34px] py-1.5 sm:py-0 sm:h-8 px-1.5 rounded-lg border text-[10.5px] sm:text-[11px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 cursor-pointer transition-colors ${
             subTab === 'summary'
               ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
               : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
@@ -368,61 +347,13 @@ export function TeacherDailyEvalPanel({
           <ClipboardCheck
             className={`w-3.5 h-3.5 shrink-0 ${subTab === 'summary' ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-blue-300'}`}
           />
-          <span className="truncate">النتيجة والخلاصة</span>
+          <span className="leading-tight whitespace-nowrap">النتيجة والخلاصة</span>
         </button>
-      </div>
-
-      {/* 4. Search & Completeness Filter Bar */}
-      <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2 flex flex-col sm:flex-row sm:items-center gap-2">
-        <div className="relative flex-1 min-w-0">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="بحث باسم الطالب..."
-            className="w-full h-9 pr-8 pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-white"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="مسح البحث"
-              className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-3 gap-1 shrink-0">
-          {(
-            [
-              { id: 'all', label: 'الكل', count: sheetCompleteness.totalCount },
-              { id: 'complete', label: 'مكتمل', count: sheetCompleteness.completeCount },
-              { id: 'incomplete', label: 'غير مكتمل', count: sheetCompleteness.incompleteCount },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setCompletenessFilter(opt.id)}
-              className={`h-9 px-2.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-                completenessFilter === opt.id
-                  ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
-                  : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <span>{opt.label}</span>
-              <span className="tabular-nums opacity-85">({opt.count})</span>
-            </button>
-          ))}
-        </div>
       </div>
 
       {/* ═══════════════ TAB 1: التحاضير ═══════════════ */}
       {subTab === 'prep' && (
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {/* Prep Selector Strip + Add / Remove */}
           <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -452,7 +383,7 @@ export function TeacherDailyEvalPanel({
                     key={col.id}
                     type="button"
                     onClick={() => onSelectPrepId(col.id)}
-                    className={`h-9 shrink-0 px-3 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    className={`h-8 shrink-0 px-3 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                       isSelected
                         ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
                         : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
@@ -482,7 +413,7 @@ export function TeacherDailyEvalPanel({
                     type="button"
                     disabled={busy}
                     onClick={() => onShowAddPrepInputChange(true)}
-                    className="h-9 shrink-0 px-3 rounded-lg border border-[#E3B946]/60 bg-[#E3B946]/15 hover:bg-[#E3B946]/25 text-[#0B1F3A] dark:text-[#f2d06b] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    className="h-8 shrink-0 px-3 rounded-lg border border-[#E3B946]/60 bg-[#E3B946]/15 hover:bg-[#E3B946]/25 text-[#0B1F3A] dark:text-[#f2d06b] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>تحضير {sheet.prepColumns.length + 1}</span>
@@ -536,7 +467,7 @@ export function TeacherDailyEvalPanel({
               <select
                 value={bulkPrepLevelId}
                 onChange={(e) => setBulkPrepLevelId(e.target.value)}
-                className="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-white"
+                className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-white"
               >
                 {scale.map((lvl) => (
                   <option key={lvl.id} value={lvl.id}>
@@ -546,7 +477,7 @@ export function TeacherDailyEvalPanel({
               </select>
               <button
                 type="button"
-                disabled={busy || filteredEntries.length === 0}
+                disabled={busy || entries.length === 0}
                 onClick={() =>
                   onBulkFillColumn({
                     targetKind: 'prep',
@@ -556,13 +487,13 @@ export function TeacherDailyEvalPanel({
                     onlyUnrated: false,
                   })
                 }
-                className="h-9 px-3 rounded-lg bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                className="h-8 px-3 rounded-lg bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 تطبيق على الجميع
               </button>
               <button
                 type="button"
-                disabled={busy || filteredEntries.length === 0}
+                disabled={busy || entries.length === 0}
                 onClick={() =>
                   onBulkFillColumn({
                     targetKind: 'prep',
@@ -572,7 +503,7 @@ export function TeacherDailyEvalPanel({
                     onlyUnrated: true,
                   })
                 }
-                className="h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#0B1F3A] dark:text-slate-100 text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                className="h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#0B1F3A] dark:text-slate-100 text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 غير المقيّمين فقط
               </button>
@@ -591,7 +522,7 @@ export function TeacherDailyEvalPanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredEntries.length === 0 ? (
+                  {entries.length === 0 ? (
                     <tr>
                       <td
                         colSpan={3}
@@ -601,7 +532,7 @@ export function TeacherDailyEvalPanel({
                       </td>
                     </tr>
                   ) : (
-                    filteredEntries.map((entry, idx) => {
+                    entries.map((entry, idx) => {
                       const val = entry.prepRatings?.[activePrepCol.id] || '';
                       const lvl = val ? scaleMap.get(val) : null;
                       const badgeCls = lvl
@@ -636,7 +567,7 @@ export function TeacherDailyEvalPanel({
                                   )
                                 }
                                 aria-label={`تقييم ${activePrepCol.label} للطالب ${entry.studentFullName}`}
-                                className={`w-full h-9 px-2 rounded-lg border text-xs font-bold cursor-pointer ${badgeCls}`}
+                                className={`w-full h-8 px-2 rounded-lg border text-xs font-bold cursor-pointer ${badgeCls}`}
                               >
                                 <option value="">— غير مقيّم —</option>
                                 {scale.map((s) => (
@@ -667,7 +598,7 @@ export function TeacherDailyEvalPanel({
               <button
                 type="button"
                 onClick={() => setGeneralMode('detailed')}
-                className={`h-9 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors truncate ${
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors truncate ${
                   generalMode === 'detailed'
                     ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
                     : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
@@ -678,7 +609,7 @@ export function TeacherDailyEvalPanel({
               <button
                 type="button"
                 onClick={() => setGeneralMode('direct')}
-                className={`h-9 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors truncate ${
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors truncate ${
                   generalMode === 'direct'
                     ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
                     : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
@@ -692,7 +623,7 @@ export function TeacherDailyEvalPanel({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#0B1F3A] dark:text-slate-100 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#0B1F3A] dark:text-slate-100 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Settings2 className="w-3.5 h-3.5 text-[#E3B946]" />
                 <span>إدارة المعايير والسلم</span>
@@ -713,7 +644,7 @@ export function TeacherDailyEvalPanel({
                       key={crit.id}
                       type="button"
                       onClick={() => setSelectedCritId(crit.id)}
-                      className={`h-9 shrink-0 px-3 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      className={`h-8 shrink-0 px-3 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                         isSelected
                           ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
                           : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
@@ -747,7 +678,7 @@ export function TeacherDailyEvalPanel({
                   <select
                     value={bulkCritLevelId}
                     onChange={(e) => setBulkCritLevelId(e.target.value)}
-                    className="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-white"
+                    className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-white"
                   >
                     {scale.map((lvl) => (
                       <option key={lvl.id} value={lvl.id}>
@@ -757,7 +688,7 @@ export function TeacherDailyEvalPanel({
                   </select>
                   <button
                     type="button"
-                    disabled={busy || filteredEntries.length === 0}
+                    disabled={busy || entries.length === 0}
                     onClick={() =>
                       onBulkFillColumn({
                         targetKind: 'general',
@@ -767,13 +698,13 @@ export function TeacherDailyEvalPanel({
                         onlyUnrated: false,
                       })
                     }
-                    className="h-9 px-3 rounded-lg bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    className="h-8 px-3 rounded-lg bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     تطبيق على الجميع
                   </button>
                   <button
                     type="button"
-                    disabled={busy || filteredEntries.length === 0}
+                    disabled={busy || entries.length === 0}
                     onClick={() =>
                       onBulkFillColumn({
                         targetKind: 'general',
@@ -783,7 +714,7 @@ export function TeacherDailyEvalPanel({
                         onlyUnrated: true,
                       })
                     }
-                    className="h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#0B1F3A] dark:text-slate-100 text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    className="h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 text-[#0B1F3A] dark:text-slate-100 text-[11px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     غير المقيّمين فقط
                   </button>
@@ -805,7 +736,7 @@ export function TeacherDailyEvalPanel({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {filteredEntries.length === 0 ? (
+                      {entries.length === 0 ? (
                         <tr>
                           <td
                             colSpan={4}
@@ -815,7 +746,7 @@ export function TeacherDailyEvalPanel({
                           </td>
                         </tr>
                       ) : (
-                        filteredEntries.map((entry, idx) => {
+                        entries.map((entry, idx) => {
                           const comp = rowComputed.get(entry.studentNationalId)?.completeness;
                           const metrics = rowComputed.get(entry.studentNationalId)?.metrics;
                           const val = entry.generalRatings?.[activeCriterion.id] || '';
@@ -878,7 +809,7 @@ export function TeacherDailyEvalPanel({
                                       )
                                     }
                                     aria-label={`تقييم ${activeCriterion.label} للطالب ${entry.studentFullName}`}
-                                    className={`w-full h-9 px-2 rounded-lg border text-xs font-bold cursor-pointer ${badgeCls}`}
+                                    className={`w-full h-8 px-2 rounded-lg border text-xs font-bold cursor-pointer ${badgeCls}`}
                                   >
                                     <option value="">— غير مقيّم —</option>
                                     {scale.map((s) => (
@@ -924,7 +855,7 @@ export function TeacherDailyEvalPanel({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredEntries.length === 0 ? (
+                    {entries.length === 0 ? (
                       <tr>
                         <td
                           colSpan={readOnly ? 4 : 5}
@@ -934,7 +865,7 @@ export function TeacherDailyEvalPanel({
                         </td>
                       </tr>
                     ) : (
-                      filteredEntries.map((entry, idx) => {
+                      entries.map((entry, idx) => {
                         const directScore =
                           typeof entry.directGeneralScore === 'number' &&
                           Number.isFinite(entry.directGeneralScore)
@@ -963,7 +894,7 @@ export function TeacherDailyEvalPanel({
                                     score: null,
                                   })
                                 }
-                                className="w-full h-9 px-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-[#0B1F3A] dark:text-white cursor-pointer disabled:opacity-60"
+                                className="w-full h-8 px-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-[#0B1F3A] dark:text-white cursor-pointer disabled:opacity-60"
                               >
                                 <option value="">— لفظي —</option>
                                 {scale.map((s) => (
@@ -999,7 +930,7 @@ export function TeacherDailyEvalPanel({
                                   }
                                 }}
                                 placeholder="0-100"
-                                className="w-full h-9 px-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-center text-xs font-bold tabular-nums text-[#0B1F3A] dark:text-white disabled:opacity-60"
+                                className="w-full h-8 px-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-center text-xs font-bold tabular-nums text-[#0B1F3A] dark:text-white disabled:opacity-60"
                               />
                             </td>
                             {!readOnly && (
@@ -1036,44 +967,44 @@ export function TeacherDailyEvalPanel({
 
       {/* ═══════════════ TAB 3: النتيجة والخلاصة ═══════════════ */}
       {subTab === 'summary' && (
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {/* Completeness Guard Banner */}
           {hasIncomplete ? (
             <div
               role="alert"
-              className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-3 space-y-1.5"
+              className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-2 space-y-1"
             >
-              <div className="flex items-start gap-2 text-xs font-extrabold text-amber-900 dark:text-amber-200">
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-1.5 text-[11px] font-extrabold text-amber-900 dark:text-amber-200 leading-snug">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
                 <span>
-                  يوجد {sheetCompleteness.incompleteCount} طالب غير مكتمل التقييم. لا تُحتسب النتيجة النهائية ولا يُسمح بالاعتماد أو النشر قبل استكمال الأعمدة الناقصة (ولا تُحسب صفراً أبداً).
+                  {sheetCompleteness.incompleteCount} طالب غير مكتمل التقييم — لا يُسمح بالاعتماد أو النشر قبل استكمال الأعمدة الناقصة (ولا تُحسب صفراً).
                 </span>
               </div>
-              <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 space-y-0.5 pr-6">
-                {sheetCompleteness.incompleteStudents.slice(0, 5).map((s) => (
+              <div className="text-[10.5px] font-semibold text-amber-800 dark:text-amber-300 space-y-0.5 pr-5 leading-snug">
+                {sheetCompleteness.incompleteStudents.slice(0, 3).map((s) => (
                   <p key={s.studentNationalId}>
                     • <strong>{s.studentFullName}</strong>: {s.missingSummary}
                   </p>
                 ))}
-                {sheetCompleteness.incompleteStudents.length > 5 && (
-                  <p>و{sheetCompleteness.incompleteStudents.length - 5} طلاب آخرين...</p>
+                {sheetCompleteness.incompleteStudents.length > 3 && (
+                  <p>و{sheetCompleteness.incompleteStudents.length - 3} طلاب آخرين...</p>
                 )}
               </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-200">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-2.5 py-1.5 flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               <span>جميع الطلبة مكتملو التقييم وجاهزون للاعتماد أو النشر.</span>
             </div>
           )}
 
           {/* Approve & Publish Action Bar */}
           {!readOnly && (
-            <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+            <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300">
                 الصيغة:{' '}
                 {sheet.formulaSnapshot.mode === 'equal_items'
-                  ? 'متوسط مباشر للعناصر'
+                  ? 'متوسط مباشر'
                   : `التحاضير ${sheet.formulaSnapshot.prepWeightPercent}% + العام ${sheet.formulaSnapshot.generalWeightPercent}%`}
               </span>
               <div className="flex items-center gap-1.5">
@@ -1081,18 +1012,18 @@ export function TeacherDailyEvalPanel({
                   type="button"
                   disabled={busy || hasIncomplete}
                   onClick={() => onApproveOrPublish('approved')}
-                  className="h-9 px-3 rounded-lg bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                  className="h-8 px-2.5 rounded-lg bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <CheckCircle2 className="w-3 h-3" />
                   <span>اعتماد</span>
                 </button>
                 <button
                   type="button"
                   disabled={busy || hasIncomplete}
                   onClick={() => onApproveOrPublish('published')}
-                  className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                  className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-3 h-3" />
                   <span>نشر للطلبة</span>
                 </button>
               </div>
@@ -1114,7 +1045,7 @@ export function TeacherDailyEvalPanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredEntries.length === 0 ? (
+                  {entries.length === 0 ? (
                     <tr>
                       <td
                         colSpan={6}
@@ -1124,7 +1055,7 @@ export function TeacherDailyEvalPanel({
                       </td>
                     </tr>
                   ) : (
-                    filteredEntries.map((entry, idx) => {
+                    entries.map((entry, idx) => {
                       const data = rowComputed.get(entry.studentNationalId);
                       const comp = data?.completeness;
                       const metrics = data?.metrics;
