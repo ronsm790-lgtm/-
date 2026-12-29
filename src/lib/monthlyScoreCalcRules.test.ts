@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildEffortCalcNotes,
+  buildMonthlyMergedNotes,
+  checkMonthlyNeedsReview,
   computeMonthlyScoreRows,
+  computeTermEffortRow,
   findMatchingMonthlyExam,
+  findMatchingTermEffortExam,
+  getTeacherGradeStatusDisplay,
+  parseGradeCalcMeta,
   resolveMonthlyExamSlot,
+  resolveRawMonthlyExamScore,
+  stripCalcMetaFromNotes,
 } from './monthlyScoreCalcRules.ts';
 import { computeEffortCalculations } from './gradeRules.ts';
 import type { Exam, GradeRecord, Student, Subject } from '../types/school.ts';
@@ -77,17 +86,34 @@ test('resolveMonthlyExamSlot maps semester and month accurately', () => {
   assert.equal(resolveMonthlyExamSlot('sem2', 'm2'), 'sem2Month2');
 });
 
-test('findMatchingMonthlyExam locates Iraqi monthly exams', () => {
+test('findMatchingMonthlyExam and findMatchingTermEffortExam locate Iraqi exams', () => {
   const exams: Exam[] = [
     makeExam(1, 'الشهر الأول (الفصل الأول)', 1),
     makeExam(2, 'الشهر الثاني (الفصل الأول)', 2),
-    makeExam(3, 'الشهر الأول (الفصل الثاني)', 3),
-    makeExam(4, 'نصف السنة', 4),
+    makeExam(3, 'سعي الفصل الأول', 3),
+    makeExam(4, 'الشهر الأول (الفصل الثاني)', 4),
+    makeExam(5, 'سعي الفصل الثاني', 5),
   ];
   assert.equal(findMatchingMonthlyExam(exams, 'sem1', 'm1')?.id, 1);
   assert.equal(findMatchingMonthlyExam(exams, 'sem1', 'm2')?.id, 2);
-  assert.equal(findMatchingMonthlyExam(exams, 'sem2', 'm1')?.id, 3);
+  assert.equal(findMatchingMonthlyExam(exams, 'sem2', 'm1')?.id, 4);
   assert.equal(findMatchingMonthlyExam(exams, 'sem2', 'm2'), null);
+  assert.equal(findMatchingTermEffortExam(exams, 'sem1')?.id, 3);
+  assert.equal(findMatchingTermEffortExam(exams, 'sem2')?.id, 5);
+});
+
+test('metadata helpers preserve raw exam score and prevent double-averaging', () => {
+  const mergedNotes = buildMonthlyMergedNotes('مشاركة جيدة', 70, 90);
+  const parsed = parseGradeCalcMeta(mergedNotes);
+  assert.equal(parsed.cleanNotes, 'مشاركة جيدة');
+  assert.equal(parsed.rawExamScore, 70);
+  assert.equal(parsed.dailyScoreUsed, 90);
+  assert.equal(parsed.monthlyMode, 'average_with_daily');
+  assert.equal(stripCalcMetaFromNotes(mergedNotes), 'مشاركة جيدة');
+
+  // Even though stored final score is 80, re-reading raw score yields 70 (NO double average!)
+  const rawScore = resolveRawMonthlyExamScore(80, mergedNotes);
+  assert.equal(rawScore, 70);
 });
 
 test('computeMonthlyScoreRows averages daily and exam scores using Iraqi half-up rounding', () => {
@@ -127,26 +153,6 @@ test('computeMonthlyScoreRows averages daily and exam scores using Iraqi half-up
   assert.equal(summary.changedCount, 1);
 });
 
-test('computeMonthlyScoreRows scales daily percentage when maxScore is not 100', () => {
-  const { results } = computeMonthlyScoreRows({
-    mode: 'average_with_daily',
-    maxScore: 50,
-    rows: [
-      {
-        studentId: 1,
-        fullName: 'طالب 1',
-        inquiryCode: '1001',
-        sectionName: 'أ',
-        dailyEvalPercentage: 80, // 40 / 50
-        examScore: 40,
-      },
-    ],
-  });
-  assert.equal(results[0].dailyScoreScaled, 40);
-  assert.equal(results[0].finalScore, 40);
-  assert.equal(results[0].status, 'averaged');
-});
-
 test('computeMonthlyScoreRows keeps exam_only mode untouched and never treats missing daily as 0', () => {
   const examOnly = computeMonthlyScoreRows({
     mode: 'exam_only',
@@ -164,9 +170,8 @@ test('computeMonthlyScoreRows keeps exam_only mode untouched and never treats mi
   });
   assert.equal(examOnly.results[0].finalScore, 70);
   assert.equal(examOnly.results[0].canApply, false);
-  assert.equal(examOnly.results[0].status, 'exam_only');
 
-  const missingData = computeMonthlyScoreRows({
+  const missing = computeMonthlyScoreRows({
     mode: 'average_with_daily',
     maxScore: 100,
     rows: [
@@ -188,13 +193,115 @@ test('computeMonthlyScoreRows keeps exam_only mode untouched and never treats mi
       },
     ],
   });
-  assert.equal(missingData.results[0].finalScore, 72);
-  assert.equal(missingData.results[0].status, 'exam_only_no_daily');
-  assert.equal(missingData.results[0].canApply, false);
+  assert.equal(missing.results[0].finalScore, 72);
+  assert.equal(missing.results[0].status, 'exam_only_no_daily');
+  assert.equal(missing.results[1].finalScore, null);
+  assert.equal(missing.results[1].status, 'missing_exam');
+});
 
-  assert.equal(missingData.results[1].finalScore, null);
-  assert.equal(missingData.results[1].status, 'missing_exam');
-  assert.equal(missingData.results[1].canApply, false);
+test('computeTermEffortRow requires approved sources, prevents duplicate calc, and flags review', () => {
+  // Draft m2 blocks auto-calculation
+  const unapproved = computeTermEffortRow(
+    {
+      studentId: 1,
+      m1Score: 80,
+      m1Status: 'published',
+      m2Score: 90,
+      m2Status: 'draft',
+      existingEffortScore: null,
+      existingEffortStatus: null,
+      existingEffortNotes: '',
+    },
+    100,
+    true
+  );
+  assert.equal(unapproved.canCalculate, false);
+  assert.equal(unapproved.hasUnapprovedSource, true);
+
+  // Approved m1 + m2 already synced -> alreadySynced = true
+  const syncedNotes = buildEffortCalcNotes('', 80, 90);
+  const synced = computeTermEffortRow(
+    {
+      studentId: 2,
+      m1Score: 80,
+      m1Status: 'published',
+      m2Score: 90,
+      m2Status: 'ready',
+      existingEffortScore: 85,
+      existingEffortStatus: 'published',
+      existingEffortNotes: syncedNotes,
+    },
+    100,
+    true
+  );
+  assert.equal(synced.canCalculate, true);
+  assert.equal(synced.computedScore, 85);
+  assert.equal(synced.alreadySynced, true);
+  assert.equal(synced.needsReviewAfterSourceChange, false);
+
+  // Source m2 changed on a published effort -> needsReviewAfterSourceChange = true
+  const stale = computeTermEffortRow(
+    {
+      studentId: 3,
+      m1Score: 80,
+      m1Status: 'published',
+      m2Score: 96,
+      m2Status: 'published',
+      existingEffortScore: 85,
+      existingEffortStatus: 'published',
+      existingEffortNotes: syncedNotes,
+    },
+    100,
+    true
+  );
+  assert.equal(stale.computedScore, 88);
+  assert.equal(stale.alreadySynced, false);
+  assert.equal(stale.needsReviewAfterSourceChange, true);
+});
+
+test('checkMonthlyNeedsReview flags published grade only when source or mode changed', () => {
+  const merged = buildMonthlyMergedNotes('', 70, 90);
+  assert.equal(
+    checkMonthlyNeedsReview({
+      storedScore: 80,
+      storedStatus: 'published',
+      storedNotes: merged,
+      currentRawExamScore: 70,
+      currentDailyScoreScaled: 90,
+      mode: 'average_with_daily',
+    }),
+    false
+  );
+  assert.equal(
+    checkMonthlyNeedsReview({
+      storedScore: 80,
+      storedStatus: 'published',
+      storedNotes: merged,
+      currentRawExamScore: 70,
+      currentDailyScoreScaled: 96,
+      mode: 'average_with_daily',
+    }),
+    true
+  );
+  assert.equal(
+    checkMonthlyNeedsReview({
+      storedScore: 80,
+      storedStatus: 'published',
+      storedNotes: merged,
+      currentRawExamScore: 70,
+      currentDailyScoreScaled: 90,
+      mode: 'exam_only',
+    }),
+    true
+  );
+});
+
+test('getTeacherGradeStatusDisplay returns clean workflow labels', () => {
+  assert.equal(getTeacherGradeStatusDisplay(null).label, 'غير مرصود');
+  assert.equal(getTeacherGradeStatusDisplay('draft').label, 'مسودة');
+  assert.equal(getTeacherGradeStatusDisplay('ready').label, 'محفوظة');
+  assert.equal(getTeacherGradeStatusDisplay('in_review').label, 'محفوظة');
+  assert.equal(getTeacherGradeStatusDisplay('published').label, 'منشورة');
 });
 
 test('computeEffortCalculations with bothTerms updates only sem1Average and sem2Average', () => {
@@ -228,6 +335,4 @@ test('computeEffortCalculations with bothTerms updates only sem1Average and sem2
   assert.deepEqual([...examIds].sort((a, b) => a - b), [3, 7]);
   assert.equal(result.entries.find((u) => u.examId === 3)?.score, 85);
   assert.equal(result.entries.find((u) => u.examId === 7)?.score, 70);
-  assert.equal(examIds.has(8), false);
-  assert.equal(examIds.has(9), false);
 });

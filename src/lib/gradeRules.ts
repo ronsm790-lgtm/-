@@ -27,6 +27,20 @@ import type {
   TeacherAssignment,
 } from '../types/school.ts';
 
+/**
+ * Strips internal non-destructive calculation markers so students, parents,
+ * and clean print cards never see raw metadata tags in the notes column.
+ */
+export function stripCalcMetaFromNotes(notes: string | null | undefined): string {
+  const raw = String(notes || '');
+  if (!raw.includes('⟦')) return raw.trim();
+  return raw
+    .replace(/\s*⟦أصل:[0-9.]+\|يومي:[0-9.]+⟧\s*/g, ' ')
+    .replace(/\s*⟦سعي:[0-9.]+\+[0-9.]+⟧\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export const TEACHER_ALLOWED_EXAM_NAMES = [
   'الشهر الأول (الفصل الأول)',
   'الشهر الثاني (الفصل الأول)',
@@ -242,7 +256,7 @@ export function buildPublicReportCard(params: {
       maxScore,
       score: scoreVal,
       rating: scoreVal !== null ? (maxScore ? computeIraqiRating(scoreVal, maxScore) : '—') : '',
-      notes: g ? (g.notes || '').trim() : '',
+      notes: g ? stripCalcMetaFromNotes(g.notes) : '',
       publishedAt: g ? g.publishedAt : null,
     });
   }
@@ -435,7 +449,7 @@ function buildStudentIraqiMatrix(params: {
     for (const eid of ids) {
       const rec = gradeBySubjAndExam.get(`${subjectId}:${eid}`);
       if (rec && rec.score !== null) {
-        return { score: rec.score, notes: (rec.notes || '').trim() };
+        return { score: rec.score, notes: stripCalcMetaFromNotes(rec.notes) };
       }
     }
     return { score: null, notes: '' };

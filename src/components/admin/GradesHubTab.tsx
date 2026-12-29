@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Calculator,
   ClipboardCheck,
   FileSpreadsheet,
   Layers,
@@ -21,7 +20,6 @@ import { ControlTab } from './ControlTab.tsx';
 import { DailyEvaluationTab } from './DailyEvaluationTab.tsx';
 import { GradesTab } from './GradesTab.tsx';
 import { GroupResultsTab } from './GroupResultsTab.tsx';
-import { MonthlyScoreCalcTab } from './MonthlyScoreCalcTab.tsx';
 import { ObjectionsTab } from './ObjectionsTab.tsx';
 import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
 
@@ -29,7 +27,6 @@ export type GradesHubSubTab =
   | 'control'
   | 'grades'
   | 'daily_evaluation'
-  | 'monthly_calc'
   | 'group_results'
   | 'objections';
 
@@ -92,11 +89,9 @@ export function GradesHubTab({
   const defaultTab: GradesHubSubTab = isTeacher
     ? initialSubTab === 'daily_evaluation'
       ? 'daily_evaluation'
-      : initialSubTab === 'monthly_calc' && canEditGrades
-        ? 'monthly_calc'
-        : initialSubTab === 'group_results'
-          ? 'group_results'
-          : 'grades'
+      : initialSubTab === 'group_results'
+        ? 'group_results'
+        : 'grades'
     : initialSubTab || (canManageControl ? 'control' : 'grades');
 
   const [subTab, setSubTab] = useState<GradesHubSubTab>(defaultTab);
@@ -107,7 +102,6 @@ export function GradesHubTab({
         isTeacher &&
         initialSubTab !== 'grades' &&
         initialSubTab !== 'daily_evaluation' &&
-        !(initialSubTab === 'monthly_calc' && canEditGrades) &&
         initialSubTab !== 'group_results'
       ) {
         setSubTab('grades');
@@ -115,7 +109,7 @@ export function GradesHubTab({
         setSubTab(initialSubTab);
       }
     }
-  }, [canEditGrades, initialSubTab, isTeacher]);
+  }, [initialSubTab, isTeacher]);
 
   const handleSelectSubTab = (next: GradesHubSubTab) => {
     setSubTab(next);
@@ -137,7 +131,7 @@ export function GradesHubTab({
     },
     {
       id: 'grades',
-      label: 'الدرجات',
+      label: isTeacher ? 'الدرجات والنتائج' : 'الدرجات',
       icon: FileSpreadsheet,
       visible: true,
     },
@@ -148,14 +142,8 @@ export function GradesHubTab({
       visible: isTeacher || currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor',
     },
     {
-      id: 'monthly_calc',
-      label: 'حساب درجة الأشهر',
-      icon: Calculator,
-      visible: isTeacher && canEditGrades,
-    },
-    {
       id: 'group_results',
-      label: isTeacher ? 'قوائم النتائج والطباعة' : 'قوائم الطلاب والبطاقات',
+      label: isTeacher ? 'البطاقات والقوائم' : 'قوائم الطلاب والبطاقات',
       icon: Layers,
       visible: true,
     },
@@ -203,6 +191,7 @@ export function GradesHubTab({
           sections={sections}
           subjects={subjects}
           exams={exams}
+          students={students}
           selectedYearId={selectedYearId}
           selectedYear={selectedYear}
           canEdit={canEditGrades}
@@ -222,21 +211,6 @@ export function GradesHubTab({
           selectedYearId={selectedYearId}
           selectedYearLabel={selectedYear?.name}
           readOnly={teacherArchiveReadOnly}
-        />
-      )}
-
-      {subTab === 'monthly_calc' && isTeacher && canEditGrades && (
-        <MonthlyScoreCalcTab
-          currentAdmin={currentAdmin}
-          classes={classes}
-          sections={sections}
-          subjects={subjects}
-          exams={exams}
-          students={students}
-          selectedYearId={selectedYearId}
-          readOnly={teacherArchiveReadOnly}
-          canPublish={canPublishGrades}
-          onChanged={onChanged}
         />
       )}
 

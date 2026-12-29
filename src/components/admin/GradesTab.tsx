@@ -73,10 +73,12 @@ import {
   type MinisterialDecision,
   type SchoolClass,
   type Section,
+  type Student,
   type Subject,
   type ValidationIssue,
 } from '../../types/school.ts';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
+import { TeacherGradesWorkspace } from './TeacherGradesWorkspace.tsx';
 
 interface BatchRow {
   studentId: number;
@@ -150,6 +152,7 @@ interface GradesTabProps {
   sections: Section[];
   subjects: Subject[];
   exams: Exam[];
+  students?: Student[];
   selectedYearId?: number | null;
   selectedYear?: AcademicYear | null;
   canEdit: boolean;
@@ -164,6 +167,7 @@ export function GradesTab({
   sections,
   subjects,
   exams,
+  students = [],
   selectedYearId = null,
   selectedYear = null,
   canEdit,
@@ -1940,6 +1944,25 @@ export function GradesTab({
       <div className="bg-amber-50 border border-amber-200 rounded-xl p-8 text-center text-sm text-amber-900">
         لم يتم إسناد أي مواد أو صفوف لحسابك التدريسي حتى الآن. يرجى مراجعة مدير المدرسة.
       </div>
+    );
+  }
+
+  if (isTeacher && entryMode === 'manual') {
+    return (
+      <TeacherGradesWorkspace
+        admin={admin}
+        classes={classes}
+        sections={sections}
+        subjects={subjects}
+        exams={exams}
+        students={students}
+        selectedYearId={selectedYearId}
+        canEdit={canEdit}
+        canPublish={canPublish}
+        syncVersion={syncVersion}
+        onSwitchToExcel={() => setEntryMode('batch')}
+        onChanged={onChanged}
+      />
     );
   }
 

@@ -746,12 +746,11 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			return "الجدول الأسبوعي وجداول الامتحانات للصفوف المسندة";
 		}
 		if (activeSection === "grades") {
-			if (gradesSubTab === "daily_evaluation") return "التقييم اليومي للطلبة";
-			if (gradesSubTab === "monthly_calc") return "حساب درجة الأشهر";
+			if (gradesSubTab === "daily_evaluation") return "التقييم اليومي";
 			if (gradesSubTab === "control") return "قسم الكونترول والباركود";
-			if (gradesSubTab === "group_results") return "قوائم النتائج والبطاقات";
+			if (gradesSubTab === "group_results") return isTeacher ? "البطاقات والقوائم" : "قوائم النتائج والبطاقات";
 			if (gradesSubTab === "objections") return "مراجعة الاعتراضات";
-			return "الدرجات والإعفاء والاستيراد";
+			return isTeacher ? "الدرجات والنتائج" : "الدرجات والإعفاء والاستيراد";
 		}
 		return "رصد 6 دروس يومية وإنذارات الغياب";
 	}, [
