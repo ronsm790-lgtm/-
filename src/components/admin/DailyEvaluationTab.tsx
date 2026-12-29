@@ -35,6 +35,13 @@ import type {
   Subject,
 } from '../../types/school.ts';
 import {
+  buildLocalDraftKey,
+  clearLocalDraftKey,
+  readLocalDraftMap,
+  writeLocalDraftBatch,
+  writeLocalDraftEntry,
+} from '../../lib/silentLocalDrafts.ts';
+import {
   DAILY_EVAL_AUDIT_ACTION_LABELS,
   DAILY_EVAL_MONTH_LABELS,
   DAILY_EVAL_SEMESTER_LABELS,
@@ -367,10 +374,36 @@ export function DailyEvaluationTab({
       existingEntries: entries,
       actorUsername: currentAdmin.username,
     });
+    const draftKey = buildLocalDraftKey({
+      kind: 'daily_eval',
+      owner: currentAdmin.username,
+      yearId: activeSheet.academicYearId,
+      classId: activeSheet.classId,
+      sectionId: activeSheet.sectionId,
+      subjectId: activeSheet.subjectId,
+      extra: activeSheet.id,
+    });
+    const storedDrafts = readLocalDraftMap<Partial<DailyStudentEvaluationEntry>>(draftKey);
+    let restoredAny = false;
+    const merged = built.map((row) => {
+      const saved = storedDrafts[row.studentNationalId]?.value;
+      if (!saved) return row;
+      restoredAny = true;
+      return {
+        ...row,
+        ...saved,
+        prepRatings: saved.prepRatings
+          ? { ...row.prepRatings, ...saved.prepRatings }
+          : row.prepRatings,
+        generalRatings: saved.generalRatings
+          ? { ...row.generalRatings, ...saved.generalRatings }
+          : row.generalRatings,
+      };
+    });
     lastHydratedSheetRef.current = activeSheet.id;
-    setDraftEntries(built);
+    setDraftEntries(merged);
     if (sheetChanged) {
-      setHasUnsavedChanges(false);
+      setHasUnsavedChanges(restoredAny);
     }
   }, [activeSheet, entries, students, currentAdmin.username, hasUnsavedChanges]);
 
@@ -586,9 +619,22 @@ export function DailyEvaluationTab({
     }
   };
 
+  const getActiveDailyDraftKey = () =>
+    activeTeacherSheet
+      ? buildLocalDraftKey({
+          kind: 'daily_eval',
+          owner: currentAdmin.username,
+          yearId: activeTeacherSheet.academicYearId,
+          classId: activeTeacherSheet.classId,
+          sectionId: activeTeacherSheet.sectionId,
+          subjectId: activeTeacherSheet.subjectId,
+          extra: activeTeacherSheet.id,
+        })
+      : '';
+
   const handlePrepCellChange = (studentNationalId: string, colId: string, val: string) => {
-    setDraftEntries((prev) =>
-      prev.map((row) =>
+    setDraftEntries((prev) => {
+      const next = prev.map((row) =>
         row.studentNationalId === studentNationalId
           ? {
               ...row,
@@ -598,14 +644,25 @@ export function DailyEvaluationTab({
               },
             }
           : row
-      )
-    );
+      );
+      const updated = next.find((r) => r.studentNationalId === studentNationalId);
+      const dKey = getActiveDailyDraftKey();
+      if (dKey && updated) {
+        writeLocalDraftEntry(dKey, studentNationalId, {
+          prepRatings: updated.prepRatings,
+          generalRatings: updated.generalRatings,
+          teacherNote: updated.teacherNote,
+          noteVisibleToStudent: updated.noteVisibleToStudent,
+        });
+      }
+      return next;
+    });
     setHasUnsavedChanges(true);
   };
 
   const handleGeneralCellChange = (studentNationalId: string, critId: string, val: string) => {
-    setDraftEntries((prev) =>
-      prev.map((row) =>
+    setDraftEntries((prev) => {
+      const next = prev.map((row) =>
         row.studentNationalId === studentNationalId
           ? {
               ...row,
@@ -615,8 +672,19 @@ export function DailyEvaluationTab({
               },
             }
           : row
-      )
-    );
+      );
+      const updated = next.find((r) => r.studentNationalId === studentNationalId);
+      const dKey = getActiveDailyDraftKey();
+      if (dKey && updated) {
+        writeLocalDraftEntry(dKey, studentNationalId, {
+          prepRatings: updated.prepRatings,
+          generalRatings: updated.generalRatings,
+          teacherNote: updated.teacherNote,
+          noteVisibleToStudent: updated.noteVisibleToStudent,
+        });
+      }
+      return next;
+    });
     setHasUnsavedChanges(true);
   };
 
@@ -625,8 +693,8 @@ export function DailyEvaluationTab({
     noteText: string,
     visibleToStudent: boolean
   ) => {
-    setDraftEntries((prev) =>
-      prev.map((row) =>
+    setDraftEntries((prev) => {
+      const next = prev.map((row) =>
         row.studentNationalId === studentNationalId
           ? {
               ...row,
@@ -634,8 +702,19 @@ export function DailyEvaluationTab({
               noteVisibleToStudent: visibleToStudent,
             }
           : row
-      )
-    );
+      );
+      const updated = next.find((r) => r.studentNationalId === studentNationalId);
+      const dKey = getActiveDailyDraftKey();
+      if (dKey && updated) {
+        writeLocalDraftEntry(dKey, studentNationalId, {
+          prepRatings: updated.prepRatings,
+          generalRatings: updated.generalRatings,
+          teacherNote: updated.teacherNote,
+          noteVisibleToStudent: updated.noteVisibleToStudent,
+        });
+      }
+      return next;
+    });
     setHasUnsavedChanges(true);
   };
 
@@ -648,6 +727,7 @@ export function DailyEvaluationTab({
   }) => {
     const visibleIds = new Set(filteredDraftEntries.map((r) => r.studentNationalId));
     let updatedCount = 0;
+    const bulkDrafts: Record<string, Partial<DailyStudentEvaluationEntry>> = {};
     const nextEntries = draftEntries.map((row) => {
       if (!visibleIds.has(row.studentNationalId)) return row;
       if (params.targetKind === 'prep') {
@@ -655,33 +735,51 @@ export function DailyEvaluationTab({
         if (params.onlyUnrated && existing) return row;
         if (existing === params.value) return row;
         updatedCount += 1;
-        return {
+        const updatedRow = {
           ...row,
           prepRatings: {
             ...row.prepRatings,
             [params.targetId]: params.value,
           },
         };
+        bulkDrafts[row.studentNationalId] = {
+          prepRatings: updatedRow.prepRatings,
+          generalRatings: updatedRow.generalRatings,
+          teacherNote: updatedRow.teacherNote,
+          noteVisibleToStudent: updatedRow.noteVisibleToStudent,
+        };
+        return updatedRow;
       }
       const existing = row.generalRatings?.[params.targetId] || null;
       if (params.onlyUnrated && existing) return row;
       if (existing === params.value) return row;
       updatedCount += 1;
-      return {
+      const updatedRow = {
         ...row,
         generalRatings: {
           ...row.generalRatings,
           [params.targetId]: params.value,
         },
       };
+      bulkDrafts[row.studentNationalId] = {
+        prepRatings: updatedRow.prepRatings,
+        generalRatings: updatedRow.generalRatings,
+        teacherNote: updatedRow.teacherNote,
+        noteVisibleToStudent: updatedRow.noteVisibleToStudent,
+      };
+      return updatedRow;
     });
 
     if (updatedCount > 0) {
+      const dKey = getActiveDailyDraftKey();
+      if (dKey) {
+        writeLocalDraftBatch(dKey, bulkDrafts);
+      }
       setDraftEntries(nextEntries);
       setHasUnsavedChanges(true);
       setBannerMsg({
         type: 'ok',
-        text: `تم تحديث ${params.targetLabel} لـ ${updatedCount} طالب. تذكر الضغط على «حفظ التقييمات» للاحتفاظ بالتغييرات.`,
+        text: `تم تحديث ${params.targetLabel} لـ ${updatedCount} طالب وسيتم الحفظ تلقائياً في الخلفية.`,
       });
     } else {
       setBannerMsg({
@@ -694,8 +792,9 @@ export function DailyEvaluationTab({
   const handleSaveEntries = async (silent = false) => {
     if (!activeTeacherSheet || autoSavingRef.current) return null;
     autoSavingRef.current = true;
-    setAutoSaveState('saving');
+    const dKey = getActiveDailyDraftKey();
     if (!silent) {
+      setAutoSaveState('saving');
       setBusyAction(true);
       setBannerMsg(null);
     }
@@ -705,6 +804,9 @@ export function DailyEvaluationTab({
         sheet: activeTeacherSheet,
         entriesDraft: draftEntries,
       });
+      if (dKey) {
+        clearLocalDraftKey(dKey);
+      }
       setHasUnsavedChanges(false);
       setAutoSaveState('saved');
       if (!silent) {
@@ -712,11 +814,13 @@ export function DailyEvaluationTab({
       }
       return res;
     } catch (err) {
-      setAutoSaveState('error');
-      setBannerMsg({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'تعذر حفظ التقييمات.',
-      });
+      setAutoSaveState(silent ? 'saved' : 'error');
+      if (!silent) {
+        setBannerMsg({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'تعذر حفظ التقييمات.',
+        });
+      }
       return null;
     } finally {
       autoSavingRef.current = false;
@@ -724,22 +828,44 @@ export function DailyEvaluationTab({
     }
   };
 
-  // Automatic debounced save on every daily evaluation edit (never auto-publishes)
+  // Silent background debounced save on every daily evaluation edit (never auto-publishes or disrupts input)
   useEffect(() => {
     if (!hasUnsavedChanges || !activeTeacherSheet || isTeacherReadOnly) return;
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
     }
-    setAutoSaveState('saving');
     autoSaveTimerRef.current = window.setTimeout(() => {
       void handleSaveEntries(true);
-    }, 700);
+    }, 900);
     return () => {
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
       }
     };
   }, [hasUnsavedChanges, draftEntries, activeTeacherSheet, isTeacherReadOnly]);
+
+  // Flush daily evaluation silently on app close / tab switch
+  useEffect(() => {
+    if (!activeTeacherSheet || isTeacherReadOnly) return;
+    const flushDaily = () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (hasUnsavedChanges) {
+        void handleSaveEntries(true);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushDaily();
+    };
+    window.addEventListener('pagehide', flushDaily);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushDaily);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeTeacherSheet, isTeacherReadOnly, hasUnsavedChanges]);
 
   const handlePublishStatus = async (targetStatus: 'approved' | 'published') => {
     if (!activeTeacherSheet) return;

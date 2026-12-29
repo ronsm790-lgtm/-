@@ -560,10 +560,12 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		setSyncVersion((v) => v + 1);
 		onPublicDataChanged();
 	};
-	const handleDataChanged = async () => {
+	const handleDataChanged = async (opts) => {
 		lastLocalMutationAtRef.current = Date.now();
-		await loadAll();
-		onPublicDataChanged();
+		if (!opts?.silent) {
+			await loadAll();
+			onPublicDataChanged();
+		}
 		if (debouncedCloudPushRef.current) window.clearTimeout(debouncedCloudPushRef.current);
 		debouncedCloudPushRef.current = window.setTimeout(() => {
 			runCloudReconcile({

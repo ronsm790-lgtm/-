@@ -46,7 +46,7 @@ interface GradesHubTabProps {
   pendingObjectionsCount?: number;
   onPendingObjectionsChange?: (count: number) => void;
   onSubTabChange?: (sub: GradesHubSubTab) => void;
-  onChanged: () => void;
+  onChanged: (opts?: { silent?: boolean }) => void;
 }
 
 export function GradesHubTab({

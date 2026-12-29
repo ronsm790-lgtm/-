@@ -30,7 +30,7 @@ interface StructureTabProps {
   selectedYearId?: number | null;
   onSelectYear?: (yearId: number) => void;
   canManage: boolean;
-  onChanged: () => void;
+  onChanged: (opts?: { silent?: boolean }) => void;
 }
 
 export function StructureTab({
@@ -155,7 +155,7 @@ export function StructureTab({
           });
           lastSavedYearEditsRef.current[yr.id] = JSON.stringify(ed);
           setYearAutoSaveState((prev) => ({ ...prev, [yr.id]: 'saved' }));
-          onChanged();
+          onChanged({ silent: true });
         } catch (err: any) {
           setYearAutoSaveState((prev) => ({ ...prev, [yr.id]: 'error' }));
           setError(err?.message || `تعذر حفظ ضوابط العام (${yr.name}) تلقائياً.`);

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'almuntadhar-pwa-v11';
+const CACHE_VERSION = 'almuntadhar-pwa-v12';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 

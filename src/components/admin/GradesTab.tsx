@@ -45,6 +45,13 @@ import {
   loadOfflineScopedData,
   saveOfflineScopedData,
 } from '../../lib/offlineCache.ts';
+import {
+  buildLocalDraftKey,
+  clearLocalDraftEntryIfMatches,
+  readLocalDraftMap,
+  writeLocalDraftBatch,
+  writeLocalDraftEntry,
+} from '../../lib/silentLocalDrafts.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts';
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
@@ -158,7 +165,7 @@ interface GradesTabProps {
   canEdit: boolean;
   canPublish: boolean;
   syncVersion?: number;
-  onChanged: () => void;
+  onChanged: (opts?: { silent?: boolean }) => void;
 }
 
 export function GradesTab({
@@ -422,14 +429,16 @@ export function GradesTab({
       }
       const ctxKey = buildBatchContextKey();
       activeContextRef.current = ctxKey;
-      setLoading(true);
-      if (!preserveFeedback) {
-        setFeedback(null);
-        setAutoSaveStatus('idle');
-        setAutoSaveNote(null);
-      }
-      setDirtyStudentIds([]);
       const cacheKey = buildGradesSheetCacheKey({
+        yearId: selectedYearId,
+        classId,
+        sectionId: effectiveSectionId,
+        subjectId,
+        examId,
+      });
+      const draftKey = buildLocalDraftKey({
+        kind: 'admin_grades',
+        owner: admin.username,
         yearId: selectedYearId,
         classId,
         sectionId: effectiveSectionId,
@@ -440,14 +449,43 @@ export function GradesTab({
         maxScore: number;
         rows: BatchRow[];
       }>(cacheKey);
-      if (cachedSheet) {
+
+      const mergeLocalDrafts = (baseRows: BatchRow[]): { merged: BatchRow[]; dirtyIds: number[] } => {
+        const stored = readLocalDraftMap<{ score: string; status: GradeStatus; notes: string }>(draftKey);
+        const dirtyIds: number[] = [];
+        const merged = baseRows.map((r) => {
+          const d = stored[String(r.studentId)]?.value;
+          if (!d) return r;
+          dirtyIds.push(r.studentId);
+          return {
+            ...r,
+            score: d.score ?? r.score,
+            status: d.status ?? r.status,
+            notes: d.notes ?? r.notes,
+          };
+        });
+        return { merged, dirtyIds };
+      };
+
+      // Only show loading spinner on a genuinely uncached foreground scope switch
+      if (!preserveFeedback && !cachedSheet) {
+        setLoading(true);
+      }
+      if (!preserveFeedback) {
+        setFeedback(null);
+        setAutoSaveStatus('idle');
+        setAutoSaveNote(null);
+      }
+      if (cachedSheet && !preserveFeedback) {
         setMaxScore(cachedSheet.maxScore);
         const snap: Record<number, SavedRowSnapshot> = {};
         for (const r of cachedSheet.rows) {
           snap[r.studentId] = { score: r.score, status: r.status, notes: r.notes };
         }
         savedSnapshotRef.current = snap;
-        setRows(cachedSheet.rows);
+        const { merged, dirtyIds } = mergeLocalDrafts(cachedSheet.rows);
+        setRows(merged);
+        setDirtyStudentIds(dirtyIds);
       }
 
       try {
@@ -480,11 +518,17 @@ export function GradesTab({
           snap[r.studentId] = { score: r.score, status: r.status, notes: r.notes };
         }
         savedSnapshotRef.current = snap;
-        setRows(mapped);
         saveOfflineScopedData(cacheKey, {
           maxScore: data.subject.maxScore,
           rows: mapped,
         });
+        const { merged, dirtyIds } = mergeLocalDrafts(mapped);
+        setRows(merged);
+        setDirtyStudentIds(dirtyIds);
+        if (dirtyIds.length > 0 && !preserveFeedback) {
+          setAutoSaveStatus('offline');
+          setAutoSaveNote(`تمت استعادة ${dirtyIds.length} تعديل محفوظ محلياً`);
+        }
       } catch (err: any) {
         if (cachedSheet) {
           setAutoSaveNote('تم استعراض الدرجات من التخزين المحلي لعدم توفر اتصال.');
@@ -497,7 +541,7 @@ export function GradesTab({
         setLoading(false);
       }
     },
-    [buildBatchContextKey, classId, effectiveSectionId, examId, selectedYearId, subjectId]
+    [admin.username, buildBatchContextKey, classId, effectiveSectionId, examId, selectedYearId, subjectId]
   );
 
   const loadYearSnapshot = useCallback(async () => {
@@ -746,8 +790,27 @@ export function GradesTab({
 
   const updateRow = (studentId: number, patch: Partial<BatchRow>) => {
     setDirtyStudentIds((prev) => (prev.includes(studentId) ? prev : [...prev, studentId]));
-    setAutoSaveStatus('idle');
-    setRows((prev) => prev.map((r) => (r.studentId === studentId ? { ...r, ...patch } : r)));
+    setRows((prev) => {
+      const next = prev.map((r) => (r.studentId === studentId ? { ...r, ...patch } : r));
+      const updated = next.find((r) => r.studentId === studentId);
+      if (updated && classId && effectiveSectionId && subjectId && examId) {
+        const draftKey = buildLocalDraftKey({
+          kind: 'admin_grades',
+          owner: admin.username,
+          yearId: selectedYearId,
+          classId,
+          sectionId: effectiveSectionId,
+          subjectId,
+          examId,
+        });
+        writeLocalDraftEntry(draftKey, studentId, {
+          score: updated.score,
+          status: updated.status,
+          notes: updated.notes,
+        });
+      }
+      return next;
+    });
   };
 
   const applyBulkRowStatus = (nextStatus: GradeStatus) => {
@@ -757,8 +820,28 @@ export function GradesTab({
       .map((r) => r.studentId);
     if (affectedIds.length === 0) return;
     setDirtyStudentIds((prev) => Array.from(new Set([...prev, ...affectedIds])));
-    setAutoSaveStatus('idle');
-    setRows((prev) => prev.map((r) => (r.score.trim() !== '' ? { ...r, status: nextStatus } : r)));
+    setRows((prev) => {
+      const next = prev.map((r) => (r.score.trim() !== '' ? { ...r, status: nextStatus } : r));
+      if (classId && effectiveSectionId && subjectId && examId) {
+        const draftKey = buildLocalDraftKey({
+          kind: 'admin_grades',
+          owner: admin.username,
+          yearId: selectedYearId,
+          classId,
+          sectionId: effectiveSectionId,
+          subjectId,
+          examId,
+        });
+        const batch: Record<string, { score: string; status: GradeStatus; notes: string }> = {};
+        for (const r of next) {
+          if (r.score.trim() !== '') {
+            batch[String(r.studentId)] = { score: r.score, status: r.status, notes: r.notes };
+          }
+        }
+        writeLocalDraftBatch(draftKey, batch);
+      }
+      return next;
+    });
   };
 
   const handleScoreKeyDown = (e: KeyboardEvent<HTMLInputElement>, index: number) => {
@@ -934,15 +1017,60 @@ export function GradesTab({
           );
         }
 
+        const savedDraftKey =
+          classId && effectiveSectionId && subjectId && targetExamId
+            ? buildLocalDraftKey({
+                kind: 'admin_grades',
+                owner: admin.username,
+                yearId: targetYearId,
+                classId,
+                sectionId: effectiveSectionId,
+                subjectId: targetSubjectId,
+                examId: targetExamId,
+              })
+            : '';
+        if (savedDraftKey) {
+          for (const r of dirtyRows) {
+            clearLocalDraftEntryIfMatches<{ score: string; status: GradeStatus; notes: string }>(
+              savedDraftKey,
+              r.studentId,
+              (d) =>
+                d.score === r.score &&
+                d.status === r.status &&
+                d.notes === r.notes
+            );
+          }
+        }
+
+        if (classId && effectiveSectionId && targetSubjectId && targetExamId) {
+          const cacheKey = buildGradesSheetCacheKey({
+            yearId: targetYearId,
+            classId,
+            sectionId: effectiveSectionId,
+            subjectId: targetSubjectId,
+            examId: targetExamId,
+          });
+          saveOfflineScopedData(cacheKey, {
+            maxScore,
+            rows: rowsRef.current.map((row) =>
+              nextRowsPatch.has(row.studentId)
+                ? { ...row, status: nextRowsPatch.get(row.studentId)! }
+                : row
+            ),
+          });
+        }
+
         setDirtyStudentIds((prev) => prev.filter((id) => !idsToSave.includes(id)));
 
         if (result.queued) {
           setAutoSaveStatus('offline');
-          setAutoSaveNote('تم الحفظ محلياً (دون إنترنت)');
+          setAutoSaveNote('محفوظ محلياً (دون إنترنت)');
         } else {
           setAutoSaveStatus('saved');
           setManualOverrideReason('');
-          void loadYearSnapshot();
+          if (isManualButton) {
+            void loadYearSnapshot();
+          }
           const msg = reverted
             ? 'تم الحفظ (أُعيدت الدرجات المنشورة المعدلة لمسودة)'
             : `تم حفظ ${dirtyRows.length} درجة في Cloud Firestore بنجاح`;
@@ -964,7 +1092,7 @@ export function GradesTab({
               status: nextRowsPatch.get(r.studentId) ?? r.status,
             })),
           });
-          onChanged();
+          onChanged({ silent: !isManualButton });
         }
 
         pushUndo(
@@ -1052,7 +1180,7 @@ export function GradesTab({
     const timer = window.setTimeout(() => {
       if (activeContextRef.current !== ctxAtSchedule) return;
       void saveManualEntries(idsToSave, false);
-    }, 450);
+    }, 850);
 
     return () => window.clearTimeout(timer);
   }, [
@@ -1100,7 +1228,7 @@ export function GradesTab({
         if (qualEditVersionRef.current === verAtSchedule) {
           setQualDirty(false);
           setQualAutoState('saved');
-          onChanged();
+          onChanged({ silent: true });
         }
       } catch (err: any) {
         setQualAutoState('error');
@@ -1142,7 +1270,7 @@ export function GradesTab({
         if (exemptEditVersionRef.current === verAtSchedule) {
           setExemptDirty(false);
           setExemptAutoState('saved');
-          onChanged();
+          onChanged({ silent: true });
         }
       } catch (err: any) {
         setExemptAutoState('error');
