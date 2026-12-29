@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildAdvisoryGradeWarning,
   buildEffortCalcNotes,
   buildMonthlyMergedNotes,
   checkMonthlyNeedsReview,
@@ -296,12 +297,56 @@ test('checkMonthlyNeedsReview flags published grade only when source or mode cha
   );
 });
 
-test('getTeacherGradeStatusDisplay returns clean workflow labels', () => {
-  assert.equal(getTeacherGradeStatusDisplay(null).label, 'غير مرصود');
-  assert.equal(getTeacherGradeStatusDisplay('draft').label, 'مسودة');
-  assert.equal(getTeacherGradeStatusDisplay('ready').label, 'محفوظة');
-  assert.equal(getTeacherGradeStatusDisplay('in_review').label, 'محفوظة');
-  assert.equal(getTeacherGradeStatusDisplay('published').label, 'منشورة');
+test('getTeacherGradeStatusDisplay returns مرصود whenever a score is saved and never غير مرصود', () => {
+  assert.equal(getTeacherGradeStatusDisplay(null, false).label, 'غير مرصود');
+  assert.equal(getTeacherGradeStatusDisplay(null, true).label, 'مرصود');
+  assert.equal(getTeacherGradeStatusDisplay('draft', true).label, 'مرصود');
+  assert.equal(getTeacherGradeStatusDisplay('ready', true).label, 'مرصود · معتمد');
+  assert.equal(getTeacherGradeStatusDisplay('in_review', true).label, 'مرصود · معتمد');
+  assert.equal(getTeacherGradeStatusDisplay('published', true).label, 'منشورة');
+});
+
+test('buildAdvisoryGradeWarning flags manual effort mismatch (80+80 vs 90) and linked monthly edits', () => {
+  const mismatch = buildAdvisoryGradeWarning({
+    workType: 'term_effort',
+    effortMode: 'manual',
+    semester: 'sem1',
+    enteredScore: 90,
+    m1Score: 80,
+    m2Score: 80,
+    maxScore: 100,
+  });
+  assert.ok(mismatch);
+  assert.equal(mismatch.kind, 'manual_effort_mismatch');
+  assert.equal(mismatch.expectedScore, 80);
+  assert.equal(mismatch.actualScore, 90);
+  assert.equal(mismatch.difference, 10);
+
+  const exact = buildAdvisoryGradeWarning({
+    workType: 'term_effort',
+    effortMode: 'manual',
+    semester: 'sem1',
+    enteredScore: 80,
+    m1Score: 80,
+    m2Score: 80,
+    maxScore: 100,
+  });
+  assert.equal(exact, null);
+
+  const monthlyAffectsEffort = buildAdvisoryGradeWarning({
+    workType: 'monthly',
+    monthlyMode: 'exam_only',
+    semester: 'sem1',
+    month: 'm1',
+    enteredScore: 90,
+    m1Score: 80,
+    m2Score: 80,
+    savedEffortScore: 80,
+    maxScore: 100,
+  });
+  assert.ok(monthlyAffectsEffort);
+  assert.equal(monthlyAffectsEffort.kind, 'monthly_affects_effort');
+  assert.equal(monthlyAffectsEffort.expectedScore, 85);
 });
 
 test('computeEffortCalculations with bothTerms updates only sem1Average and sem2Average', () => {

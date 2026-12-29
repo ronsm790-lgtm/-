@@ -2995,6 +2995,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         fullName: st.fullName,
         inquiryCode: st.inquiryCode,
         sectionName: st.sectionName || '',
+        gradeId: existing?.id ?? null,
         score: existing?.score ?? null,
         status: existing?.status ?? ('draft' as GradeStatus),
         notes: existing?.notes ?? '',
@@ -3185,13 +3186,19 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       });
     }
 
-    const gate = evaluateValidationGate(allGradeIssues, admin.role, overrideReason);
+    const blockingCheckIssues = allGradeIssues.filter(
+      (i) => i.code !== 'GRADE_CONSISTENCY_MISMATCH'
+    );
+    const gate = evaluateValidationGate(blockingCheckIssues, admin.role, overrideReason);
     if (!gate.canSave) {
       throw new ApiError(
         gate.blockingMessage || 'توجد تحذيرات تناسق حسابي تتطلب كتابة سبب التجاوز من الإدارة.',
         400
       );
     }
+    const advisoryWarnings = allGradeIssues.filter(
+      (i) => i.code === 'GRADE_CONSISTENCY_MISMATCH'
+    );
 
     const { savedCount } = await saveGradesBatchToFirestore({
       academicYearId: yearObj.id,
@@ -3244,7 +3251,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       summary: `تحديث درجات ${subject.name} (${exam.name})`,
     });
 
-    return { ok: true, savedCount, revertedCount } as T;
+    return { ok: true, savedCount, revertedCount, advisoryWarnings } as T;
   }
 
   if (path === '/api/admin/grades/status' && method === 'POST') {

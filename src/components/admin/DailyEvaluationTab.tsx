@@ -180,6 +180,9 @@ export function DailyEvaluationTab({
   const [showAddPrepInput, setShowAddPrepInput] = useState(false);
   const [draftEntries, setDraftEntries] = useState<DailyStudentEvaluationEntry[]>([]);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const autoSavingRef = useRef(false);
   const [busyAction, setBusyAction] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -689,9 +692,13 @@ export function DailyEvaluationTab({
   };
 
   const handleSaveEntries = async (silent = false) => {
-    if (!activeTeacherSheet) return null;
-    setBusyAction(true);
-    if (!silent) setBannerMsg(null);
+    if (!activeTeacherSheet || autoSavingRef.current) return null;
+    autoSavingRef.current = true;
+    setAutoSaveState('saving');
+    if (!silent) {
+      setBusyAction(true);
+      setBannerMsg(null);
+    }
     try {
       const res = await saveDailyEvalSheetEntries({
         admin: currentAdmin,
@@ -699,20 +706,40 @@ export function DailyEvaluationTab({
         entriesDraft: draftEntries,
       });
       setHasUnsavedChanges(false);
+      setAutoSaveState('saved');
       if (!silent) {
         setBannerMsg({ type: 'ok', text: 'تم حفظ التقييمات والملاحظات بنجاح.' });
       }
       return res;
     } catch (err) {
+      setAutoSaveState('error');
       setBannerMsg({
         type: 'err',
         text: err instanceof Error ? err.message : 'تعذر حفظ التقييمات.',
       });
       return null;
     } finally {
-      setBusyAction(false);
+      autoSavingRef.current = false;
+      if (!silent) setBusyAction(false);
     }
   };
+
+  // Automatic debounced save on every daily evaluation edit (never auto-publishes)
+  useEffect(() => {
+    if (!hasUnsavedChanges || !activeTeacherSheet || isTeacherReadOnly) return;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    setAutoSaveState('saving');
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void handleSaveEntries(true);
+    }, 700);
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [hasUnsavedChanges, draftEntries, activeTeacherSheet, isTeacherReadOnly]);
 
   const handlePublishStatus = async (targetStatus: 'approved' | 'published') => {
     if (!activeTeacherSheet) return;
@@ -1129,11 +1156,23 @@ export function DailyEvaluationTab({
                       <span className={`px-2 py-0.5 rounded border text-[10.5px] font-bold ${STATUS_BADGE_CLASSES[activeTeacherSheet.status]}`}>
                         {DAILY_EVAL_STATUS_LABELS[activeTeacherSheet.status]}
                       </span>
-                      {hasUnsavedChanges && (
-                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10.5px] font-bold">
-                          غير محفوظ
+                      {autoSaveState === 'saving' ? (
+                        <span className="px-2 py-0.5 rounded bg-blue-50 text-[#1E4E8C] border border-blue-200 text-[10.5px] font-bold">
+                          جارٍ الحفظ...
                         </span>
-                      )}
+                      ) : autoSaveState === 'saved' ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold">
+                          تم الحفظ
+                        </span>
+                      ) : autoSaveState === 'error' ? (
+                        <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 text-[10.5px] font-bold">
+                          فشل الحفظ
+                        </span>
+                      ) : hasUnsavedChanges ? (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10.5px] font-bold">
+                          جارٍ الحفظ...
+                        </span>
+                      ) : null}
                     </div>
 
                     {!isTeacherReadOnly && (

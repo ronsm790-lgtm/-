@@ -821,12 +821,15 @@ export function GradesTab({
         }
       }
 
-      const gate = evaluateValidationGate(entryIssues, admin.role, manualOverrideReason);
+      const blockingIssues = entryIssues.filter(
+        (i) => i.code !== 'GRADE_CONSISTENCY_MISMATCH'
+      );
+      const gate = evaluateValidationGate(blockingIssues, admin.role, manualOverrideReason);
       if (!gate.canSave) {
         setAutoSaveStatus('error');
         const msg =
           gate.blockingMessage ||
-          'توجد تحذيرات اتساق حسابي تتطلب كتابة سبب التجاوز قبل الحفظ.';
+          'تعذر الحفظ بسبب وجود خطأ في القيم المدخلة.';
         setAutoSaveNote(msg);
         if (isManualButton) {
           setFeedback({ type: 'error', message: msg });

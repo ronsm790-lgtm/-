@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Calculator,
   CalendarDays,
   CheckCircle2,
   ClipboardCheck,
+  CloudOff,
   Edit3,
   EyeOff,
   FileSpreadsheet,
   GraduationCap,
+  Loader2,
   RefreshCw,
   Save,
   Search,
   Send,
-  ShieldCheck,
 } from 'lucide-react';
 import type {
   AdminUser,
@@ -48,6 +50,7 @@ import {
 import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import {
+  buildAdvisoryGradeWarning,
   buildEffortCalcNotes,
   buildMonthlyMergedNotes,
   checkMonthlyNeedsReview,
@@ -59,6 +62,7 @@ import {
   resolveRawMonthlyExamScore,
   scaleDailyPercentageToMax,
   stripCalcMetaFromNotes,
+  type AdvisoryGradeWarning,
   type EffortEntryMode,
   type MonthlyCalcMode,
   type TeacherWorkType,
@@ -69,7 +73,7 @@ interface BatchGradeRow {
   fullName: string;
   inquiryCode: string;
   sectionName: string;
-  gradeId: number | null;
+  gradeId?: number | null;
   score: number | null;
   status: GradeStatus;
   notes: string;
@@ -78,17 +82,14 @@ interface BatchGradeRow {
 }
 
 interface EditableRowState {
-  /** For monthly exams: raw exam score text. For effort: manual effort score text. */
   rawInput: string;
-  /** Clean user-written notes (without internal metadata markers) */
   cleanNotes: string;
-  /** True when teacher edited rawInput/cleanNotes or clicked Calculate & Review locally */
   dirty: boolean;
-  /** Previewed calculated score pending Save/Approve (does not overwrite DB until saved) */
   pendingCalculatedScore: number | null;
-  /** True if teacher explicitly ran calculation for this row */
   calcAppliedLocally: boolean;
 }
+
+type AutoSaveVisualState = 'idle' | 'pending' | 'saving' | 'saved' | 'offline' | 'error';
 
 interface TeacherGradesWorkspaceProps {
   admin: AdminUser;
@@ -129,6 +130,10 @@ function fmtNum(val: number | null | undefined): string {
   return Number.isInteger(val) ? String(val) : String(Math.round(val * 10) / 10);
 }
 
+function hasRecordedScore(row: Pick<BatchGradeRow, 'score'> | null | undefined): boolean {
+  return Boolean(row && row.score !== null && row.score !== undefined && Number.isFinite(Number(row.score)));
+}
+
 function getStatusPillClass(key: 'empty' | 'draft' | 'saved' | 'published' | 'withdrawn'): string {
   switch (key) {
     case 'published':
@@ -160,10 +165,8 @@ export function TeacherGradesWorkspace({
 }: TeacherGradesWorkspaceProps) {
   const assignments = useMemo(() => admin.assignments ?? [], [admin.assignments]);
 
-  // Step 1: Work Type (Monthly Exam vs Term Effort)
   const [workType, setWorkType] = useState<TeacherWorkType>('monthly');
 
-  // Scope selectors restricted to teacher assignments
   const allowedClasses = useMemo(() => {
     const ids = new Set(assignments.map((a) => a.classId));
     return classes.filter((c) => ids.has(c.id));
@@ -225,11 +228,9 @@ export function TeacherGradesWorkspace({
   const [month, setMonth] = useState<DailyEvalMonth>('m1');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Step 2: Calculation Modes (per subject + exam)
   const [monthlyMode, setMonthlyMode] = useState<MonthlyCalcMode>('exam_only');
   const [effortMode, setEffortMode] = useState<EffortEntryMode>('auto_effort');
 
-  // Target exams resolved from Iraqi naming
   const selectedSubject = useMemo(
     () => subjects.find((s) => s.id === subjectId) ?? null,
     [subjects, subjectId]
@@ -255,24 +256,48 @@ export function TeacherGradesWorkspace({
   const activeExam = workType === 'monthly' ? monthlyExam : effortExam;
   const modeStorageKey = `${selectedYearId ?? 'curr'}_${classId}_${sectionId}_${subjectId}_${activeExam?.id ?? 'none'}_${workType}`;
 
-  // Data state
+  // Loaded data
   const [dailySheets, setDailySheets] = useState<DailyEvaluationSheet[]>([]);
   const [dailyEntries, setDailyEntries] = useState<DailyStudentEvaluationEntry[]>([]);
   const [batchRows, setBatchRows] = useState<BatchGradeRow[]>([]);
   const [m1Rows, setM1Rows] = useState<BatchGradeRow[]>([]);
   const [m2Rows, setM2Rows] = useState<BatchGradeRow[]>([]);
+  const [linkedEffortRows, setLinkedEffortRows] = useState<BatchGradeRow[]>([]);
   const [maxScore, setMaxScore] = useState<number>(100);
   const [edits, setEdits] = useState<Record<number, EditableRowState>>({});
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState<AutoSaveVisualState>('idle');
+  const [autoSaveMessage, setAutoSaveMessage] = useState<string>('');
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error' | 'info';
     message: string;
   } | null>(null);
 
   const activeReqRef = useRef('');
+  const isSavingRef = useRef(false);
+  const pendingResaveRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const editsRef = useRef<Record<number, EditableRowState>>({});
+  const batchRowsRef = useRef<BatchGradeRow[]>([]);
 
-  // Subscribe to existing staff daily evaluations (read-only reuse — no duplicate data)
+  useEffect(() => {
+    editsRef.current = edits;
+  }, [edits]);
+  useEffect(() => {
+    batchRowsRef.current = batchRows;
+  }, [batchRows]);
+
+  // Cleanup pending timer on unmount
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Subscribe to staff daily evaluations (reuse existing data)
   useEffect(() => {
     const unsub = subscribeToStaffDailyEvaluations({
       admin,
@@ -284,12 +309,13 @@ export function TeacherGradesWorkspace({
     return () => unsub();
   }, [admin]);
 
-  // Load batch scores for active exam (+ m1 & m2 when in term_effort mode)
+  // Load batch scores for active exam AND linked semester exams (for cross-check warnings)
   const loadScopeData = useCallback(async () => {
     if (!classId || !sectionId || !subjectId || !activeExam) {
       setBatchRows([]);
       setM1Rows([]);
       setM2Rows([]);
+      setLinkedEffortRows([]);
       setEdits({});
       return;
     }
@@ -298,6 +324,8 @@ export function TeacherGradesWorkspace({
     activeReqRef.current = reqKey;
     setLoading(true);
     setFeedback(null);
+    setAutoSaveState('idle');
+    setAutoSaveMessage('');
 
     try {
       const yearQs = selectedYearId ? `&yearId=${selectedYearId}` : '';
@@ -310,15 +338,20 @@ export function TeacherGradesWorkspace({
         }>(`/api/admin/grades/batch?${baseQs}&examId=${eid}`);
 
       if (workType === 'monthly') {
-        const data = await fetchBatch(activeExam.id);
+        const [data, effortRes, m1Res, m2Res] = await Promise.all([
+          fetchBatch(activeExam.id),
+          effortExam ? fetchBatch(effortExam.id) : Promise.resolve(null),
+          m1Exam && m1Exam.id !== activeExam.id ? fetchBatch(m1Exam.id) : Promise.resolve(null),
+          m2Exam && m2Exam.id !== activeExam.id ? fetchBatch(m2Exam.id) : Promise.resolve(null),
+        ]);
         if (activeReqRef.current !== reqKey) return;
         const sorted = sortStudentsAlphabetically(data.rows || []);
         setMaxScore(data.subject?.maxScore || selectedSubject?.maxScore || 100);
         setBatchRows(sorted);
-        setM1Rows([]);
-        setM2Rows([]);
+        setLinkedEffortRows(effortRes?.rows || []);
+        setM1Rows(month === 'm1' ? sorted : m1Res?.rows || []);
+        setM2Rows(month === 'm2' ? sorted : m2Res?.rows || []);
 
-        // Detect persisted mode (prefer saved local choice, fallback to stored metadata)
         const storedChoice = readStoredMode<MonthlyCalcMode>(modeStorageKey);
         const hasMergedMeta = sorted.some(
           (r) => parseGradeCalcMeta(r.notes).monthlyMode === 'average_with_daily'
@@ -342,7 +375,6 @@ export function TeacherGradesWorkspace({
         }
         setEdits(nextEdits);
       } else {
-        // term_effort: fetch effort exam + both monthly exams in parallel
         const [effortRes, m1Res, m2Res] = await Promise.all([
           fetchBatch(activeExam.id),
           m1Exam ? fetchBatch(m1Exam.id) : Promise.resolve(null),
@@ -352,17 +384,15 @@ export function TeacherGradesWorkspace({
         const sorted = sortStudentsAlphabetically(effortRes.rows || []);
         setMaxScore(effortRes.subject?.maxScore || selectedSubject?.maxScore || 100);
         setBatchRows(sorted);
+        setLinkedEffortRows(sorted);
         setM1Rows(m1Res?.rows || []);
         setM2Rows(m2Res?.rows || []);
 
         const storedChoice = readStoredMode<EffortEntryMode>(modeStorageKey);
-        const hasEffortMeta = sorted.some(
-          (r) => parseGradeCalcMeta(r.notes).effortMode === 'auto_effort'
-        );
         if (storedChoice === 'manual' || storedChoice === 'auto_effort') {
           setEffortMode(storedChoice);
         } else {
-          setEffortMode(hasEffortMeta ? 'auto_effort' : 'auto_effort');
+          setEffortMode('auto_effort');
         }
 
         const nextEdits: Record<number, EditableRowState> = {};
@@ -392,9 +422,11 @@ export function TeacherGradesWorkspace({
   }, [
     activeExam,
     classId,
+    effortExam,
     m1Exam,
     m2Exam,
     modeStorageKey,
+    month,
     sectionId,
     selectedSubject?.maxScore,
     selectedYearId,
@@ -407,7 +439,7 @@ export function TeacherGradesWorkspace({
     void loadScopeData();
   }, [loadScopeData]);
 
-  // Match daily evaluation sheet for current scope (only used when monthly + average_with_daily)
+  // Match daily evaluation sheet for current scope
   const matchedDailySheet = useMemo(() => {
     if (workType !== 'monthly' || !classId || !sectionId || !subjectId) return null;
     return (
@@ -465,8 +497,12 @@ export function TeacherGradesWorkspace({
     () => new Map(m2Rows.map((r) => [r.studentId, r])),
     [m2Rows]
   );
+  const effortByStudentId = useMemo(
+    () => new Map(linkedEffortRows.map((r) => [r.studentId, r])),
+    [linkedEffortRows]
+  );
 
-  // Derived row view models
+  // Derived view models including advisory warnings & accurate status
   const viewRows = useMemo(() => {
     return batchRows.map((row) => {
       const edit = edits[row.studentId] ?? {
@@ -482,6 +518,12 @@ export function TeacherGradesWorkspace({
         edit.rawInput.trim() !== '' && scoreCheck.valid && scoreCheck.score !== null
           ? scoreCheck.score
           : null;
+      const recorded = hasRecordedScore(row);
+      const effectiveStatus = recorded ? row.status : null;
+
+      const m1Row = m1ByStudentId.get(row.studentId) ?? null;
+      const m2Row = m2ByStudentId.get(row.studentId) ?? null;
+      const linkedEffort = effortByStudentId.get(row.studentId) ?? null;
 
       if (workType === 'monthly') {
         const dailyPct =
@@ -495,7 +537,7 @@ export function TeacherGradesWorkspace({
             : null;
         const needsReview = checkMonthlyNeedsReview({
           storedScore: row.score,
-          storedStatus: row.gradeId ? row.status : null,
+          storedStatus: effectiveStatus,
           storedNotes: row.notes,
           currentRawExamScore: parsedRaw,
           currentDailyScoreScaled: dailyScaled,
@@ -504,7 +546,7 @@ export function TeacherGradesWorkspace({
         const alreadyMergedSame =
           monthlyMode === 'average_with_daily' &&
           computedAvg !== null &&
-          row.score !== null &&
+          recorded &&
           meta.monthlyMode === 'average_with_daily' &&
           meta.rawExamScore !== null &&
           meta.dailyScoreUsed !== null &&
@@ -512,12 +554,21 @@ export function TeacherGradesWorkspace({
           dailyScaled !== null &&
           Math.abs(meta.rawExamScore - parsedRaw) < 0.01 &&
           Math.abs(meta.dailyScoreUsed - dailyScaled) < 0.01 &&
-          roundIraqiHalfUp(row.score) === computedAvg;
+          roundIraqiHalfUp(row.score!) === computedAvg;
 
-        const targetScore =
-          monthlyMode === 'average_with_daily'
-            ? computedAvg ?? parsedRaw
-            : parsedRaw;
+        const advisoryWarning: AdvisoryGradeWarning | null = buildAdvisoryGradeWarning({
+          workType: 'monthly',
+          monthlyMode,
+          semester,
+          month,
+          enteredScore: parsedRaw,
+          storedScore: recorded ? row.score : null,
+          m1Score: hasRecordedScore(m1Row) ? m1Row!.score : null,
+          m2Score: hasRecordedScore(m2Row) ? m2Row!.score : null,
+          savedEffortScore: hasRecordedScore(linkedEffort) ? linkedEffort!.score : null,
+          dailyScaledScore: dailyScaled,
+          maxScore,
+        });
 
         return {
           row,
@@ -525,41 +576,45 @@ export function TeacherGradesWorkspace({
           meta,
           scoreCheck,
           parsedRaw,
+          recorded,
+          effectiveStatus,
           dailyPct,
           dailyScaled,
           computedAvg,
-          targetScore,
           alreadySynced: alreadyMergedSame,
           needsReview,
-          m1Row: null as BatchGradeRow | null,
-          m2Row: null as BatchGradeRow | null,
+          advisoryWarning,
+          m1Row,
+          m2Row,
           effortCalc: null as ReturnType<typeof computeTermEffortRow> | null,
         };
       }
 
       // term_effort
-      const m1Row = m1ByStudentId.get(row.studentId) ?? null;
-      const m2Row = m2ByStudentId.get(row.studentId) ?? null;
       const effortCalc = computeTermEffortRow(
         {
           studentId: row.studentId,
-          m1Score: m1Row?.score ?? null,
-          m1Status: m1Row?.gradeId ? m1Row.status : null,
-          m2Score: m2Row?.score ?? null,
-          m2Status: m2Row?.gradeId ? m2Row.status : null,
-          existingEffortScore: row.score,
-          existingEffortStatus: row.gradeId ? row.status : null,
+          m1Score: hasRecordedScore(m1Row) ? m1Row!.score : null,
+          m1Status: hasRecordedScore(m1Row) ? m1Row!.status : null,
+          m2Score: hasRecordedScore(m2Row) ? m2Row!.score : null,
+          m2Status: hasRecordedScore(m2Row) ? m2Row!.status : null,
+          existingEffortScore: recorded ? row.score : null,
+          existingEffortStatus: effectiveStatus,
           existingEffortNotes: row.notes,
         },
         maxScore,
         true
       );
-      const targetScore =
-        effortMode === 'auto_effort'
-          ? edit.calcAppliedLocally && edit.pendingCalculatedScore !== null
-            ? edit.pendingCalculatedScore
-            : effortCalc.computedScore
-          : parsedRaw;
+
+      const advisoryWarning: AdvisoryGradeWarning | null = buildAdvisoryGradeWarning({
+        workType: 'term_effort',
+        effortMode,
+        semester,
+        enteredScore: parsedRaw,
+        m1Score: hasRecordedScore(m1Row) ? m1Row!.score : null,
+        m2Score: hasRecordedScore(m2Row) ? m2Row!.score : null,
+        maxScore,
+      });
 
       return {
         row,
@@ -567,12 +622,14 @@ export function TeacherGradesWorkspace({
         meta,
         scoreCheck,
         parsedRaw,
+        recorded,
+        effectiveStatus,
         dailyPct: null as number | null,
         dailyScaled: null as number | null,
         computedAvg: effortCalc.computedScore,
-        targetScore,
         alreadySynced: effortCalc.alreadySynced,
         needsReview: effortCalc.needsReviewAfterSourceChange,
+        advisoryWarning,
         m1Row,
         m2Row,
         effortCalc,
@@ -582,11 +639,14 @@ export function TeacherGradesWorkspace({
     batchRows,
     dailyPctByStudent,
     edits,
+    effortByStudentId,
     effortMode,
     m1ByStudentId,
     m2ByStudentId,
     maxScore,
+    month,
     monthlyMode,
+    semester,
     workType,
   ]);
 
@@ -600,24 +660,342 @@ export function TeacherGradesWorkspace({
     );
   }, [searchQuery, viewRows]);
 
-  // Status KPI counts
   const counts = useMemo(() => {
     let draft = 0;
     let saved = 0;
     let published = 0;
     let needsReview = 0;
     let dirty = 0;
+    let warnings = 0;
     for (const v of viewRows) {
       if (v.edit.dirty) dirty += 1;
       if (v.needsReview) needsReview += 1;
-      if (v.row.gradeId && v.row.score !== null) {
-        if (v.row.status === 'published') published += 1;
-        else if (v.row.status === 'ready' || v.row.status === 'in_review') saved += 1;
-        else if (v.row.status === 'draft') draft += 1;
+      if (v.advisoryWarning) warnings += 1;
+      if (v.recorded) {
+        if (v.effectiveStatus === 'published') published += 1;
+        else if (v.effectiveStatus === 'ready' || v.effectiveStatus === 'in_review') saved += 1;
+        else draft += 1;
       }
     }
-    return { total: viewRows.length, draft, saved, published, needsReview, dirty };
+    return { total: viewRows.length, draft, saved, published, needsReview, dirty, warnings };
   }, [viewRows]);
+
+  // Ref holding latest viewRows for race-free debounced auto-save
+  const viewRowsRef = useRef(viewRows);
+  useEffect(() => {
+    viewRowsRef.current = viewRows;
+  }, [viewRows]);
+
+  // Core persist function (mutex-guarded — NEVER duplicates saves, updates batchRows in-place)
+  const persistDirtyEntries = useCallback(
+    async (options: { isManual?: boolean; includeModeConversions?: boolean } = {}) => {
+      if (!canEdit || !activeExam || !selectedSubject) return;
+      if (isSavingRef.current) {
+        pendingResaveRef.current = true;
+        return;
+      }
+
+      const currentRows = viewRowsRef.current;
+      const entriesToSave: Array<{
+        studentId: number;
+        fullName: string;
+        inquiryCode: string;
+        score: number | null;
+        rawInputSaved: string;
+        cleanNotesSaved: string;
+        status: GradeStatus;
+        notes: string;
+      }> = [];
+
+      for (const v of currentRows) {
+        if (!v.scoreCheck.valid) {
+          if (options.isManual) {
+            setFeedback({
+              type: 'error',
+              message: `درجة غير صالحة للطالب ${v.row.fullName}.`,
+            });
+          }
+          setAutoSaveState('error');
+          setAutoSaveMessage(`درجة غير صالحة (${v.row.fullName})`);
+          return;
+        }
+
+        const isModeConversion =
+          Boolean(options.includeModeConversions) &&
+          workType === 'monthly' &&
+          ((monthlyMode === 'average_with_daily' &&
+            v.computedAvg !== null &&
+            !v.alreadySynced &&
+            v.edit.calcAppliedLocally) ||
+            (monthlyMode === 'exam_only' &&
+              v.meta.monthlyMode === 'average_with_daily' &&
+              v.parsedRaw !== null));
+
+        const shouldInclude = v.edit.dirty || v.edit.calcAppliedLocally || isModeConversion;
+        if (!shouldInclude) continue;
+
+        // Auto-save & unified Save ALWAYS keep 'draft' (never auto-approve or auto-publish!)
+        const targetStatus: GradeStatus = 'draft';
+
+        if (workType === 'monthly') {
+          if (monthlyMode === 'average_with_daily') {
+            if (v.parsedRaw !== null && v.dailyScaled !== null && v.computedAvg !== null) {
+              entriesToSave.push({
+                studentId: v.row.studentId,
+                fullName: v.row.fullName,
+                inquiryCode: v.row.inquiryCode,
+                score: v.computedAvg,
+                rawInputSaved: v.edit.rawInput,
+                cleanNotesSaved: v.edit.cleanNotes,
+                status: targetStatus,
+                notes: buildMonthlyMergedNotes(v.edit.cleanNotes, v.parsedRaw, v.dailyScaled),
+              });
+            } else {
+              entriesToSave.push({
+                studentId: v.row.studentId,
+                fullName: v.row.fullName,
+                inquiryCode: v.row.inquiryCode,
+                score: v.parsedRaw,
+                rawInputSaved: v.edit.rawInput,
+                cleanNotesSaved: v.edit.cleanNotes,
+                status: targetStatus,
+                notes: v.edit.cleanNotes,
+              });
+            }
+          } else {
+            entriesToSave.push({
+              studentId: v.row.studentId,
+              fullName: v.row.fullName,
+              inquiryCode: v.row.inquiryCode,
+              score: v.parsedRaw,
+              rawInputSaved: v.edit.rawInput,
+              cleanNotesSaved: v.edit.cleanNotes,
+              status: targetStatus,
+              notes: v.edit.cleanNotes,
+            });
+          }
+        } else {
+          if (effortMode === 'auto_effort' && v.edit.calcAppliedLocally && v.effortCalc?.canCalculate && v.effortCalc.computedScore !== null) {
+            entriesToSave.push({
+              studentId: v.row.studentId,
+              fullName: v.row.fullName,
+              inquiryCode: v.row.inquiryCode,
+              score: v.effortCalc.computedScore,
+              rawInputSaved: String(v.effortCalc.computedScore),
+              cleanNotesSaved: v.edit.cleanNotes,
+              status: targetStatus,
+              notes: buildEffortCalcNotes(
+                v.edit.cleanNotes,
+                v.effortCalc.m1ApprovedScore!,
+                v.effortCalc.m2ApprovedScore!
+              ),
+            });
+          } else {
+            entriesToSave.push({
+              studentId: v.row.studentId,
+              fullName: v.row.fullName,
+              inquiryCode: v.row.inquiryCode,
+              score: v.parsedRaw,
+              rawInputSaved: v.edit.rawInput,
+              cleanNotesSaved: v.edit.cleanNotes,
+              status: targetStatus,
+              notes: v.edit.cleanNotes,
+            });
+          }
+        }
+      }
+
+      if (entriesToSave.length === 0) {
+        if (options.isManual) {
+          setFeedback({ type: 'info', message: 'جميع الدرجات محفوظة بالفعل.' });
+        }
+        return;
+      }
+
+      isSavingRef.current = true;
+      setAutoSaveState('saving');
+      setAutoSaveMessage(`جارٍ الحفظ (${entriesToSave.length})...`);
+      const reqKeyAtStart = activeReqRef.current;
+
+      try {
+        const res = await saveWithOfflineFallback<{
+          savedCount: number;
+          revertedCount: number;
+          advisoryWarnings?: Array<{ message: string }>;
+        }>(
+          '/api/admin/grades/save',
+          'POST',
+          {
+            ...(selectedYearId ? { yearId: selectedYearId } : {}),
+            subjectId,
+            examId: activeExam.id,
+            entries: entriesToSave.map((e) => ({
+              studentId: e.studentId,
+              score: e.score,
+              status: e.status,
+              notes: e.notes,
+            })),
+          },
+          `${options.isManual ? 'حفظ' : 'حفظ تلقائي'} (${entriesToSave.length} طالب)`
+        );
+
+        if (!res.queued) {
+          try {
+            await saveGradesToFirestore(
+              entriesToSave.map((e) => ({
+                inquiryCode: e.inquiryCode,
+                studentName: e.fullName,
+                academicYearId: selectedYearId ?? 1,
+                subjectId,
+                subjectName: selectedSubject.name,
+                examId: activeExam.id,
+                examName: activeExam.name,
+                score: e.score,
+                status: e.status,
+                notes: e.notes,
+                updatedBy: admin.username,
+              }))
+            );
+          } catch {
+            // Backend REST already synced
+          }
+        }
+
+        // Only update local state if user didn't switch class/subject/exam mid-flight
+        if (activeReqRef.current === reqKeyAtStart) {
+          const savedMap = new Map(entriesToSave.map((e) => [e.studentId, e]));
+          const nowIso = new Date().toISOString();
+
+          // Update batchRows in-place so status immediately flips from «غير مرصود» -> «مرصود»
+          setBatchRows((prev) =>
+            prev.map((row) => {
+              const saved = savedMap.get(row.studentId);
+              if (!saved) return row;
+              return {
+                ...row,
+                gradeId: saved.score !== null ? (row.gradeId ?? Date.now() + row.studentId) : null,
+                score: saved.score,
+                status: saved.score !== null ? saved.status : 'draft',
+                notes: saved.notes,
+                updatedBy: admin.username,
+                updatedAt: nowIso,
+              };
+            })
+          );
+
+          // Update linked monthly map too if saving monthly exam
+          if (workType === 'monthly') {
+            const updateMonthly = (prev: BatchGradeRow[]) =>
+              prev.map((row) => {
+                const saved = savedMap.get(row.studentId);
+                if (!saved) return row;
+                return {
+                  ...row,
+                  gradeId: saved.score !== null ? (row.gradeId ?? Date.now() + row.studentId) : null,
+                  score: saved.score,
+                  status: saved.score !== null ? saved.status : 'draft',
+                  notes: saved.notes,
+                };
+              });
+            if (month === 'm1') setM1Rows(updateMonthly);
+            if (month === 'm2') setM2Rows(updateMonthly);
+          }
+
+          // Clear dirty flag ONLY if user hasn't typed something newer during save
+          setEdits((prev) => {
+            const next = { ...prev };
+            for (const saved of entriesToSave) {
+              const curr = next[saved.studentId];
+              if (!curr) continue;
+              if (
+                curr.rawInput === saved.rawInputSaved &&
+                curr.cleanNotes === saved.cleanNotesSaved
+              ) {
+                next[saved.studentId] = {
+                  ...curr,
+                  dirty: false,
+                  calcAppliedLocally: false,
+                  pendingCalculatedScore: null,
+                };
+              }
+            }
+            return next;
+          });
+
+          if (res.queued) {
+            setAutoSaveState('offline');
+            setAutoSaveMessage('تم الحفظ محلياً (دون اتصال)');
+          } else {
+            const reverted = (res.response?.revertedCount ?? 0) > 0;
+            setAutoSaveState('saved');
+            setAutoSaveMessage(reverted ? 'تم الحفظ (أُعيد المنشور للمراجعة)' : 'تم الحفظ');
+            if (options.isManual) {
+              setFeedback({
+                type: 'success',
+                message: reverted
+                  ? `تم حفظ ${entriesToSave.length} درجة (النتائج المنشورة المعدّلة عادت لمسودة للمراجعة).`
+                  : `تم حفظ ${entriesToSave.length} درجة وتحديث الحالة إلى «مرصود».`,
+              });
+            }
+          }
+          onChanged();
+        }
+      } catch (err: any) {
+        setAutoSaveState('error');
+        const msg = err?.message || 'فشل الحفظ';
+        setAutoSaveMessage('فشل الحفظ');
+        if (options.isManual) {
+          setFeedback({ type: 'error', message: msg });
+        }
+      } finally {
+        isSavingRef.current = false;
+        if (pendingResaveRef.current) {
+          pendingResaveRef.current = false;
+          if (autoSaveTimerRef.current !== null) {
+            window.clearTimeout(autoSaveTimerRef.current);
+          }
+          autoSaveTimerRef.current = window.setTimeout(() => {
+            void persistDirtyEntries({ isManual: false });
+          }, 350);
+        }
+      }
+    },
+    [
+      activeExam,
+      admin.username,
+      canEdit,
+      effortMode,
+      month,
+      monthlyMode,
+      onChanged,
+      selectedSubject,
+      selectedYearId,
+      subjectId,
+      workType,
+    ]
+  );
+
+  // Debounced auto-save watcher on any dirty edit
+  useEffect(() => {
+    if (!canEdit || loading || !activeExam) return;
+    if (counts.dirty === 0) return;
+
+    setAutoSaveState((prev) => (prev === 'saving' ? prev : 'pending'));
+    setAutoSaveMessage((prev) => (isSavingRef.current ? prev : 'جارٍ الحفظ...'));
+
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void persistDirtyEntries({ isManual: false });
+    }, 650);
+
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [activeExam, canEdit, counts.dirty, edits, loading, persistDirtyEntries]);
 
   const handleSelectMonthlyMode = (next: MonthlyCalcMode) => {
     setMonthlyMode(next);
@@ -647,7 +1025,6 @@ export function TeacherGradesWorkspace({
     });
   };
 
-  // Explicit Step: Calculate & Preview (NEVER overwrites published DB scores directly!)
   const handleCalculatePreview = () => {
     if (!canEdit) return;
     let readyCount = 0;
@@ -667,7 +1044,7 @@ export function TeacherGradesWorkspace({
             skippedSynced += 1;
             continue;
           }
-          if (v.row.status === 'published') reviewPublished += 1;
+          if (v.recorded && v.effectiveStatus === 'published') reviewPublished += 1;
           readyCount += 1;
           next[v.row.studentId] = {
             ...v.edit,
@@ -684,7 +1061,7 @@ export function TeacherGradesWorkspace({
             skippedSynced += 1;
             continue;
           }
-          if (v.row.status === 'published') reviewPublished += 1;
+          if (v.recorded && v.effectiveStatus === 'published') reviewPublished += 1;
           readyCount += 1;
           next[v.row.studentId] = {
             ...v.edit,
@@ -708,229 +1085,28 @@ export function TeacherGradesWorkspace({
         message:
           workType === 'monthly'
             ? 'لا توجد درجات مكتملة (درجة امتحان + تقييم يومي) جاهزة للدمج.'
-            : 'لا توجد درجتا شهر أول وثانٍ نهائيتان معتمدتان جاهزتان لاحتساب السعي.',
+            : 'لا توجد درجتا شهر أول وثانٍ معتمدتان جاهزتان لاحتساب السعي.',
       });
     } else {
       const pubNote =
         reviewPublished > 0
-          ? ` (${reviewPublished} نتيجة منشورة تتطلب مراجعة وإعادة نشر عند الحفظ).`
+          ? ` (${reviewPublished} نتيجة منشورة ستعود لمسودة للمراجعة ثم إعادة النشر).`
           : '';
       setFeedback({
         type: 'success',
-        message: `تم احتساب ${readyCount} نتيجة للمراجعة${skippedMissing > 0 ? ` وتخطي ${skippedMissing} غير مكتمل` : ''}${pubNote}`,
+        message: `تم احتساب ${readyCount} نتيجة وسيتم حفظها تلقائياً${skippedMissing > 0 ? ` وتخطي ${skippedMissing} غير مكتمل` : ''}${pubNote}`,
       });
     }
   };
 
-  // Explicit Step: Save ('draft') or Approve ('ready')
-  const handlePersistGrades = async (targetStatus: 'draft' | 'ready') => {
-    if (!canEdit || !activeExam || !selectedSubject) return;
-
-    const entriesToSave: Array<{
-      studentId: number;
-      fullName: string;
-      inquiryCode: string;
-      score: number | null;
-      status: GradeStatus;
-      notes: string;
-    }> = [];
-
-    for (const v of viewRows) {
-      if (!v.scoreCheck.valid) {
-        setFeedback({
-          type: 'error',
-          message: `درجة غير صالحة للطالب ${v.row.fullName}.`,
-        });
-        return;
-      }
-
-      const needsStatusBump =
-        targetStatus === 'ready' &&
-        v.row.gradeId !== null &&
-        v.row.score !== null &&
-        v.row.status !== 'ready' &&
-        v.row.status !== 'published';
-
-      // Decide which rows should be persisted
-      const isModeConversion =
-        workType === 'monthly' &&
-        ((monthlyMode === 'average_with_daily' &&
-          v.computedAvg !== null &&
-          !v.alreadySynced &&
-          v.edit.calcAppliedLocally) ||
-          (monthlyMode === 'exam_only' &&
-            v.meta.monthlyMode === 'average_with_daily' &&
-            v.parsedRaw !== null));
-
-      const shouldInclude =
-        v.edit.dirty || v.edit.calcAppliedLocally || isModeConversion || needsStatusBump;
-
-      if (!shouldInclude) continue;
-
-      if (workType === 'monthly') {
-        if (monthlyMode === 'average_with_daily') {
-          if (v.parsedRaw !== null && v.dailyScaled !== null && v.computedAvg !== null) {
-            const nextNotes = buildMonthlyMergedNotes(
-              v.edit.cleanNotes,
-              v.parsedRaw,
-              v.dailyScaled
-            );
-            entriesToSave.push({
-              studentId: v.row.studentId,
-              fullName: v.row.fullName,
-              inquiryCode: v.row.inquiryCode,
-              score: v.computedAvg,
-              status: targetStatus,
-              notes: nextNotes,
-            });
-          } else {
-            // Keep raw exam score only (NEVER treat missing daily eval as 0)
-            entriesToSave.push({
-              studentId: v.row.studentId,
-              fullName: v.row.fullName,
-              inquiryCode: v.row.inquiryCode,
-              score: v.parsedRaw,
-              status: targetStatus,
-              notes: v.edit.cleanNotes,
-            });
-          }
-        } else {
-          // exam_only: store clean raw score and strip calculation tag
-          entriesToSave.push({
-            studentId: v.row.studentId,
-            fullName: v.row.fullName,
-            inquiryCode: v.row.inquiryCode,
-            score: v.parsedRaw,
-            status: targetStatus,
-            notes: v.edit.cleanNotes,
-          });
-        }
-      } else {
-        // term_effort
-        if (effortMode === 'auto_effort') {
-          if (v.effortCalc?.canCalculate && v.effortCalc.computedScore !== null) {
-            const nextNotes = buildEffortCalcNotes(
-              v.edit.cleanNotes,
-              v.effortCalc.m1ApprovedScore!,
-              v.effortCalc.m2ApprovedScore!
-            );
-            entriesToSave.push({
-              studentId: v.row.studentId,
-              fullName: v.row.fullName,
-              inquiryCode: v.row.inquiryCode,
-              score: v.effortCalc.computedScore,
-              status: targetStatus,
-              notes: nextNotes,
-            });
-          } else if (v.edit.dirty && v.parsedRaw !== null) {
-            entriesToSave.push({
-              studentId: v.row.studentId,
-              fullName: v.row.fullName,
-              inquiryCode: v.row.inquiryCode,
-              score: v.parsedRaw,
-              status: targetStatus,
-              notes: v.edit.cleanNotes,
-            });
-          }
-        } else {
-          entriesToSave.push({
-            studentId: v.row.studentId,
-            fullName: v.row.fullName,
-            inquiryCode: v.row.inquiryCode,
-            score: v.parsedRaw,
-            status: targetStatus,
-            notes: v.edit.cleanNotes,
-          });
-        }
-      }
-    }
-
-    if (entriesToSave.length === 0) {
-      setFeedback({
-        type: 'info',
-        message: 'لا توجد تعديلات أو درجات جديدة للحفظ.',
-      });
-      return;
-    }
-
-    setSaving(true);
-    setFeedback(null);
-    try {
-      const res = await saveWithOfflineFallback<{
-        savedCount: number;
-        revertedCount: number;
-      }>(
-        '/api/admin/grades/save',
-        'POST',
-        {
-          ...(selectedYearId ? { yearId: selectedYearId } : {}),
-          subjectId,
-          examId: activeExam.id,
-          entries: entriesToSave.map((e) => ({
-            studentId: e.studentId,
-            score: e.score,
-            status: e.status,
-            notes: e.notes,
-          })),
-        },
-        `${targetStatus === 'ready' ? 'اعتماد' : 'حفظ مسودة'} (${entriesToSave.length} طالب)`
-      );
-
-      if (!res.queued) {
-        try {
-          await saveGradesToFirestore(
-            entriesToSave.map((e) => ({
-              inquiryCode: e.inquiryCode,
-              studentName: e.fullName,
-              academicYearId: selectedYearId ?? 1,
-              subjectId,
-              subjectName: selectedSubject.name,
-              examId: activeExam.id,
-              examName: activeExam.name,
-              score: e.score,
-              status: e.status,
-              notes: e.notes,
-              updatedBy: admin.username,
-            }))
-          );
-        } catch {
-          // Backend REST already synced
-        }
-      }
-
-      const reverted = !res.queued && (res.response?.revertedCount ?? 0) > 0;
-      setFeedback({
-        type: 'success',
-        message: res.queued
-          ? `تم حفظ ${entriesToSave.length} درجة محلياً وسيتم رفعها عند عودة الاتصال.`
-          : targetStatus === 'ready'
-            ? `تم اعتماد وحفظ ${entriesToSave.length} درجة وهي جاهزة للنشر.`
-            : `تم حفظ ${entriesToSave.length} درجة كمسودة${reverted ? ' (تحولت النتائج المنشورة المعدلة لمسودة للمراجعة).' : '.'}`,
-      });
-      await loadScopeData();
-      onChanged();
-    } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        message: err?.message || 'تعذر حفظ الدرجات.',
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  // Explicit Step: Publish / Withdraw
+  // Independent Publish / Withdraw Action
   const handleStatusChange = async (status: 'published' | 'withdrawn') => {
     if (!canPublish || !activeExam) return;
-    if (counts.dirty > 0 && status === 'published') {
-      setFeedback({
-        type: 'info',
-        message: 'يرجى حفظ أو اعتماد التعديلات الحالية أولاً قبل النشر للطلبة.',
-      });
-      return;
+    if (counts.dirty > 0) {
+      await persistDirtyEntries({ isManual: true, includeModeConversions: true });
     }
 
-    setSaving(true);
+    setPublishing(true);
     setFeedback(null);
     try {
       const res = await apiFetch<{ updatedCount: number }>('/api/admin/grades/status', {
@@ -946,7 +1122,7 @@ export function TeacherGradesWorkspace({
       });
 
       if (status === 'published' && res.updatedCount > 0) {
-        const scoredRows = batchRows.filter((r) => r.score !== null);
+        const scoredRows = batchRowsRef.current.filter((r) => hasRecordedScore(r));
         void emitStudentGradeNotifications({
           actorName: admin.fullName,
           action: 'published',
@@ -963,14 +1139,19 @@ export function TeacherGradesWorkspace({
         });
       }
 
+      setBatchRows((prev) =>
+        prev.map((row) =>
+          hasRecordedScore(row) ? { ...row, status } : row
+        )
+      );
+
       setFeedback({
         type: 'success',
         message:
           status === 'published'
-            ? `تم نشر ${res.updatedCount} درجة معتمدة للطلبة.`
+            ? `تم نشر ${res.updatedCount} درجة للطلبة.`
             : `تم سحب نشر ${res.updatedCount} درجة للمراجعة.`,
       });
-      await loadScopeData();
       onChanged();
     } catch (err: any) {
       setFeedback({
@@ -978,7 +1159,7 @@ export function TeacherGradesWorkspace({
         message: err?.message || 'تعذر تحديث حالة النشر.',
       });
     } finally {
-      setSaving(false);
+      setPublishing(false);
     }
   };
 
@@ -996,7 +1177,7 @@ export function TeacherGradesWorkspace({
 
   return (
     <div className="space-y-3" dir="rtl">
-      {/* STEP 1: Work Type Selector + Excel Toggle (Uniform Equal-Size Grid) */}
+      {/* STEP 1: Work Type Selector + Excel Toggle */}
       <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 sm:p-3 space-y-2.5">
         <div className="grid grid-cols-3 gap-1.5">
           <button
@@ -1125,7 +1306,7 @@ export function TeacherGradesWorkspace({
           )}
         </div>
 
-        {/* STEP 2: Calculation Method (2 Equal-Width Fixed-Height Buttons) */}
+        {/* STEP 2: Calculation Method */}
         <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5">
           {workType === 'monthly' ? (
             <>
@@ -1203,7 +1384,7 @@ export function TeacherGradesWorkspace({
           </div>
         )}
 
-      {/* Status Summary Strip (4 Uniform Equal-Height Cards) */}
+      {/* Status Summary Strip */}
       <div className="grid grid-cols-4 gap-1.5">
         <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-2 py-2 text-center">
           <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 truncate">
@@ -1215,7 +1396,7 @@ export function TeacherGradesWorkspace({
         </div>
         <div className="bg-white dark:bg-[#0D1E35] border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-2 py-2 text-center">
           <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 truncate">
-            مسودة
+            مرصود
           </p>
           <p className="text-sm sm:text-base font-extrabold text-amber-800 dark:text-amber-200 tabular-nums">
             {counts.draft}
@@ -1223,7 +1404,7 @@ export function TeacherGradesWorkspace({
         </div>
         <div className="bg-white dark:bg-[#0D1E35] border border-blue-200/80 dark:border-blue-800/60 rounded-xl px-2 py-2 text-center">
           <p className="text-[10px] font-bold text-[#1E4E8C] dark:text-blue-300 truncate">
-            محفوظة
+            معتمد
           </p>
           <p className="text-sm sm:text-base font-extrabold text-[#1E4E8C] dark:text-blue-200 tabular-nums">
             {counts.saved}
@@ -1239,12 +1420,24 @@ export function TeacherGradesWorkspace({
         </div>
       </div>
 
-      {/* Warning if any published score needs re-review after source changed */}
+      {/* Advisory Calculation Mismatch Summary (NON-BLOCKING) */}
+      {counts.warnings > 0 && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/35 px-3 py-2 flex items-start gap-2 text-xs font-bold text-amber-900 dark:text-amber-200"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+          <span>
+            تنبيه إرشادي: يوجد {counts.warnings} طالب باختلاف حسابي عن الناتج المتوقع (يمكنك المتابعة والحفظ بحرية دون تغيير تلقائي).
+          </span>
+        </div>
+      )}
+
       {counts.needsReview > 0 && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/35 px-3 py-2 flex items-center gap-2 text-xs font-bold text-amber-900 dark:text-amber-200">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>
-            يوجد {counts.needsReview} طالب بنتيجة منشورة تغيّر مصدرها — اضغط «احتساب ومراجعة» ثم «حفظ» و«نشر» للتحديث.
+            يوجد {counts.needsReview} نتيجة منشورة تغيّر مصدرها — اضغط «احتساب ومراجعة» ثم أعد النشر عند التأكد.
           </span>
         </div>
       )}
@@ -1270,10 +1463,10 @@ export function TeacherGradesWorkspace({
         </div>
       )}
 
-      {/* STEP 3: Uniform Action Bar (Fixed-height Equal-Width Buttons) */}
+      {/* STEP 3: Toolbar + Auto-Save Status + Merged Save Button + Independent Publish */}
       <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="relative flex-1 min-w-[180px]">
+          <div className="relative flex-1 min-w-[160px]">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -1283,14 +1476,36 @@ export function TeacherGradesWorkspace({
               className="w-full h-9 pr-8 pl-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-medium text-[#0B1F3A] dark:text-slate-100"
             />
           </div>
+
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="h-9 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-[#0B1F3A] dark:text-slate-200 flex items-center truncate max-w-[190px]">
-              {activeExam?.name || 'غير محدد'}
-            </span>
+            {/* Live Auto-Save Status Indicator */}
+            {autoSaveState !== 'idle' && (
+              <span
+                role="status"
+                className={`h-9 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 ${
+                  autoSaveState === 'saving' || autoSaveState === 'pending'
+                    ? 'bg-blue-50 border-blue-200 text-[#1E4E8C] dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-200'
+                    : autoSaveState === 'saved'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-200'
+                      : autoSaveState === 'offline'
+                        ? 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200'
+                        : 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200'
+                }`}
+              >
+                {(autoSaveState === 'saving' || autoSaveState === 'pending') && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                )}
+                {autoSaveState === 'saved' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                {autoSaveState === 'offline' && <CloudOff className="w-3.5 h-3.5 shrink-0" />}
+                {autoSaveState === 'error' && <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+                <span>{autoSaveMessage}</span>
+              </span>
+            )}
+
             <button
               type="button"
               onClick={() => void loadScopeData()}
-              disabled={loading || saving}
+              disabled={loading || publishing}
               aria-label="تحديث البيانات"
               className="h-9 w-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[#0B1F3A] dark:text-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-50"
             >
@@ -1299,21 +1514,21 @@ export function TeacherGradesWorkspace({
           </div>
         </div>
 
-        {/* Unified Workflow Action Buttons */}
+        {/* Merged Unified Action Buttons (Calculate | Save | Publish | Withdraw) */}
         <div
           className={`grid gap-1.5 ${
             canPublish
               ? counts.published > 0
-                ? 'grid-cols-2 sm:grid-cols-5'
-                : 'grid-cols-2 sm:grid-cols-4'
-              : 'grid-cols-2 sm:grid-cols-3'
+                ? 'grid-cols-2 sm:grid-cols-4'
+                : 'grid-cols-3'
+              : 'grid-cols-2'
           }`}
         >
           <button
             type="button"
             disabled={
               !canEdit ||
-              saving ||
+              publishing ||
               loading ||
               !activeExam ||
               (workType === 'monthly' && monthlyMode === 'exam_only') ||
@@ -1326,30 +1541,21 @@ export function TeacherGradesWorkspace({
             <span className="truncate">احتساب ومراجعة</span>
           </button>
 
+          {/* Merged Single Save Button (keeps draft status; publishing remains separate) */}
           <button
             type="button"
-            disabled={!canEdit || saving || loading || !activeExam}
-            onClick={() => void handlePersistGrades('draft')}
+            disabled={!canEdit || publishing || loading || !activeExam || autoSaveState === 'saving'}
+            onClick={() => void persistDirtyEntries({ isManual: true, includeModeConversions: true })}
             className="h-9 px-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
           >
             <Save className="w-3.5 h-3.5 shrink-0 text-[#E3B946]" />
-            <span className="truncate">حفظ كمسودة</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!canEdit || saving || loading || !activeExam}
-            onClick={() => void handlePersistGrades('ready')}
-            className="h-9 px-2 rounded-lg bg-[#1E4E8C] hover:bg-[#163B6A] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#E3B946]" />
-            <span className="truncate">اعتماد وحفظ</span>
+            <span className="truncate">حفظ الدرجات</span>
           </button>
 
           {canPublish && (
             <button
               type="button"
-              disabled={saving || loading || !activeExam || counts.total === 0}
+              disabled={publishing || loading || !activeExam || counts.total === 0}
               onClick={() => void handleStatusChange('published')}
               className="h-9 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
             >
@@ -1361,9 +1567,9 @@ export function TeacherGradesWorkspace({
           {canPublish && counts.published > 0 && (
             <button
               type="button"
-              disabled={saving || loading || !activeExam}
+              disabled={publishing || loading || !activeExam}
               onClick={() => void handleStatusChange('withdrawn')}
-              className="h-9 px-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate col-span-2 sm:col-span-1"
+              className="h-9 px-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
             >
               <EyeOff className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">سحب النشر</span>
@@ -1372,7 +1578,7 @@ export function TeacherGradesWorkspace({
         </div>
       </section>
 
-      {/* Students Table — Clean, Adaptive Columns Strictly Matching Active Mode */}
+      {/* Students Table */}
       <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-xs font-bold text-slate-500">
@@ -1427,18 +1633,18 @@ export function TeacherGradesWorkspace({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredViewRows.map((v, idx) => {
-                  const statusMeta = getTeacherGradeStatusDisplay(
-                    v.row.gradeId && v.row.score !== null ? v.row.status : null
-                  );
+                  const statusMeta = getTeacherGradeStatusDisplay(v.effectiveStatus, v.recorded);
                   return (
                     <tr
                       key={v.row.studentId}
                       className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/30 ${
-                        v.edit.dirty
-                          ? 'bg-blue-50/40 dark:bg-blue-950/20'
-                          : v.needsReview
-                            ? 'bg-amber-50/45 dark:bg-amber-950/15'
-                            : ''
+                        v.advisoryWarning
+                          ? 'bg-amber-50/55 dark:bg-amber-950/20'
+                          : v.edit.dirty
+                            ? 'bg-blue-50/40 dark:bg-blue-950/20'
+                            : v.needsReview
+                              ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                              : ''
                       }`}
                     >
                       <td className="py-1.5 px-2 text-center font-mono text-[11px] text-slate-400">
@@ -1449,6 +1655,12 @@ export function TeacherGradesWorkspace({
                         title={v.row.inquiryCode}
                       >
                         <span className="line-clamp-1">{v.row.fullName}</span>
+                        {v.advisoryWarning && (
+                          <p className="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5 flex items-center gap-1 leading-tight">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>{v.advisoryWarning.message}</span>
+                          </p>
+                        )}
                       </td>
 
                       {/* Monthly: Exam Only */}
@@ -1471,17 +1683,19 @@ export function TeacherGradesWorkspace({
                               className={`w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
                                 !v.scoreCheck.valid
                                   ? 'border-rose-500 text-rose-700'
-                                  : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
+                                  : v.advisoryWarning
+                                    ? 'border-amber-500 text-amber-900 dark:text-amber-200'
+                                    : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
                               }`}
                             />
                           </td>
                           <td className="py-1.5 px-2 text-center">
                             <span
-                              className={`inline-flex items-center justify-center min-w-[62px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
-                                statusMeta.key
+                              className={`inline-flex items-center justify-center min-w-[66px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
+                                v.edit.dirty ? 'draft' : statusMeta.key
                               )}`}
                             >
-                              {v.edit.dirty ? 'غير محفوظ' : v.needsReview ? 'تحتاج مراجعة' : statusMeta.label}
+                              {v.edit.dirty ? 'جارٍ الحفظ' : v.needsReview ? 'تحتاج مراجعة' : statusMeta.label}
                             </span>
                           </td>
                           <td className="py-1.5 px-2 hidden sm:table-cell">
@@ -1519,7 +1733,9 @@ export function TeacherGradesWorkspace({
                               className={`w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
                                 !v.scoreCheck.valid
                                   ? 'border-rose-500 text-rose-700'
-                                  : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
+                                  : v.advisoryWarning
+                                    ? 'border-amber-500 text-amber-900 dark:text-amber-200'
+                                    : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
                               }`}
                             />
                           </td>
@@ -1543,17 +1759,11 @@ export function TeacherGradesWorkspace({
                           </td>
                           <td className="py-1.5 px-2 text-center">
                             <span
-                              className={`inline-flex items-center justify-center min-w-[62px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
-                                v.needsReview ? 'draft' : statusMeta.key
+                              className={`inline-flex items-center justify-center min-w-[66px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
+                                v.edit.dirty || v.needsReview ? 'draft' : statusMeta.key
                               )}`}
                             >
-                              {v.edit.dirty
-                                ? 'غير محفوظ'
-                                : v.needsReview
-                                  ? 'تحتاج مراجعة'
-                                  : v.alreadySynced
-                                    ? statusMeta.label
-                                    : statusMeta.label}
+                              {v.edit.dirty ? 'جارٍ الحفظ' : v.needsReview ? 'تحتاج مراجعة' : statusMeta.label}
                             </span>
                           </td>
                         </>
@@ -1579,17 +1789,19 @@ export function TeacherGradesWorkspace({
                               className={`w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
                                 !v.scoreCheck.valid
                                   ? 'border-rose-500 text-rose-700'
-                                  : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
+                                  : v.advisoryWarning
+                                    ? 'border-amber-500 text-amber-900 dark:text-amber-200'
+                                    : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
                               }`}
                             />
                           </td>
                           <td className="py-1.5 px-2 text-center">
                             <span
-                              className={`inline-flex items-center justify-center min-w-[62px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
-                                statusMeta.key
+                              className={`inline-flex items-center justify-center min-w-[66px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
+                                v.edit.dirty ? 'draft' : statusMeta.key
                               )}`}
                             >
-                              {v.edit.dirty ? 'غير محفوظ' : statusMeta.label}
+                              {v.edit.dirty ? 'جارٍ الحفظ' : statusMeta.label}
                             </span>
                           </td>
                           <td className="py-1.5 px-2 hidden sm:table-cell">
@@ -1616,12 +1828,12 @@ export function TeacherGradesWorkspace({
                               <span className="font-bold text-slate-800 dark:text-slate-100">
                                 {fmtNum(v.effortCalc.m1ApprovedScore)}
                               </span>
-                            ) : v.m1Row?.score !== null && v.m1Row?.score !== undefined ? (
+                            ) : hasRecordedScore(v.m1Row) ? (
                               <span
-                                title="مسودة غير معتمدة"
+                                title="مرصود غير معتمد"
                                 className="text-amber-600 dark:text-amber-400 font-bold"
                               >
-                                {fmtNum(v.m1Row.score)}*
+                                {fmtNum(v.m1Row!.score)}*
                               </span>
                             ) : (
                               <span className="text-slate-400">—</span>
@@ -1633,12 +1845,12 @@ export function TeacherGradesWorkspace({
                               <span className="font-bold text-slate-800 dark:text-slate-100">
                                 {fmtNum(v.effortCalc.m2ApprovedScore)}
                               </span>
-                            ) : v.m2Row?.score !== null && v.m2Row?.score !== undefined ? (
+                            ) : hasRecordedScore(v.m2Row) ? (
                               <span
-                                title="مسودة غير معتمدة"
+                                title="مرصود غير معتمد"
                                 className="text-amber-600 dark:text-amber-400 font-bold"
                               >
-                                {fmtNum(v.m2Row.score)}*
+                                {fmtNum(v.m2Row!.score)}*
                               </span>
                             ) : (
                               <span className="text-slate-400">—</span>
@@ -1656,16 +1868,14 @@ export function TeacherGradesWorkspace({
                           </td>
                           <td className="py-1.5 px-2 text-center">
                             <span
-                              className={`inline-flex items-center justify-center min-w-[62px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
-                                v.needsReview
+                              className={`inline-flex items-center justify-center min-w-[66px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
+                                v.edit.dirty || v.needsReview || v.effortCalc?.hasUnapprovedSource
                                   ? 'draft'
-                                  : v.effortCalc?.hasUnapprovedSource
-                                    ? 'draft'
-                                    : statusMeta.key
+                                  : statusMeta.key
                               )}`}
                             >
                               {v.edit.dirty
-                                ? 'غير محفوظ'
+                                ? 'جارٍ الحفظ'
                                 : v.needsReview
                                   ? 'تحتاج مراجعة'
                                   : v.effortCalc?.hasUnapprovedSource

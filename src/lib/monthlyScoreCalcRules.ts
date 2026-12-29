@@ -451,16 +451,152 @@ export function computeTermEffortRow(
 
 /**
  * Checks whether a stored grade status maps to the teacher's simplified workflow label.
+ * Whenever a numeric score is saved, NEVER return 'غير مرصود' — show 'مرصود' (or 'منشورة' / 'مسحوبة').
  */
-export function getTeacherGradeStatusDisplay(status: GradeStatus | null): {
+export function getTeacherGradeStatusDisplay(
+  status: GradeStatus | null,
+  hasScore?: boolean
+): {
   label: string;
   key: 'empty' | 'draft' | 'saved' | 'published' | 'withdrawn';
 } {
-  if (!status) return { label: 'غير مرصود', key: 'empty' };
+  if (hasScore === false) return { label: 'غير مرصود', key: 'empty' };
+  if (!status) {
+    return hasScore ? { label: 'مرصود', key: 'draft' } : { label: 'غير مرصود', key: 'empty' };
+  }
   if (status === 'published') return { label: 'منشورة', key: 'published' };
-  if (status === 'ready' || status === 'in_review') return { label: 'محفوظة', key: 'saved' };
+  if (status === 'ready' || status === 'in_review') return { label: 'مرصود · معتمد', key: 'saved' };
   if (status === 'withdrawn') return { label: 'مسحوبة', key: 'withdrawn' };
-  return { label: 'مسودة', key: 'draft' };
+  return { label: 'مرصود', key: 'draft' };
+}
+
+export interface AdvisoryGradeWarning {
+  kind: 'manual_effort_mismatch' | 'monthly_affects_effort' | 'monthly_merge_mismatch';
+  expectedScore: number;
+  actualScore: number;
+  difference: number;
+  message: string;
+}
+
+/**
+ * Pure advisory consistency checker for teachers (NEVER blocks saving or mutates scores).
+ * - Checks manual term effort against (M1 + M2) / 2.
+ * - Checks monthly score edits against an already-saved term effort for that semester.
+ * - Checks merged monthly score against (rawExam + dailyScaled) / 2.
+ */
+export function buildAdvisoryGradeWarning(params: {
+  workType: TeacherWorkType;
+  monthlyMode?: MonthlyCalcMode;
+  effortMode?: EffortEntryMode;
+  semester: DailyEvalSemester;
+  month?: DailyEvalMonth;
+  enteredScore: number | null;
+  storedScore?: number | null;
+  m1Score?: number | null;
+  m2Score?: number | null;
+  savedEffortScore?: number | null;
+  dailyScaledScore?: number | null;
+  maxScore: number;
+}): AdvisoryGradeWarning | null {
+  const safeMax = Number.isFinite(params.maxScore) && params.maxScore > 0 ? params.maxScore : 100;
+  const termLabel = params.semester === 'sem1' ? 'الفصل الأول' : 'الفصل الثاني';
+
+  // 1) Manual Term Effort entered vs (M1 + M2) / 2
+  if (params.workType === 'term_effort' && params.effortMode === 'manual') {
+    if (
+      params.enteredScore !== null &&
+      Number.isFinite(params.enteredScore) &&
+      params.m1Score !== null &&
+      params.m1Score !== undefined &&
+      Number.isFinite(params.m1Score) &&
+      params.m2Score !== null &&
+      params.m2Score !== undefined &&
+      Number.isFinite(params.m2Score)
+    ) {
+      const expected = Math.min(
+        safeMax,
+        Math.max(0, roundIraqiHalfUp((params.m1Score + params.m2Score) / 2))
+      );
+      const enteredRounded = roundIraqiHalfUp(params.enteredScore);
+      const diff = Math.round((enteredRounded - expected) * 10) / 10;
+      if (diff !== 0) {
+        const sign = diff > 0 ? `+${diff}` : String(diff);
+        return {
+          kind: 'manual_effort_mismatch',
+          expectedScore: expected,
+          actualScore: enteredRounded,
+          difference: diff,
+          message: `الدرجة المدخلة (${enteredRounded}) لا تطابق السعي المتوقع (${expected}) من الشهر الأول (${fmtMetaNum(params.m1Score)}) والثاني (${fmtMetaNum(params.m2Score)}) — فرق ${sign}.`,
+        };
+      }
+    }
+    return null;
+  }
+
+  // 2) Monthly exam edited when a saved term effort already exists (re-check linked calculation)
+  if (params.workType === 'monthly') {
+    const effectiveMonthlyScore =
+      params.monthlyMode === 'average_with_daily' &&
+      params.enteredScore !== null &&
+      params.dailyScaledScore !== null &&
+      params.dailyScaledScore !== undefined &&
+      Number.isFinite(params.dailyScaledScore)
+        ? Math.min(
+            safeMax,
+            Math.max(0, roundIraqiHalfUp((params.enteredScore + params.dailyScaledScore) / 2))
+          )
+        : params.enteredScore;
+
+    if (
+      params.monthlyMode === 'average_with_daily' &&
+      params.storedScore !== null &&
+      params.storedScore !== undefined &&
+      Number.isFinite(params.storedScore) &&
+      effectiveMonthlyScore !== null &&
+      Number.isFinite(effectiveMonthlyScore) &&
+      roundIraqiHalfUp(params.storedScore) !== roundIraqiHalfUp(effectiveMonthlyScore)
+    ) {
+      const storedR = roundIraqiHalfUp(params.storedScore);
+      const expectedR = roundIraqiHalfUp(effectiveMonthlyScore);
+      const diff = Math.round((storedR - expectedR) * 10) / 10;
+      return {
+        kind: 'monthly_merge_mismatch',
+        expectedScore: expectedR,
+        actualScore: storedR,
+        difference: diff,
+        message: `الدرجة المحفوظة (${storedR}) تختلف عن ناتج الدمج المتوقع (${expectedR}).`,
+      };
+    }
+
+    if (
+      params.savedEffortScore !== null &&
+      params.savedEffortScore !== undefined &&
+      Number.isFinite(params.savedEffortScore) &&
+      effectiveMonthlyScore !== null &&
+      Number.isFinite(effectiveMonthlyScore)
+    ) {
+      const otherMonth = params.month === 'm1' ? params.m2Score : params.m1Score;
+      if (otherMonth !== null && otherMonth !== undefined && Number.isFinite(otherMonth)) {
+        const expectedEffort = Math.min(
+          safeMax,
+          Math.max(0, roundIraqiHalfUp((effectiveMonthlyScore + otherMonth) / 2))
+        );
+        const savedR = roundIraqiHalfUp(params.savedEffortScore);
+        const diff = Math.round((savedR - expectedEffort) * 10) / 10;
+        if (diff !== 0) {
+          return {
+            kind: 'monthly_affects_effort',
+            expectedScore: expectedEffort,
+            actualScore: savedR,
+            difference: diff,
+            message: `سعي ${termLabel} المحفوظ (${savedR}) يختلف عن السعي المتوقع بعد التعديل (${expectedEffort}).`,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
 }
 
 /**
