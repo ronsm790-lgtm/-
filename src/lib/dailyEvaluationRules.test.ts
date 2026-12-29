@@ -11,7 +11,10 @@ import {
   DEFAULT_DAILY_EVAL_CRITERIA,
   DEFAULT_DAILY_EVAL_FORMULA,
   DEFAULT_DAILY_EVAL_SCALE,
+  evaluateSheetEvalCompleteness,
+  evaluateStudentEvalCompleteness,
   filterStudentDailyEvaluations,
+  getDefaultPrepLevelId,
   hasDuplicateDailyEvaluationSheet,
   isTeacherAuthorizedForDailyEvalScope,
   normalizeFormulaConfig,
@@ -289,3 +292,81 @@ test('student filtering enforces strict isolation, hides drafts, and aggregates 
   assert.equal(summary.overallPercentage, 87.5);
   assert.equal(summary.bySubject.length, 2);
 });
+
+test('getDefaultPrepLevelId prefers weak level and falls back to lowest numeric scale level', () => {
+  assert.equal(getDefaultPrepLevelId(DEFAULT_DAILY_EVAL_SCALE), 'lvl_weak');
+
+  const customScale = normalizeScaleLevels([
+    { id: 'high', label: 'متميز', numericValue: 10, order: 2, colorTone: 'emerald' },
+    { id: 'low', label: 'مبتدئ', numericValue: 2, order: 1, colorTone: 'rose' },
+  ]);
+  assert.equal(getDefaultPrepLevelId(customScale), 'low');
+});
+
+test('direct final general rating bypasses detailed criteria completeness and manual overall overrides result', () => {
+  const sheet = makeSheet();
+
+  // Direct numeric general rating (80) + all preps rated (100, 100) => complete!
+  const directEntry = makeEntry(sheet, {
+    prepRatings: { prep_1: 'lvl_excellent', prep_2: 'lvl_excellent' },
+    generalRatings: {}, // bypassed by directGeneralScore
+    directGeneralScore: 80,
+  });
+  const directCheck = evaluateStudentEvalCompleteness({ sheet, entry: directEntry });
+  assert.equal(directCheck.isComplete, true);
+  assert.equal(directCheck.usedDirectGeneral, true);
+  assert.deepEqual(directCheck.missingCriteria, []);
+
+  const directMetrics = computeStudentDailyEvaluationMetrics({ sheet, entry: directEntry });
+  assert.equal(directMetrics.prepPercentage, 100);
+  assert.equal(directMetrics.generalPercentage, 80);
+  // 60% of 100 + 40% of 80 = 60 + 32 = 92
+  assert.equal(directMetrics.overallPercentage, 92);
+  assert.equal(directMetrics.usedDirectGeneral, true);
+  assert.equal(directMetrics.isComplete, true);
+
+  // Manual overall override via verbal level
+  const manualEntry = makeEntry(sheet, {
+    prepRatings: { prep_1: 'lvl_weak', prep_2: 'lvl_weak' },
+    directGeneralLevelId: 'lvl_weak',
+    manualOverallLevelId: 'lvl_very_good', // 85%
+  });
+  const manualMetrics = computeStudentDailyEvaluationMetrics({ sheet, entry: manualEntry });
+  assert.equal(manualMetrics.usedManualOverall, true);
+  assert.equal(manualMetrics.overallPercentage, 85);
+  assert.equal(manualMetrics.overallVerbalLabel, 'جيد جداً');
+});
+
+test('evaluateSheetEvalCompleteness blocks incomplete students and names missing columns without treating as 0', () => {
+  const sheet = makeSheet();
+  const completeEntry = makeEntry(sheet, {
+    studentNationalId: 'S1',
+    studentFullName: 'أحمد كامل',
+    prepRatings: { prep_1: 'lvl_good', prep_2: 'lvl_good' },
+    directGeneralLevelId: 'lvl_good',
+  });
+  const incompleteEntry = makeEntry(sheet, {
+    studentNationalId: 'S2',
+    studentFullName: 'زيد ناقص',
+    prepRatings: { prep_1: 'lvl_weak', prep_2: null },
+    generalRatings: {
+      crit_participation: 'lvl_good',
+      crit_attendance: null,
+      crit_behavior: null,
+      crit_activity: null,
+    },
+  });
+
+  const summary = evaluateSheetEvalCompleteness({
+    sheet,
+    entries: [completeEntry, incompleteEntry],
+  });
+  assert.equal(summary.totalCount, 2);
+  assert.equal(summary.completeCount, 1);
+  assert.equal(summary.incompleteCount, 1);
+  assert.equal(summary.incompleteStudents[0].studentFullName, 'زيد ناقص');
+  assert.ok(summary.incompleteStudents[0].missingSummary.includes('تحضير 2'));
+  assert.ok(summary.incompleteStudents[0].missingSummary.includes('الحضور'));
+  assert.ok(summary.blockingMessage.includes('زيد ناقص'));
+});
+

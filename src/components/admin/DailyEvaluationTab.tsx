@@ -10,8 +10,6 @@ import {
   MessageSquareText,
   Plus,
   RefreshCw,
-  Save,
-  Send,
   Settings2,
   SlidersHorizontal,
   Trash2,
@@ -51,6 +49,7 @@ import {
   DEFAULT_DAILY_EVAL_SCALE,
   canAdminAuditDailyEval,
   canTeacherManageDailyEval,
+  evaluateSheetEvalCompleteness,
   isTeacherAuthorizedForDailyEvalScope,
   normalizeFormulaConfig,
   normalizeGeneralCriteria,
@@ -71,13 +70,11 @@ import {
 } from '../../lib/dailyEvaluationService.ts';
 import {
   EvaluationMatrixTable,
-  QuickColumnFillBar,
   SheetViewControlsBar,
   StudentEvaluationDetailModal,
-  StudentFocusEntryCard,
-  type DailyEvalEntryMode,
   type DailyEvalMatrixScale,
 } from './DailyEvaluationWorkspace.tsx';
+import { TeacherDailyEvalPanel } from './TeacherDailyEvalPanel.tsx';
 
 interface DailyEvaluationTabProps {
   currentAdmin: AdminUser;
@@ -195,10 +192,9 @@ export function DailyEvaluationTab({
 
   // Display & Rapid Entry Controls
   const [matrixScale, setMatrixScale] = useState<DailyEvalMatrixScale>('fit');
-  const [entryMode, setEntryMode] = useState<DailyEvalEntryMode>('table');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [studentSearchQuery, setStudentSearchQuery] = useState('');
-  const [showQuickFill, setShowQuickFill] = useState(false);
+  const [selectedPrepId, setSelectedPrepId] = useState<string>('');
 
   // Modals / Drawers
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -398,6 +394,22 @@ export function DailyEvaluationTab({
         generalRatings: saved.generalRatings
           ? { ...row.generalRatings, ...saved.generalRatings }
           : row.generalRatings,
+        directGeneralScore:
+          saved.directGeneralScore !== undefined
+            ? saved.directGeneralScore
+            : row.directGeneralScore ?? null,
+        directGeneralLevelId:
+          saved.directGeneralLevelId !== undefined
+            ? saved.directGeneralLevelId
+            : row.directGeneralLevelId ?? null,
+        manualOverallScore:
+          saved.manualOverallScore !== undefined
+            ? saved.manualOverallScore
+            : row.manualOverallScore ?? null,
+        manualOverallLevelId:
+          saved.manualOverallLevelId !== undefined
+            ? saved.manualOverallLevelId
+            : row.manualOverallLevelId ?? null,
       };
     });
     lastHydratedSheetRef.current = activeSheet.id;
@@ -406,6 +418,18 @@ export function DailyEvaluationTab({
       setHasUnsavedChanges(restoredAny);
     }
   }, [activeSheet, entries, students, currentAdmin.username, hasUnsavedChanges]);
+
+  // Keep selected prep column valid for teacher's active sheet
+  useEffect(() => {
+    if (!activeTeacherSheet) {
+      setSelectedPrepId('');
+      return;
+    }
+    const cols = activeTeacherSheet.prepColumns;
+    if (cols.length > 0 && !cols.some((c) => c.id === selectedPrepId)) {
+      setSelectedPrepId(cols[cols.length - 1].id);
+    }
+  }, [activeTeacherSheet, selectedPrepId]);
 
   // Escape exits fullscreen workspace when no higher modal is open
   useEffect(() => {
@@ -569,13 +593,17 @@ export function DailyEvaluationTab({
         admin: currentAdmin,
         sheet: activeTeacherSheet,
         topic: newPrepTopic.trim() || undefined,
+        entries: draftEntries,
       });
       setNewPrepTopic('');
       setShowAddPrepInput(false);
       const lastCol = updated.prepColumns[updated.prepColumns.length - 1];
+      if (lastCol) {
+        setSelectedPrepId(lastCol.id);
+      }
       setBannerMsg({
         type: 'ok',
-        text: `تمت إضافة عمود ${lastCol?.label ?? 'التحضير الجديد'} بنجاح.`,
+        text: `تمت إضافة عمود ${lastCol?.label ?? 'التحضير الجديد'} بتقييم افتراضي «ضعيف» للجميع.`,
       });
     } catch (err) {
       setBannerMsg({
@@ -632,6 +660,19 @@ export function DailyEvaluationTab({
         })
       : '';
 
+  const serializeEntryDraftPayload = (
+    row: DailyStudentEvaluationEntry
+  ): Partial<DailyStudentEvaluationEntry> => ({
+    prepRatings: row.prepRatings,
+    generalRatings: row.generalRatings,
+    directGeneralScore: row.directGeneralScore ?? null,
+    directGeneralLevelId: row.directGeneralLevelId ?? null,
+    manualOverallScore: row.manualOverallScore ?? null,
+    manualOverallLevelId: row.manualOverallLevelId ?? null,
+    teacherNote: row.teacherNote,
+    noteVisibleToStudent: row.noteVisibleToStudent,
+  });
+
   const handlePrepCellChange = (studentNationalId: string, colId: string, val: string) => {
     setDraftEntries((prev) => {
       const next = prev.map((row) =>
@@ -648,12 +689,7 @@ export function DailyEvaluationTab({
       const updated = next.find((r) => r.studentNationalId === studentNationalId);
       const dKey = getActiveDailyDraftKey();
       if (dKey && updated) {
-        writeLocalDraftEntry(dKey, studentNationalId, {
-          prepRatings: updated.prepRatings,
-          generalRatings: updated.generalRatings,
-          teacherNote: updated.teacherNote,
-          noteVisibleToStudent: updated.noteVisibleToStudent,
-        });
+        writeLocalDraftEntry(dKey, studentNationalId, serializeEntryDraftPayload(updated));
       }
       return next;
     });
@@ -676,42 +712,59 @@ export function DailyEvaluationTab({
       const updated = next.find((r) => r.studentNationalId === studentNationalId);
       const dKey = getActiveDailyDraftKey();
       if (dKey && updated) {
-        writeLocalDraftEntry(dKey, studentNationalId, {
-          prepRatings: updated.prepRatings,
-          generalRatings: updated.generalRatings,
-          teacherNote: updated.teacherNote,
-          noteVisibleToStudent: updated.noteVisibleToStudent,
-        });
+        writeLocalDraftEntry(dKey, studentNationalId, serializeEntryDraftPayload(updated));
       }
       return next;
     });
     setHasUnsavedChanges(true);
   };
 
-  const handleInlineNoteChange = (
+  const handleDirectGeneralChange = (
     studentNationalId: string,
-    noteText: string,
-    visibleToStudent: boolean
+    patch: { levelId?: string | null; score?: number | null }
   ) => {
     setDraftEntries((prev) => {
       const next = prev.map((row) =>
         row.studentNationalId === studentNationalId
           ? {
               ...row,
-              teacherNote: noteText,
-              noteVisibleToStudent: visibleToStudent,
+              directGeneralLevelId:
+                patch.levelId !== undefined ? patch.levelId : row.directGeneralLevelId ?? null,
+              directGeneralScore:
+                patch.score !== undefined ? patch.score : row.directGeneralScore ?? null,
             }
           : row
       );
       const updated = next.find((r) => r.studentNationalId === studentNationalId);
       const dKey = getActiveDailyDraftKey();
       if (dKey && updated) {
-        writeLocalDraftEntry(dKey, studentNationalId, {
-          prepRatings: updated.prepRatings,
-          generalRatings: updated.generalRatings,
-          teacherNote: updated.teacherNote,
-          noteVisibleToStudent: updated.noteVisibleToStudent,
-        });
+        writeLocalDraftEntry(dKey, studentNationalId, serializeEntryDraftPayload(updated));
+      }
+      return next;
+    });
+    setHasUnsavedChanges(true);
+  };
+
+  const handleManualOverallChange = (
+    studentNationalId: string,
+    patch: { levelId?: string | null; score?: number | null }
+  ) => {
+    setDraftEntries((prev) => {
+      const next = prev.map((row) =>
+        row.studentNationalId === studentNationalId
+          ? {
+              ...row,
+              manualOverallLevelId:
+                patch.levelId !== undefined ? patch.levelId : row.manualOverallLevelId ?? null,
+              manualOverallScore:
+                patch.score !== undefined ? patch.score : row.manualOverallScore ?? null,
+            }
+          : row
+      );
+      const updated = next.find((r) => r.studentNationalId === studentNationalId);
+      const dKey = getActiveDailyDraftKey();
+      if (dKey && updated) {
+        writeLocalDraftEntry(dKey, studentNationalId, serializeEntryDraftPayload(updated));
       }
       return next;
     });
@@ -725,11 +778,9 @@ export function DailyEvaluationTab({
     value: string | null;
     onlyUnrated: boolean;
   }) => {
-    const visibleIds = new Set(filteredDraftEntries.map((r) => r.studentNationalId));
     let updatedCount = 0;
     const bulkDrafts: Record<string, Partial<DailyStudentEvaluationEntry>> = {};
     const nextEntries = draftEntries.map((row) => {
-      if (!visibleIds.has(row.studentNationalId)) return row;
       if (params.targetKind === 'prep') {
         const existing = row.prepRatings?.[params.targetId] || null;
         if (params.onlyUnrated && existing) return row;
@@ -742,12 +793,7 @@ export function DailyEvaluationTab({
             [params.targetId]: params.value,
           },
         };
-        bulkDrafts[row.studentNationalId] = {
-          prepRatings: updatedRow.prepRatings,
-          generalRatings: updatedRow.generalRatings,
-          teacherNote: updatedRow.teacherNote,
-          noteVisibleToStudent: updatedRow.noteVisibleToStudent,
-        };
+        bulkDrafts[row.studentNationalId] = serializeEntryDraftPayload(updatedRow);
         return updatedRow;
       }
       const existing = row.generalRatings?.[params.targetId] || null;
@@ -761,12 +807,7 @@ export function DailyEvaluationTab({
           [params.targetId]: params.value,
         },
       };
-      bulkDrafts[row.studentNationalId] = {
-        prepRatings: updatedRow.prepRatings,
-        generalRatings: updatedRow.generalRatings,
-        teacherNote: updatedRow.teacherNote,
-        noteVisibleToStudent: updatedRow.noteVisibleToStudent,
-      };
+      bulkDrafts[row.studentNationalId] = serializeEntryDraftPayload(updatedRow);
       return updatedRow;
     });
 
@@ -869,6 +910,17 @@ export function DailyEvaluationTab({
 
   const handlePublishStatus = async (targetStatus: 'approved' | 'published') => {
     if (!activeTeacherSheet) return;
+    const completenessCheck = evaluateSheetEvalCompleteness({
+      sheet: activeTeacherSheet,
+      entries: draftEntries,
+    });
+    if (completenessCheck.incompleteCount > 0) {
+      setBannerMsg({
+        type: 'err',
+        text: completenessCheck.blockingMessage,
+      });
+      return;
+    }
     setBusyAction(true);
     setBannerMsg(null);
     try {
@@ -1110,35 +1162,17 @@ export function DailyEvaluationTab({
             </div>
           ) : (
             <>
-              {/* Compact Filter Bar */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+              {/* Compact Filter Bar (Unified order: الصف · المادة · الشعبة · الفصل · الشهر) */}
+              <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                 <div className="space-y-1">
-                  <label htmlFor="de-subject-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                    المادة
-                  </label>
-                  <select
-                    id="de-subject-select"
-                    value={selectedSubjectId}
-                    onChange={(e) => setSelectedSubjectId(Number(e.target.value))}
-                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
-                  >
-                    {availableSubjects.map((sub) => (
-                      <option key={sub.id} value={sub.id}>
-                        {sub.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="de-class-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                  <label htmlFor="de-class-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                     الصف
                   </label>
                   <select
                     id="de-class-select"
                     value={selectedClassId}
                     onChange={(e) => setSelectedClassId(Number(e.target.value))}
-                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
                     {availableClassesForSubject.map((cls) => (
                       <option key={cls.id} value={cls.id}>
@@ -1149,32 +1183,50 @@ export function DailyEvaluationTab({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="de-section-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                    الشعبة
+                  <label htmlFor="de-subject-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                    المادة
                   </label>
                   <select
-                    id="de-section-select"
-                    value={selectedSectionId}
-                    onChange={(e) => setSelectedSectionId(Number(e.target.value))}
-                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    id="de-subject-select"
+                    value={selectedSubjectId}
+                    onChange={(e) => setSelectedSubjectId(Number(e.target.value))}
+                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
-                    {availableSectionsForScope.map((sec) => (
-                      <option key={sec.id} value={sec.id}>
-                        {sec.name}
+                    {availableSubjects.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.name}
                       </option>
                     ))}
                   </select>
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="de-semester-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                  <label htmlFor="de-section-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                    الشعبة
+                  </label>
+                  <select
+                    id="de-section-select"
+                    value={selectedSectionId}
+                    onChange={(e) => setSelectedSectionId(Number(e.target.value))}
+                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
+                  >
+                    {availableSectionsForScope.map((sec) => (
+                      <option key={sec.id} value={sec.id}>
+                        شعبة {sec.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="de-semester-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                     الفصل
                   </label>
                   <select
                     id="de-semester-select"
                     value={selectedSemester}
                     onChange={(e) => setSelectedSemester(e.target.value as DailyEvalSemester)}
-                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
                     <option value="sem1">{DAILY_EVAL_SEMESTER_LABELS.sem1}</option>
                     <option value="sem2">{DAILY_EVAL_SEMESTER_LABELS.sem2}</option>
@@ -1182,14 +1234,14 @@ export function DailyEvaluationTab({
                 </div>
 
                 <div className="space-y-1 col-span-2 sm:col-span-1">
-                  <label htmlFor="de-month-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                  <label htmlFor="de-month-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
                     الشهر
                   </label>
                   <select
                     id="de-month-select"
                     value={selectedMonth}
                     onChange={(e) => setSelectedMonth(e.target.value as DailyEvalMonth)}
-                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
                     <option value="m1">{DAILY_EVAL_MONTH_LABELS.m1}</option>
                     <option value="m2">{DAILY_EVAL_MONTH_LABELS.m2}</option>
@@ -1239,198 +1291,38 @@ export function DailyEvaluationTab({
                   )}
                 </div>
               ) : (
-                <div
-                  className={
-                    isFullscreen
-                      ? 'fixed inset-0 z-50 bg-slate-50 dark:bg-slate-950 p-3 sm:p-5 pb-20 overflow-y-auto space-y-3'
-                      : 'space-y-3'
+                <TeacherDailyEvalPanel
+                  sheet={activeTeacherSheet}
+                  entries={draftEntries}
+                  readOnly={isTeacherReadOnly}
+                  busy={busyAction}
+                  autoSaveState={autoSaveState}
+                  hasUnsavedChanges={hasUnsavedChanges}
+                  selectedPrepId={selectedPrepId}
+                  onSelectPrepId={setSelectedPrepId}
+                  showAddPrepInput={showAddPrepInput}
+                  newPrepTopic={newPrepTopic}
+                  onShowAddPrepInputChange={setShowAddPrepInput}
+                  onNewPrepTopicChange={setNewPrepTopic}
+                  onAddPrepColumn={() => void handleAddPrepColumn()}
+                  onRemovePrepColumn={(colId, label) => void handleRemovePrepColumn(colId, label)}
+                  onPrepChange={handlePrepCellChange}
+                  onGeneralChange={handleGeneralCellChange}
+                  onDirectGeneralChange={handleDirectGeneralChange}
+                  onManualOverallChange={handleManualOverallChange}
+                  onBulkFillColumn={handleBulkFillColumn}
+                  onSaveEntries={() => void handleSaveEntries(false)}
+                  onApproveOrPublish={(status) => void handlePublishStatus(status)}
+                  onOpenSettings={handleOpenSettingsModal}
+                  onEditNote={(entry) => {
+                    setNoteModalStudent(entry);
+                    setNoteDraftText(entry.teacherNote || '');
+                    setNoteDraftVisible(entry.noteVisibleToStudent !== false);
+                  }}
+                  onViewStudentReport={(entry, metrics) =>
+                    setDetailModalData({ sheet: activeTeacherSheet, entry, metrics })
                   }
-                >
-                  {isFullscreen && bannerMsg && (
-                    <div
-                      role={bannerMsg.type === 'err' ? 'alert' : 'status'}
-                      className={`flex items-center justify-between gap-3 p-3 rounded-xl border text-xs sm:text-sm font-semibold ${
-                        bannerMsg.type === 'ok'
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-200'
-                          : 'bg-rose-50 border-rose-200 text-rose-900 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        {bannerMsg.type === 'ok' ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                        ) : (
-                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                        )}
-                        <span>{bannerMsg.text}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setBannerMsg(null)}
-                        aria-label="إغلاق التنبيه"
-                        className="p-1 opacity-70 hover:opacity-100 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  )}
-                  {/* Compact Sheet Toolbar */}
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                      <span className="font-display text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate">
-                        {activeTeacherSheet.subjectName} · {activeTeacherSheet.className} ({activeTeacherSheet.sectionName})
-                      </span>
-                      <span className={`px-2 py-0.5 rounded border text-[10.5px] font-bold ${STATUS_BADGE_CLASSES[activeTeacherSheet.status]}`}>
-                        {DAILY_EVAL_STATUS_LABELS[activeTeacherSheet.status]}
-                      </span>
-                      {autoSaveState === 'saving' ? (
-                        <span className="px-2 py-0.5 rounded bg-blue-50 text-[#1E4E8C] border border-blue-200 text-[10.5px] font-bold">
-                          جارٍ الحفظ...
-                        </span>
-                      ) : autoSaveState === 'saved' ? (
-                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold">
-                          تم الحفظ
-                        </span>
-                      ) : autoSaveState === 'error' ? (
-                        <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 text-[10.5px] font-bold">
-                          فشل الحفظ
-                        </span>
-                      ) : hasUnsavedChanges ? (
-                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10.5px] font-bold">
-                          جارٍ الحفظ...
-                        </span>
-                      ) : null}
-                    </div>
-
-                    {!isTeacherReadOnly && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {!showAddPrepInput ? (
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => setShowAddPrepInput(true)}
-                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#C59B27]/15 hover:bg-[#C59B27]/25 border border-[#C59B27]/40 text-[#0B1F3A] dark:text-[#f2d06b] text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>تحضير {activeTeacherSheet.prepColumns.length + 1}</span>
-                          </button>
-                        ) : (
-                          <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                            <input
-                              type="text"
-                              value={newPrepTopic}
-                              onChange={(e) => setNewPrepTopic(e.target.value)}
-                              placeholder={`عنوان تحضير ${activeTeacherSheet.prepColumns.length + 1}`}
-                              className="min-h-[30px] px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white w-36"
-                            />
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              onClick={() => void handleAddPrepColumn()}
-                              className="min-h-[30px] px-2.5 py-1 rounded bg-[#0B1F3A] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-                            >
-                              إضافة
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowAddPrepInput(false);
-                                setNewPrepTopic('');
-                              }}
-                              aria-label="إلغاء"
-                              className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
-
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() => void handleSaveEntries(false)}
-                          className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <Save className="w-3.5 h-3.5 text-[#C59B27]" />
-                          <span>حفظ</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() => void handlePublishStatus('published')}
-                          className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>نشر</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Display Mode Controls + Search + Collapsible Quick Fill */}
-                  <SheetViewControlsBar
-                    readOnly={isTeacherReadOnly}
-                    entryMode={entryMode}
-                    onEntryModeChange={setEntryMode}
-                    matrixScale={matrixScale}
-                    onMatrixScaleChange={setMatrixScale}
-                    isFullscreen={isFullscreen}
-                    onToggleFullscreen={() => setIsFullscreen((prev) => !prev)}
-                    searchQuery={studentSearchQuery}
-                    onSearchQueryChange={setStudentSearchQuery}
-                    filteredCount={filteredDraftEntries.length}
-                    totalCount={draftEntries.length}
-                    showQuickFill={showQuickFill}
-                    onToggleQuickFill={() => setShowQuickFill((prev) => !prev)}
-                  />
-
-                  {/* Collapsible Bulk Quick Column Fill Bar (Table Mode only) */}
-                  {entryMode === 'table' && !isTeacherReadOnly && showQuickFill && (
-                    <QuickColumnFillBar
-                      key={`${activeTeacherSheet.id}:${activeTeacherSheet.prepColumns.length}`}
-                      sheet={activeTeacherSheet}
-                      busy={busyAction}
-                      onBulkFillColumn={handleBulkFillColumn}
-                    />
-                  )}
-
-                  {/* Interactive Roster Matrix OR Rapid Student-by-Student Focus Entry */}
-                  {entryMode === 'focus' ? (
-                    <StudentFocusEntryCard
-                      key={activeTeacherSheet.id}
-                      sheet={activeTeacherSheet}
-                      entries={filteredDraftEntries}
-                      readOnly={isTeacherReadOnly}
-                      busy={busyAction}
-                      onPrepChange={handlePrepCellChange}
-                      onGeneralChange={handleGeneralCellChange}
-                      onInlineNoteChange={handleInlineNoteChange}
-                      onViewStudentReport={(entry, metrics) =>
-                        setDetailModalData({ sheet: activeTeacherSheet, entry, metrics })
-                      }
-                    />
-                  ) : (
-                    <EvaluationMatrixTable
-                      sheet={activeTeacherSheet}
-                      entries={filteredDraftEntries}
-                      readOnly={isTeacherReadOnly}
-                      busy={busyAction}
-                      matrixScale={matrixScale}
-                      isFullscreen={isFullscreen}
-                      onPrepChange={handlePrepCellChange}
-                      onGeneralChange={handleGeneralCellChange}
-                      onRemovePrepColumn={(colId, label) => void handleRemovePrepColumn(colId, label)}
-                      onEditNote={(entry) => {
-                        setNoteModalStudent(entry);
-                        setNoteDraftText(entry.teacherNote || '');
-                        setNoteDraftVisible(entry.noteVisibleToStudent !== false);
-                      }}
-                      onViewStudentReport={(entry, metrics) =>
-                        setDetailModalData({ sheet: activeTeacherSheet, entry, metrics })
-                      }
-                    />
-                  )}
-                </div>
+                />
               )}
             </>
           )}

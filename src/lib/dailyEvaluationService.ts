@@ -34,6 +34,8 @@ import {
   canAdminAuditDailyEval,
   canTeacherManageDailyEval,
   createDefaultDailyEvaluationSettings,
+  evaluateSheetEvalCompleteness,
+  getDefaultPrepLevelId,
   hasDuplicateDailyEvaluationSheet,
   isTeacherAuthorizedForDailyEvalScope,
   normalizeFormulaConfig,
@@ -678,9 +680,18 @@ export async function createDailyEvaluationSheet(params: {
     )
     .sort((a, b) => a.fullName.localeCompare(b.fullName, 'ar'));
 
-  const entries = sectionStudents.map((st) =>
-    createEmptyEntryForStudent(sheet, st, admin.username, nowIso)
-  );
+  const defaultPrepLevelId = getDefaultPrepLevelId(sheet.scaleLevelsSnapshot);
+  const firstPrepId = initialCols[0]?.id;
+  const entries = sectionStudents.map((st) => {
+    const base = createEmptyEntryForStudent(sheet, st, admin.username, nowIso);
+    if (firstPrepId) {
+      return {
+        ...base,
+        prepRatings: { [firstPrepId]: defaultPrepLevelId },
+      };
+    }
+    return base;
+  });
 
   const auditLog = buildAuditLogRecord({
     sheet,
@@ -745,6 +756,7 @@ export async function addPrepColumnToSheet(params: {
   admin: AdminUser;
   sheet: DailyEvaluationSheet;
   topic?: string;
+  entries?: DailyStudentEvaluationEntry[];
 }): Promise<DailyEvaluationSheet> {
   assertTeacherOwnsSheet(params.admin, params.sheet);
   await assertSheetYearCurrentForTeacher(params.sheet.academicYearId);
@@ -756,6 +768,24 @@ export async function addPrepColumnToSheet(params: {
     updatedAt: nowIso,
   };
   const added = nextColumns[nextColumns.length - 1];
+  const defaultPrepLevelId = getDefaultPrepLevelId(nextSheet.scaleLevelsSnapshot);
+  const updatedEntries: DailyStudentEvaluationEntry[] =
+    added && Array.isArray(params.entries)
+      ? params.entries
+          .filter((e) => e.evaluationId === params.sheet.id)
+          .map((e) => {
+            if (e.prepRatings && e.prepRatings[added.id]) return e;
+            return {
+              ...e,
+              prepRatings: {
+                ...(e.prepRatings || {}),
+                [added.id]: defaultPrepLevelId,
+              },
+              updatedBy: params.admin.username,
+              updatedAt: nowIso,
+            };
+          })
+      : [];
   const auditLog = buildAuditLogRecord({
     sheet: nextSheet,
     action: 'updated',
@@ -765,6 +795,7 @@ export async function addPrepColumnToSheet(params: {
   });
 
   upsertSheetsLocal([nextSheet]);
+  if (updatedEntries.length > 0) upsertEntriesLocal(updatedEntries);
   upsertAuditLogsLocal([auditLog]);
   dispatchDailyEvalChanged();
 
@@ -773,6 +804,15 @@ export async function addPrepColumnToSheet(params: {
     batch.set(doc(db, 'daily_evaluations', nextSheet.id), nextSheet);
     batch.set(doc(db, 'daily_evaluation_audit_logs', auditLog.id), auditLog);
     await firestoreCommitOfflineSafe(batch.commit());
+
+    for (let i = 0; i < updatedEntries.length; i += 400) {
+      const chunk = updatedEntries.slice(i, i + 400);
+      const entryBatch = writeBatch(db);
+      for (const entry of chunk) {
+        entryBatch.set(doc(db, 'daily_evaluation_entries', entry.id), entry);
+      }
+      await firestoreCommitOfflineSafe(entryBatch.commit());
+    }
     bumpSyncMetaSection('daily_evaluations');
   }
 
@@ -911,6 +951,10 @@ export async function saveDailyEvalSheetEntries(params: {
     sheetStatus: params.sheet.status,
     prepRatings: entry.prepRatings || {},
     generalRatings: entry.generalRatings || {},
+    directGeneralScore: entry.directGeneralScore ?? null,
+    directGeneralLevelId: entry.directGeneralLevelId ?? null,
+    manualOverallScore: entry.manualOverallScore ?? null,
+    manualOverallLevelId: entry.manualOverallLevelId ?? null,
     teacherNote: String(entry.teacherNote || '').slice(0, 1000),
     noteVisibleToStudent: entry.noteVisibleToStudent !== false,
     updatedBy: params.admin.username,
@@ -969,6 +1013,17 @@ export async function approveAndPublishDailyEvalSheet(params: {
   const nowIso = new Date().toISOString();
   const isPublishing = params.targetStatus === 'published';
   const isApproving = params.targetStatus === 'approved' || isPublishing;
+  const sheetEntries = params.entries.filter((e) => e.evaluationId === params.sheet.id);
+
+  if (isApproving && sheetEntries.length > 0) {
+    const completeness = evaluateSheetEvalCompleteness({
+      sheet: params.sheet,
+      entries: sheetEntries,
+    });
+    if (completeness.incompleteCount > 0) {
+      throw new Error(completeness.blockingMessage);
+    }
+  }
 
   const nextSheet: DailyEvaluationSheet = {
     ...params.sheet,
@@ -980,15 +1035,13 @@ export async function approveAndPublishDailyEvalSheet(params: {
     publishedBy: isPublishing ? params.admin.fullName : params.targetStatus === 'approved' ? params.sheet.publishedBy ?? null : null,
   };
 
-  const nextEntries: DailyStudentEvaluationEntry[] = params.entries
-    .filter((e) => e.evaluationId === params.sheet.id)
-    .map((e) => ({
-      ...e,
-      sheetStatus: params.targetStatus,
-      updatedBy: params.admin.username,
-      updatedAt: nowIso,
-      publishedAt: nextSheet.publishedAt ?? null,
-    }));
+  const nextEntries: DailyStudentEvaluationEntry[] = sheetEntries.map((e) => ({
+    ...e,
+    sheetStatus: params.targetStatus,
+    updatedBy: params.admin.username,
+    updatedAt: nowIso,
+    publishedAt: nextSheet.publishedAt ?? null,
+  }));
 
   const action: DailyEvalAuditAction =
     params.targetStatus === 'published'

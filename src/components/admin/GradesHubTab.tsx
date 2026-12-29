@@ -131,7 +131,7 @@ export function GradesHubTab({
     },
     {
       id: 'grades',
-      label: isTeacher ? 'الدرجات والنتائج' : 'الدرجات',
+      label: 'الدرجات والنتائج',
       icon: FileSpreadsheet,
       visible: true,
     },
@@ -143,7 +143,7 @@ export function GradesHubTab({
     },
     {
       id: 'group_results',
-      label: isTeacher ? 'البطاقات والقوائم' : 'قوائم الطلاب والبطاقات',
+      label: 'البطاقات والقوائم',
       icon: Layers,
       visible: true,
     },

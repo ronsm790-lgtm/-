@@ -1307,6 +1307,10 @@ export interface DailyStudentEvaluationEntry {
   sheetStatus: DailyEvalSheetStatus;
   prepRatings: Record<string, string | null>;
   generalRatings: Record<string, string | null>;
+  directGeneralScore?: number | null;
+  directGeneralLevelId?: string | null;
+  manualOverallScore?: number | null;
+  manualOverallLevelId?: string | null;
   teacherNote: string;
   noteVisibleToStudent: boolean;
   updatedBy: string;
@@ -1348,6 +1352,9 @@ export interface DailyStudentComputedMetrics {
   overallVerbalLabel: string;
   overallColorTone: DailyEvalColorTone;
   formulaExplanation: string;
+  usedDirectGeneral?: boolean;
+  usedManualOverall?: boolean;
+  isComplete?: boolean;
 }
 
 export interface DailyEvaluationStudentSubjectItem {

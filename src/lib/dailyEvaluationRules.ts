@@ -308,13 +308,189 @@ function roundTwo(value: number): number {
 }
 
 /**
+ * Returns the default verbal level ID for newly created prep columns:
+ * prefers 'lvl_weak' / 'ضعيف', otherwise falls back to the lowest numeric level on the scale.
+ */
+export function getDefaultPrepLevelId(scaleLevels: DailyEvalVerbalLevel[]): string {
+  const sorted = normalizeScaleLevels(scaleLevels);
+  const weakById = sorted.find((lvl) => lvl.id === 'lvl_weak');
+  if (weakById) return weakById.id;
+  const weakByLabel = sorted.find((lvl) => lvl.label.trim() === 'ضعيف');
+  if (weakByLabel) return weakByLabel.id;
+  return sorted[0]?.id || 'lvl_weak';
+}
+
+function resolveDirectPercentage(
+  score: number | null | undefined,
+  levelId: string | null | undefined,
+  scale: DailyEvalVerbalLevel[]
+): { percentage: number | null; verbalLabel: string; colorTone: DailyEvalColorTone } {
+  const maxNumeric = scale[scale.length - 1]?.numericValue || 100;
+  if (typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 100) {
+    const pct = roundTwo(score);
+    const v = resolveVerbalLevelForPercentage(pct, scale);
+    return { percentage: pct, verbalLabel: v.label, colorTone: v.colorTone };
+  }
+  if (levelId) {
+    const lvl = scale.find((s) => s.id === levelId);
+    if (lvl) {
+      const pct = roundTwo((lvl.numericValue / maxNumeric) * 100);
+      return { percentage: pct, verbalLabel: lvl.label, colorTone: lvl.colorTone || 'slate' };
+    }
+  }
+  return { percentage: null, verbalLabel: UNRATED_DAILY_EVAL_LABEL, colorTone: 'slate' };
+}
+
+export interface StudentEvalCompleteness {
+  isComplete: boolean;
+  missingPreps: Array<{ id: string; label: string }>;
+  missingCriteria: Array<{ id: string; label: string }>;
+  usedDirectGeneral: boolean;
+  usedManualOverall: boolean;
+  missingSummary: string;
+}
+
+/**
+ * Checks whether a student has completed every required column on a daily evaluation sheet:
+ * - Every registered prep column must have a valid rating.
+ * - Every active general criterion must have a valid rating, UNLESS the teacher supplied a
+ *   direct final general evaluation (verbal level or numeric percentage 0-100).
+ * Missing items are NEVER treated as 0.
+ */
+export function evaluateStudentEvalCompleteness(params: {
+  sheet: DailyEvaluationSheet;
+  entry: Pick<
+    DailyStudentEvaluationEntry,
+    | 'prepRatings'
+    | 'generalRatings'
+    | 'directGeneralScore'
+    | 'directGeneralLevelId'
+    | 'manualOverallScore'
+    | 'manualOverallLevelId'
+  >;
+}): StudentEvalCompleteness {
+  const { sheet, entry } = params;
+  const scale = normalizeScaleLevels(sheet.scaleLevelsSnapshot);
+  const scaleIds = new Set(scale.map((s) => s.id));
+  const criteria = normalizeGeneralCriteria(sheet.criteriaSnapshot);
+
+  const missingPreps: Array<{ id: string; label: string }> = [];
+  for (const col of sheet.prepColumns) {
+    const ratingId = entry.prepRatings?.[col.id];
+    if (!ratingId || !scaleIds.has(ratingId)) {
+      missingPreps.push({ id: col.id, label: col.label });
+    }
+  }
+
+  const directGeneral = resolveDirectPercentage(
+    entry.directGeneralScore,
+    entry.directGeneralLevelId,
+    scale
+  );
+  const usedDirectGeneral = directGeneral.percentage !== null;
+
+  const missingCriteria: Array<{ id: string; label: string }> = [];
+  if (!usedDirectGeneral) {
+    for (const crit of criteria) {
+      const ratingId = entry.generalRatings?.[crit.id];
+      if (!ratingId || !scaleIds.has(ratingId)) {
+        missingCriteria.push({ id: crit.id, label: crit.label });
+      }
+    }
+  }
+
+  const directManual = resolveDirectPercentage(
+    entry.manualOverallScore,
+    entry.manualOverallLevelId,
+    scale
+  );
+  const usedManualOverall = directManual.percentage !== null;
+
+  const missingParts = [
+    ...missingPreps.map((p) => p.label),
+    ...missingCriteria.map((c) => c.label),
+  ];
+
+  return {
+    isComplete: missingPreps.length === 0 && missingCriteria.length === 0,
+    missingPreps,
+    missingCriteria,
+    usedDirectGeneral,
+    usedManualOverall,
+    missingSummary: missingParts.length > 0 ? `ناقص: ${missingParts.join('، ')}` : '',
+  };
+}
+
+export interface SheetEvalCompletenessSummary {
+  totalCount: number;
+  completeCount: number;
+  incompleteCount: number;
+  incompleteStudents: Array<{
+    studentNationalId: string;
+    studentFullName: string;
+    missingSummary: string;
+  }>;
+  blockingMessage: string;
+}
+
+export function evaluateSheetEvalCompleteness(params: {
+  sheet: DailyEvaluationSheet;
+  entries: DailyStudentEvaluationEntry[];
+}): SheetEvalCompletenessSummary {
+  const { sheet, entries } = params;
+  const incompleteStudents: SheetEvalCompletenessSummary['incompleteStudents'] = [];
+  let completeCount = 0;
+
+  for (const entry of entries) {
+    const check = evaluateStudentEvalCompleteness({ sheet, entry });
+    if (check.isComplete) {
+      completeCount += 1;
+    } else {
+      incompleteStudents.push({
+        studentNationalId: entry.studentNationalId,
+        studentFullName: entry.studentFullName,
+        missingSummary: check.missingSummary,
+      });
+    }
+  }
+
+  let blockingMessage = '';
+  if (incompleteStudents.length > 0) {
+    const sample = incompleteStudents
+      .slice(0, 3)
+      .map((s) => `${s.studentFullName} (${s.missingSummary})`)
+      .join(' | ');
+    const more =
+      incompleteStudents.length > 3 ? ` و${incompleteStudents.length - 3} آخرين` : '';
+    blockingMessage = `لا يمكن الاعتماد أو النشر قبل استكمال جميع التقييمات المطلوبة (${incompleteStudents.length} طالب غير مكتمل): ${sample}${more}`;
+  }
+
+  return {
+    totalCount: entries.length,
+    completeCount,
+    incompleteCount: incompleteStudents.length,
+    incompleteStudents,
+    blockingMessage,
+  };
+}
+
+/**
  * Computes transparent percentage & verbal ratings for a single student entry
  * strictly using the sheet's snapshotted scale, criteria, and formula.
  * Unevaluated (`null` or empty) cells are EXCLUDED from averages and NEVER treated as 0.
+ * Honors optional directGeneral* and manualOverall* overrides when present.
  */
 export function computeStudentDailyEvaluationMetrics(params: {
   sheet: DailyEvaluationSheet;
-  entry: Pick<DailyStudentEvaluationEntry, 'prepRatings' | 'generalRatings'>;
+  entry: Pick<
+    DailyStudentEvaluationEntry,
+    | 'prepRatings'
+    | 'generalRatings'
+    | 'directGeneralScore'
+    | 'directGeneralLevelId'
+    | 'manualOverallScore'
+    | 'manualOverallLevelId'
+  >;
 }): DailyStudentComputedMetrics {
   const { sheet, entry } = params;
   const scale = normalizeScaleLevels(sheet.scaleLevelsSnapshot);
@@ -343,7 +519,7 @@ export function computeStudentDailyEvaluationMetrics(params: {
       : null;
   const prepVerbal = resolveVerbalLevelForPercentage(prepPercentage, scale);
 
-  // 2. Monthly General Criteria (evaluated only)
+  // 2. Monthly General Criteria (direct final rating OR evaluated criteria only)
   const totalCriteriaCount = criteria.length;
   let evaluatedCriteriaCount = 0;
   let generalWeightedSum = 0;
@@ -359,18 +535,38 @@ export function computeStudentDailyEvaluationMetrics(params: {
     generalWeightTotal += crit.weight;
   }
 
-  const generalPercentage =
-    evaluatedCriteriaCount > 0 && generalWeightTotal > 0
+  const directGeneral = resolveDirectPercentage(
+    entry.directGeneralScore,
+    entry.directGeneralLevelId,
+    scale
+  );
+  const usedDirectGeneral = directGeneral.percentage !== null;
+
+  const generalPercentage = usedDirectGeneral
+    ? directGeneral.percentage
+    : evaluatedCriteriaCount > 0 && generalWeightTotal > 0
       ? roundTwo(((generalWeightedSum / generalWeightTotal) / maxNumeric) * 100)
       : null;
-  const generalVerbal = resolveVerbalLevelForPercentage(generalPercentage, scale);
+  const generalVerbal = usedDirectGeneral
+    ? { label: directGeneral.verbalLabel, colorTone: directGeneral.colorTone }
+    : resolveVerbalLevelForPercentage(generalPercentage, scale);
 
-  // 3. Combined Monthly Percentage using transparent active formula
+  // 3. Combined Monthly Percentage using transparent active formula (or manual overall override)
   let overallPercentage: number | null = null;
   let formulaExplanation = '';
 
-  if (prepPercentage !== null && generalPercentage !== null) {
-    if (formula.mode === 'equal_items') {
+  const directManual = resolveDirectPercentage(
+    entry.manualOverallScore,
+    entry.manualOverallLevelId,
+    scale
+  );
+  const usedManualOverall = directManual.percentage !== null;
+
+  if (usedManualOverall) {
+    overallPercentage = directManual.percentage;
+    formulaExplanation = 'نتيجة نهائية مدخلة يدوياً ومعتمدة من المدرس';
+  } else if (prepPercentage !== null && generalPercentage !== null) {
+    if (formula.mode === 'equal_items' && !usedDirectGeneral) {
       const totalNumerator = prepNumericSum + generalWeightedSum;
       const totalDenominatorWeight = evaluatedPrepCount + generalWeightTotal;
       overallPercentage =
@@ -386,20 +582,30 @@ export function computeStudentDailyEvaluationMetrics(params: {
         denom > 0
           ? roundTwo((prepPercentage * pW + generalPercentage * gW) / denom)
           : roundTwo((prepPercentage + generalPercentage) / 2);
-      formulaExplanation = `التحضير (${pW}%) + التقييمات العامة الشهرية (${gW}%) من الخانات المقيّمة فعلياً فقط`;
+      formulaExplanation = usedDirectGeneral
+        ? `التحضير (${pW}%) + التقييم العام المباشر (${gW}%)`
+        : `التحضير (${pW}%) + التقييمات العامة الشهرية (${gW}%) من الخانات المقيّمة فعلياً فقط`;
     }
   } else if (prepPercentage !== null) {
     overallPercentage = prepPercentage;
     formulaExplanation = `محسوب من التحضيرات المقيّمة فعلياً (${evaluatedPrepCount} من ${totalPrepColumns}) — التقييمات العامة غير مكتملة ومستبعدة من المتوسط`;
   } else if (generalPercentage !== null) {
     overallPercentage = generalPercentage;
-    formulaExplanation = `محسوب من التقييمات العامة الشهرية المقيّمة فعلياً (${evaluatedCriteriaCount} من ${totalCriteriaCount}) — لا توجد تحضيرات مقيّمة بعد`;
+    formulaExplanation = usedDirectGeneral
+      ? 'محسوب من التقييم العام المباشر — لا توجد تحضيرات مقيّمة بعد'
+      : `محسوب من التقييمات العامة الشهرية المقيّمة فعلياً (${evaluatedCriteriaCount} من ${totalCriteriaCount}) — لا توجد تحضيرات مقيّمة بعد`;
   } else {
     overallPercentage = null;
     formulaExplanation = 'لم يتم تسجيل أي تقييم فعلي بعد (لا تُحسب الخانات الفارغة صفراً)';
   }
 
-  const overallVerbal = resolveVerbalLevelForPercentage(overallPercentage, scale);
+  const overallVerbal = usedManualOverall
+    ? { label: directManual.verbalLabel, colorTone: directManual.colorTone }
+    : resolveVerbalLevelForPercentage(overallPercentage, scale);
+
+  const isComplete =
+    evaluatedPrepCount === totalPrepColumns &&
+    (usedDirectGeneral || evaluatedCriteriaCount === totalCriteriaCount);
 
   return {
     evaluatedPrepCount,
@@ -407,7 +613,7 @@ export function computeStudentDailyEvaluationMetrics(params: {
     prepPercentage,
     prepVerbalLabel: prepVerbal.label,
     prepColorTone: prepVerbal.colorTone,
-    evaluatedCriteriaCount,
+    evaluatedCriteriaCount: usedDirectGeneral ? totalCriteriaCount : evaluatedCriteriaCount,
     totalCriteriaCount,
     generalPercentage,
     generalVerbalLabel: generalVerbal.label,
@@ -416,6 +622,9 @@ export function computeStudentDailyEvaluationMetrics(params: {
     overallVerbalLabel: overallVerbal.label,
     overallColorTone: overallVerbal.colorTone,
     formulaExplanation,
+    usedDirectGeneral,
+    usedManualOverall,
+    isComplete,
   };
 }
 
