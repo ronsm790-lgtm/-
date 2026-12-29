@@ -23,6 +23,7 @@ export type GradesSubSectionKey =
   | 'control'
   | 'grades'
   | 'daily_evaluation'
+  | 'monthly_calc'
   | 'group_results'
   | 'objections';
 
@@ -388,6 +389,12 @@ export function resolveAdminNavigationTarget(
     case 'daily_evaluation':
     case 'grades:daily_evaluation':
       return trySection({ section: 'grades', gradesSub: 'daily_evaluation' });
+    case 'monthly_calc':
+    case 'grades:monthly_calc':
+      return trySection({
+        section: 'grades',
+        gradesSub: admin.role === 'teacher' ? 'monthly_calc' : 'grades',
+      });
     case 'control':
     case 'grades:control':
       return trySection({

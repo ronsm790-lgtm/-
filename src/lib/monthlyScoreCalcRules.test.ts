@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  computeMonthlyScoreRows,
+  findMatchingMonthlyExam,
+  resolveMonthlyExamSlot,
+} from './monthlyScoreCalcRules.ts';
+import { computeEffortCalculations } from './gradeRules.ts';
+import type { Exam, GradeRecord, Student, Subject } from '../types/school.ts';
+
+function makeExam(id: number, name: string, displayOrder: number): Exam {
+  return {
+    id,
+    academicYearId: 1,
+    name,
+    displayOrder,
+    isActive: true,
+    academicYear: '2026-2027',
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function makeStudent(id: number): Student {
+  return {
+    id,
+    academicYearId: 1,
+    fullName: `طالب ${id}`,
+    inquiryCode: `1000${id}`,
+    classId: 1,
+    sectionId: 1,
+    isActive: true,
+    notes: '',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function makeSubject(id: number, name: string, maxScore = 100): Subject {
+  return {
+    id,
+    academicYearId: 1,
+    name,
+    maxScore,
+    displayOrder: id,
+    classId: 1,
+    sectionId: null,
+    isActive: true,
+  };
+}
+
+function makeGrade(
+  id: number,
+  studentId: number,
+  subjectId: number,
+  examId: number,
+  score: number
+): GradeRecord {
+  return {
+    id,
+    academicYearId: 1,
+    studentId,
+    subjectId,
+    examId,
+    score,
+    status: 'draft',
+    notes: '',
+    updatedBy: 'teacher1',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    publishedAt: null,
+  };
+}
+
+test('resolveMonthlyExamSlot maps semester and month accurately', () => {
+  assert.equal(resolveMonthlyExamSlot('sem1', 'm1'), 'sem1Month1');
+  assert.equal(resolveMonthlyExamSlot('sem1', 'm2'), 'sem1Month2');
+  assert.equal(resolveMonthlyExamSlot('sem2', 'm1'), 'sem2Month1');
+  assert.equal(resolveMonthlyExamSlot('sem2', 'm2'), 'sem2Month2');
+});
+
+test('findMatchingMonthlyExam locates Iraqi monthly exams', () => {
+  const exams: Exam[] = [
+    makeExam(1, 'الشهر الأول (الفصل الأول)', 1),
+    makeExam(2, 'الشهر الثاني (الفصل الأول)', 2),
+    makeExam(3, 'الشهر الأول (الفصل الثاني)', 3),
+    makeExam(4, 'نصف السنة', 4),
+  ];
+  assert.equal(findMatchingMonthlyExam(exams, 'sem1', 'm1')?.id, 1);
+  assert.equal(findMatchingMonthlyExam(exams, 'sem1', 'm2')?.id, 2);
+  assert.equal(findMatchingMonthlyExam(exams, 'sem2', 'm1')?.id, 3);
+  assert.equal(findMatchingMonthlyExam(exams, 'sem2', 'm2'), null);
+});
+
+test('computeMonthlyScoreRows averages daily and exam scores using Iraqi half-up rounding', () => {
+  const { results, summary } = computeMonthlyScoreRows({
+    mode: 'average_with_daily',
+    maxScore: 100,
+    rows: [
+      {
+        studentId: 1,
+        fullName: 'طالب 1',
+        inquiryCode: '1001',
+        sectionName: 'أ',
+        dailyEvalPercentage: 80,
+        examScore: 80,
+      },
+      {
+        studentId: 2,
+        fullName: 'طالب 2',
+        inquiryCode: '1002',
+        sectionName: 'أ',
+        dailyEvalPercentage: 75,
+        examScore: 84,
+      },
+    ],
+  });
+
+  assert.equal(results[0].finalScore, 80);
+  assert.equal(results[0].delta, 0);
+  assert.equal(results[0].status, 'averaged');
+  assert.equal(results[0].canApply, true);
+
+  // (75 + 84) / 2 = 79.5 -> 80 via Iraqi half-up
+  assert.equal(results[1].finalScore, 80);
+  assert.equal(results[1].delta, -4);
+  assert.equal(results[1].status, 'averaged');
+  assert.equal(summary.averagedCount, 2);
+  assert.equal(summary.changedCount, 1);
+});
+
+test('computeMonthlyScoreRows scales daily percentage when maxScore is not 100', () => {
+  const { results } = computeMonthlyScoreRows({
+    mode: 'average_with_daily',
+    maxScore: 50,
+    rows: [
+      {
+        studentId: 1,
+        fullName: 'طالب 1',
+        inquiryCode: '1001',
+        sectionName: 'أ',
+        dailyEvalPercentage: 80, // 40 / 50
+        examScore: 40,
+      },
+    ],
+  });
+  assert.equal(results[0].dailyScoreScaled, 40);
+  assert.equal(results[0].finalScore, 40);
+  assert.equal(results[0].status, 'averaged');
+});
+
+test('computeMonthlyScoreRows keeps exam_only mode untouched and never treats missing daily as 0', () => {
+  const examOnly = computeMonthlyScoreRows({
+    mode: 'exam_only',
+    maxScore: 100,
+    rows: [
+      {
+        studentId: 1,
+        fullName: 'طالب 1',
+        inquiryCode: '1001',
+        sectionName: 'أ',
+        dailyEvalPercentage: 95,
+        examScore: 70,
+      },
+    ],
+  });
+  assert.equal(examOnly.results[0].finalScore, 70);
+  assert.equal(examOnly.results[0].canApply, false);
+  assert.equal(examOnly.results[0].status, 'exam_only');
+
+  const missingData = computeMonthlyScoreRows({
+    mode: 'average_with_daily',
+    maxScore: 100,
+    rows: [
+      {
+        studentId: 2,
+        fullName: 'دون يومي',
+        inquiryCode: '1002',
+        sectionName: 'أ',
+        dailyEvalPercentage: null,
+        examScore: 72,
+      },
+      {
+        studentId: 3,
+        fullName: 'دون امتحان',
+        inquiryCode: '1003',
+        sectionName: 'أ',
+        dailyEvalPercentage: 90,
+        examScore: null,
+      },
+    ],
+  });
+  assert.equal(missingData.results[0].finalScore, 72);
+  assert.equal(missingData.results[0].status, 'exam_only_no_daily');
+  assert.equal(missingData.results[0].canApply, false);
+
+  assert.equal(missingData.results[1].finalScore, null);
+  assert.equal(missingData.results[1].status, 'missing_exam');
+  assert.equal(missingData.results[1].canApply, false);
+});
+
+test('computeEffortCalculations with bothTerms updates only sem1Average and sem2Average', () => {
+  const exams: Exam[] = [
+    makeExam(1, 'الشهر الأول (الفصل الأول)', 1),
+    makeExam(2, 'الشهر الثاني (الفصل الأول)', 2),
+    makeExam(3, 'سعي الفصل الأول', 3),
+    makeExam(4, 'نصف السنة', 4),
+    makeExam(5, 'الشهر الأول (الفصل الثاني)', 5),
+    makeExam(6, 'الشهر الثاني (الفصل الثاني)', 6),
+    makeExam(7, 'سعي الفصل الثاني', 7),
+    makeExam(8, 'السعي السنوي', 8),
+    makeExam(9, 'الدرجة النهائية', 9),
+  ];
+
+  const result = computeEffortCalculations({
+    target: 'bothTerms',
+    exams,
+    students: [makeStudent(10)],
+    subjects: [makeSubject(100, 'رياضيات', 100)],
+    grades: [
+      makeGrade(1, 10, 100, 1, 80),
+      makeGrade(2, 10, 100, 2, 90),
+      makeGrade(3, 10, 100, 4, 70),
+      makeGrade(4, 10, 100, 5, 60),
+      makeGrade(5, 10, 100, 6, 80),
+    ],
+  });
+
+  const examIds = new Set(result.entries.map((u) => u.examId));
+  assert.deepEqual([...examIds].sort((a, b) => a - b), [3, 7]);
+  assert.equal(result.entries.find((u) => u.examId === 3)?.score, 85);
+  assert.equal(result.entries.find((u) => u.examId === 7)?.score, 70);
+  assert.equal(examIds.has(8), false);
+  assert.equal(examIds.has(9), false);
+});

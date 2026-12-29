@@ -3389,7 +3389,6 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
   }
 
   if (path === '/api/admin/grades/calculate-efforts' && method === 'POST') {
-    assertManager(admin);
     assertPerm(admin, 'manageGrades');
     const target = body.target || 'all';
     const classId = Number(body.classId);
@@ -3404,13 +3403,32 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const structure = await loadSchoolStructure();
     const yearObj = resolveYearFromStructure(structure, body.yearId);
     const clsObj = structure.classes.find((c) => c.id === classId);
+
+    if (admin.role === 'teacher') {
+      if (!yearObj.isCurrent) {
+        throw new ApiError('هذا العام الدراسي مؤرشف (للعرض فقط) ولا يمكن للأستاذ التعديل عليه.', 403);
+      }
+      if (target !== 'sem1Average' && target !== 'sem2Average' && target !== 'bothTerms') {
+        throw new ApiError('صلاحية المدرس تسمح بحساب سعي الفصل الأول والثاني فقط.', 403);
+      }
+      if (!subjectId) {
+        throw new ApiError('يرجى تحديد المادة المسندة إليك لحساب السعي.', 400);
+      }
+    }
+
     const students = (await listAllStudentsFromFirestore(structure)).filter(
       (s) =>
         s.academicYearId === yearObj.id &&
         s.isActive &&
         s.classId === classId &&
-        (!sectionId || s.sectionId === sectionId)
+        (!sectionId || s.sectionId === sectionId) &&
+        (admin.role !== 'teacher' ||
+          isTeacherAuthorizedForScope(admin.assignments ?? [], s.classId, s.sectionId, subjectId!))
     );
+    if (admin.role === 'teacher' && students.length === 0) {
+      throw new ApiError('ليس لديك صلاحية احتساب السعي لهذا الصف أو الشعبة أو المادة.', 403);
+    }
+
     const subjects = structure.subjects.filter(
       (sub) =>
         sub.academicYearId === yearObj.id &&

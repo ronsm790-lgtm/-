@@ -11,8 +11,6 @@ import {
   Sparkles,
   Trash2,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import type {
   DailyEvalColorTone,
@@ -200,45 +198,45 @@ interface SheetViewToolbarProps {
   onSearchQueryChange: (q: string) => void;
   filteredCount: number;
   totalCount: number;
+  showQuickFill?: boolean;
+  onToggleQuickFill?: () => void;
 }
 
 export function SheetViewControlsBar({
   readOnly,
   entryMode,
   onEntryModeChange,
-  matrixScale,
-  onMatrixScaleChange,
   isFullscreen,
   onToggleFullscreen,
   searchQuery,
   onSearchQueryChange,
   filteredCount,
   totalCount,
+  showQuickFill = false,
+  onToggleQuickFill,
 }: SheetViewToolbarProps) {
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
       {/* Search + Count */}
-      <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-sm">
+      <div className="flex items-center gap-2 flex-1 min-w-[180px] max-w-sm">
         <div className="relative flex-1">
           <Search className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
           <input
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchQueryChange(e.target.value)}
-            placeholder="بحث سريع باسم الطالب أو الهوية..."
-            aria-label="بحث سريع باسم الطالب أو الهوية"
-            className="w-full min-h-[36px] pr-8 pl-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+            placeholder="بحث باسم الطالب..."
+            aria-label="بحث باسم الطالب"
+            className="w-full min-h-[34px] pr-8 pl-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
           />
         </div>
         <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-          {filteredCount === totalCount
-            ? `${totalCount} طالب`
-            : `${filteredCount} من ${totalCount}`}
+          {filteredCount === totalCount ? `${totalCount}` : `${filteredCount}/${totalCount}`}
         </span>
       </div>
 
-      {/* Mode + Fit/Zoom + Fullscreen Controls */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Mode + Quick Fill Toggle + Fullscreen */}
+      <div className="flex flex-wrap items-center gap-1.5">
         {!readOnly && onEntryModeChange && (
           <div
             role="tablist"
@@ -250,87 +248,65 @@ export function SheetViewControlsBar({
               role="tab"
               aria-selected={entryMode === 'table'}
               onClick={() => onEntryModeChange('table')}
-              className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 entryMode === 'table'
                   ? 'bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A]'
               }`}
             >
               <Layers className="w-3.5 h-3.5 text-[#C59B27]" />
-              <span>جدول السجل</span>
+              <span>جدول</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={entryMode === 'focus'}
               onClick={() => onEntryModeChange('focus')}
-              className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 entryMode === 'focus'
                   ? 'bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A]'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 text-[#C59B27]" />
-              <span>إدخال سريع (طالب بطالب)</span>
+              <span>طالب بطالب</span>
             </button>
           </div>
         )}
 
-        {(readOnly || entryMode === 'table') && (
-          <div
-            role="group"
-            aria-label="حجم عرض السجل"
-            className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+        {!readOnly && entryMode === 'table' && onToggleQuickFill && (
+          <button
+            type="button"
+            aria-pressed={showQuickFill}
+            onClick={onToggleQuickFill}
+            className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              showQuickFill
+                ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                : 'bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border-slate-300 dark:border-slate-600 text-[#0B1F3A] dark:text-slate-100'
+            }`}
           >
-            <button
-              type="button"
-              aria-pressed={matrixScale === 'fit'}
-              onClick={() => onMatrixScaleChange('fit')}
-              className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                matrixScale === 'fit'
-                  ? 'bg-[#0B1F3A] text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A]'
-              }`}
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-              <span>بحجم الشاشة</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={matrixScale === 'expanded'}
-              onClick={() => onMatrixScaleChange('expanded')}
-              className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                matrixScale === 'expanded'
-                  ? 'bg-[#0B1F3A] text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A]'
-              }`}
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-              <span>تكبير للإدخال</span>
-            </button>
-          </div>
+            <Sparkles className="w-3.5 h-3.5 text-[#C59B27]" />
+            <span>تعبئة سريعة</span>
+          </button>
         )}
 
         <button
           type="button"
           onClick={onToggleFullscreen}
-          className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+          title={isFullscreen ? 'إغلاق ملء الشاشة' : 'ملء الشاشة'}
+          aria-label={isFullscreen ? 'إغلاق ملء الشاشة' : 'ملء الشاشة'}
+          className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
             isFullscreen
               ? 'bg-[#0B1F3A] text-white border-[#C59B27]'
               : 'bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border-slate-300 dark:border-slate-600 text-[#0B1F3A] dark:text-slate-100'
           }`}
         >
           {isFullscreen ? (
-            <>
-              <Minimize2 className="w-3.5 h-3.5 text-[#C59B27]" />
-              <span>إغلاق ملء الشاشة</span>
-            </>
+            <Minimize2 className="w-3.5 h-3.5 text-[#C59B27]" />
           ) : (
-            <>
-              <Maximize2 className="w-3.5 h-3.5 text-[#C59B27]" />
-              <span>ملء الشاشة</span>
-            </>
+            <Maximize2 className="w-3.5 h-3.5 text-[#C59B27]" />
           )}
+          <span className="hidden sm:inline">{isFullscreen ? 'تصغير' : 'ملء الشاشة'}</span>
         </button>
       </div>
     </div>
@@ -434,19 +410,19 @@ export function EvaluationMatrixTable({
                 colSpan={Math.max(1, sheet.prepColumns.length)}
                 className="px-2 py-1.5 text-center font-extrabold border-l border-white/15 bg-[#122d52]"
               >
-                أولاً: التحضير ({sheet.prepColumns.length})
+                التحضير ({sheet.prepColumns.length})
               </th>
               <th
                 colSpan={criteria.length}
                 className="px-2 py-1.5 text-center font-extrabold border-l border-white/15 bg-[#173a66]"
               >
-                ثانياً: التقييمات العامة الشهرية
+                المعايير العامة
               </th>
               <th
-                colSpan={5}
+                colSpan={4}
                 className="px-2 py-1.5 text-center font-extrabold bg-[#0B1F3A]"
               >
-                النتيجة والتفاصيل
+                الخلاصة
               </th>
             </tr>
 
@@ -459,9 +435,7 @@ export function EvaluationMatrixTable({
                   className={`text-center font-extrabold border-l border-slate-200 dark:border-slate-700 ${
                     useTableFixed
                       ? 'px-1 py-1.5'
-                      : isFitMode
-                      ? 'px-1.5 py-1.5 min-w-[78px]'
-                      : 'px-1.5 py-2 min-w-[96px]'
+                      : 'px-1.5 py-1.5 min-w-[84px]'
                   }`}
                 >
                   <div className="flex items-center justify-center gap-1">
@@ -480,11 +454,7 @@ export function EvaluationMatrixTable({
                     )}
                   </div>
                   {col.topic && (
-                    <div
-                      className={`text-[10px] font-medium text-slate-500 truncate mx-auto ${
-                        isFitMode ? 'max-w-[74px]' : 'max-w-[92px]'
-                      }`}
-                    >
+                    <div className="text-[10px] font-medium text-slate-500 truncate mx-auto max-w-[78px]">
                       {col.topic}
                     </div>
                   )}
@@ -495,72 +465,27 @@ export function EvaluationMatrixTable({
                 <th
                   key={crit.id}
                   title={crit.label}
-                  className={`text-center font-extrabold border-l border-slate-200 dark:border-slate-700 ${
+                  className={`text-center font-extrabold border-l border-slate-200 dark:border-slate-700 bg-sky-50/60 dark:bg-slate-800/80 ${
                     useTableFixed
                       ? 'px-1 py-1.5'
-                      : isFitMode
-                      ? 'px-1.5 py-1.5 min-w-[74px]'
-                      : 'px-1.5 py-2 min-w-[92px]'
+                      : 'px-1.5 py-1.5 min-w-[78px]'
                   }`}
                 >
                   <span className="block truncate">{crit.label}</span>
                 </th>
               ))}
 
-              <th
-                className={`text-center font-extrabold border-l border-slate-200 dark:border-slate-700 ${
-                  useTableFixed
-                    ? 'w-[66px] lg:w-[6.5%] px-1 py-1.5'
-                    : isFitMode
-                    ? 'px-1.5 py-1.5 min-w-[72px]'
-                    : 'px-1.5 py-2 min-w-[82px]'
-                }`}
-              >
-                {isFitMode ? 'التحضير' : 'معدل التحضير'}
+              <th className="text-center font-extrabold border-l border-slate-200 dark:border-slate-700 px-1.5 py-1.5 min-w-[58px]">
+                تحضير %
               </th>
-              <th
-                className={`text-center font-extrabold border-l border-slate-200 dark:border-slate-700 ${
-                  useTableFixed
-                    ? 'w-[66px] lg:w-[6.5%] px-1 py-1.5'
-                    : isFitMode
-                    ? 'px-1.5 py-1.5 min-w-[72px]'
-                    : 'px-1.5 py-2 min-w-[82px]'
-                }`}
-              >
-                {isFitMode ? 'العامة' : 'معدل العامة'}
+              <th className="text-center font-extrabold border-l border-slate-200 dark:border-slate-700 px-1.5 py-1.5 min-w-[58px]">
+                عامة %
               </th>
-              <th
-                className={`text-center font-extrabold border-l border-slate-200 dark:border-slate-700 ${
-                  useTableFixed
-                    ? 'w-[74px] lg:w-[7.5%] px-1 py-1.5'
-                    : isFitMode
-                    ? 'px-1.5 py-1.5 min-w-[82px]'
-                    : 'px-1.5 py-2 min-w-[90px]'
-                }`}
-              >
-                {isFitMode ? 'النهائي' : 'التقييم النهائي'}
+              <th className="text-center font-extrabold border-l border-slate-200 dark:border-slate-700 px-1.5 py-1.5 min-w-[82px] bg-[#0B1F3A]/5 dark:bg-slate-900">
+                النهائي
               </th>
-              <th
-                className={`text-center font-extrabold border-l border-slate-200 dark:border-slate-700 ${
-                  useTableFixed
-                    ? 'w-[50px] lg:w-[5.2%] px-1 py-1.5'
-                    : isFitMode
-                    ? 'px-1.5 py-1.5 min-w-[60px]'
-                    : 'px-1.5 py-2 min-w-[74px]'
-                }`}
-              >
-                ملاحظة
-              </th>
-              <th
-                className={`text-center font-extrabold ${
-                  useTableFixed
-                    ? 'w-[50px] lg:w-[5.2%] px-1 py-1.5'
-                    : isFitMode
-                    ? 'px-1.5 py-1.5 min-w-[56px]'
-                    : 'px-1.5 py-2 min-w-[64px]'
-                }`}
-              >
-                تقرير
+              <th className="text-center font-extrabold px-1.5 py-1.5 min-w-[70px]">
+                إجراءات
               </th>
             </tr>
           </thead>
@@ -573,29 +498,16 @@ export function EvaluationMatrixTable({
                   key={`${entry.id}__${entry.studentNationalId || entry.studentId || idx}`}
                   className="hover:bg-blue-50/40 dark:hover:bg-slate-800/50 transition-colors"
                 >
-                  <td
-                    className={`text-center text-[11px] font-bold text-slate-500 tabular-nums border-l border-slate-200 dark:border-slate-800 ${
-                      isFitMode ? 'px-1 py-1.5' : 'px-2.5 py-2.5'
-                    }`}
-                  >
+                  <td className="text-center text-[11px] font-bold text-slate-500 tabular-nums border-l border-slate-200 dark:border-slate-800 px-1 py-2">
                     {idx + 1}
                   </td>
 
                   <td
-                    className={`sticky right-0 z-10 bg-white dark:bg-slate-900 text-right border-l border-slate-200 dark:border-slate-800 shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)] ${
-                      isFitMode ? 'px-2 py-1.5' : 'px-3 py-2.5'
-                    }`}
+                    title={`${entry.studentFullName} (${entry.studentNationalId})`}
+                    className="sticky right-0 z-10 bg-white dark:bg-slate-900 text-right border-l border-slate-200 dark:border-slate-800 shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)] px-2.5 py-2"
                   >
-                    <div
-                      title={entry.studentFullName}
-                      className={`font-bold text-[#0B1F3A] dark:text-white leading-snug ${
-                        isFitMode ? 'text-[11px] truncate' : 'text-xs sm:text-sm'
-                      }`}
-                    >
+                    <div className="font-bold text-[#0B1F3A] dark:text-white leading-snug text-xs truncate">
                       {entry.studentFullName}
-                    </div>
-                    <div className="text-[10px] font-mono text-slate-500 tabular-nums truncate">
-                      {entry.studentNationalId}
                     </div>
                   </td>
 
@@ -733,164 +645,79 @@ export function EvaluationMatrixTable({
                     );
                   })}
 
-                  {/* Prep Summary */}
-                  <td
-                    className={`text-center border-l border-slate-200 dark:border-slate-800 ${
-                      isFitMode ? 'px-1 py-1' : 'px-2.5 py-2'
-                    }`}
-                  >
+                  {/* Prep % */}
+                  <td className="text-center border-l border-slate-200 dark:border-slate-800 px-1.5 py-1.5">
                     {metrics.prepPercentage !== null ? (
-                      <div className="space-y-0.5">
-                        <div
-                          className={`font-extrabold tabular-nums text-[#0B1F3A] dark:text-white ${
-                            isFitMode ? 'text-[11px]' : 'text-xs'
-                          }`}
-                        >
-                          {metrics.prepPercentage}%
-                        </div>
-                        <span
-                          className={`inline-block rounded border font-bold ${
-                            isFitMode ? 'px-1 py-0 text-[9px]' : 'px-1.5 py-0.5 text-[10px]'
-                          } ${TONE_BADGE_CLASSES[metrics.prepColorTone]}`}
-                        >
-                          {metrics.prepVerbalLabel}
-                        </span>
-                      </div>
-                    ) : (
                       <span
-                        title={UNRATED_DAILY_EVAL_LABEL}
-                        className="text-[10px] text-slate-400"
+                        title={metrics.prepVerbalLabel}
+                        className="text-xs font-extrabold tabular-nums text-[#0B1F3A] dark:text-white"
                       >
-                        {isFitMode ? '—' : UNRATED_DAILY_EVAL_LABEL}
+                        {metrics.prepPercentage}%
                       </span>
+                    ) : (
+                      <span className="text-[11px] text-slate-300">—</span>
                     )}
                   </td>
 
-                  {/* General Summary */}
-                  <td
-                    className={`text-center border-l border-slate-200 dark:border-slate-800 ${
-                      isFitMode ? 'px-1 py-1' : 'px-2.5 py-2'
-                    }`}
-                  >
+                  {/* General % */}
+                  <td className="text-center border-l border-slate-200 dark:border-slate-800 px-1.5 py-1.5">
                     {metrics.generalPercentage !== null ? (
-                      <div className="space-y-0.5">
-                        <div
-                          className={`font-extrabold tabular-nums text-[#0B1F3A] dark:text-white ${
-                            isFitMode ? 'text-[11px]' : 'text-xs'
-                          }`}
-                        >
-                          {metrics.generalPercentage}%
-                        </div>
-                        <span
-                          className={`inline-block rounded border font-bold ${
-                            isFitMode ? 'px-1 py-0 text-[9px]' : 'px-1.5 py-0.5 text-[10px]'
-                          } ${TONE_BADGE_CLASSES[metrics.generalColorTone]}`}
-                        >
-                          {metrics.generalVerbalLabel}
-                        </span>
-                      </div>
-                    ) : (
                       <span
-                        title={UNRATED_DAILY_EVAL_LABEL}
-                        className="text-[10px] text-slate-400"
+                        title={metrics.generalVerbalLabel}
+                        className="text-xs font-extrabold tabular-nums text-[#0B1F3A] dark:text-white"
                       >
-                        {isFitMode ? '—' : UNRATED_DAILY_EVAL_LABEL}
+                        {metrics.generalPercentage}%
                       </span>
+                    ) : (
+                      <span className="text-[11px] text-slate-300">—</span>
                     )}
                   </td>
 
                   {/* Final Overall Summary */}
-                  <td
-                    className={`text-center border-l border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 ${
-                      isFitMode ? 'px-1 py-1' : 'px-2.5 py-2'
-                    }`}
-                  >
+                  <td className="text-center border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-1.5 py-1.5">
                     {metrics.overallPercentage !== null ? (
-                      <div className="space-y-0.5">
-                        <div
-                          className={`font-extrabold tabular-nums text-[#0B1F3A] dark:text-[#f2d06b] ${
-                            isFitMode ? 'text-xs' : 'text-sm'
+                      <span
+                        className={`inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-extrabold tabular-nums whitespace-nowrap ${TONE_BADGE_CLASSES[metrics.overallColorTone]}`}
+                      >
+                        <span>{metrics.overallPercentage}%</span>
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-slate-300">—</span>
+                    )}
+                  </td>
+
+                  {/* Merged Compact Actions: Note + Report */}
+                  <td className="text-center px-1.5 py-1.5">
+                    <div className="inline-flex items-center justify-center gap-1">
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          aria-label={
+                            entry.teacherNote
+                              ? `تعديل ملاحظة ${entry.studentFullName}`
+                              : `إضافة ملاحظة للطالب ${entry.studentFullName}`
+                          }
+                          title={entry.teacherNote ? entry.teacherNote : 'إضافة ملاحظة'}
+                          onClick={() => onEditNote?.(entry)}
+                          className={`min-h-[28px] w-[28px] inline-flex items-center justify-center rounded-md cursor-pointer ${
+                            entry.teacherNote
+                              ? 'bg-amber-50 border border-amber-300 text-amber-800'
+                              : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                           }`}
                         >
-                          {metrics.overallPercentage}%
-                        </div>
-                        <span
-                          className={`inline-block rounded border font-extrabold ${
-                            isFitMode ? 'px-1 py-0 text-[9px]' : 'px-2 py-0.5 text-[11px]'
-                          } ${TONE_BADGE_CLASSES[metrics.overallColorTone]}`}
-                        >
-                          {metrics.overallVerbalLabel}
-                        </span>
-                      </div>
-                    ) : (
-                      <span
-                        title={UNRATED_DAILY_EVAL_LABEL}
-                        className="text-[10px] text-slate-400"
-                      >
-                        {isFitMode ? '—' : UNRATED_DAILY_EVAL_LABEL}
-                      </span>
-                    )}
-                  </td>
-
-                  {/* Teacher Note */}
-                  <td
-                    className={`text-center border-l border-slate-200 dark:border-slate-800 ${
-                      isFitMode ? 'px-0.5 py-1' : 'px-2 py-2'
-                    }`}
-                  >
-                    {readOnly ? (
-                      entry.teacherNote ? (
-                        <span
-                          title={entry.teacherNote}
-                          className="text-[10px] text-slate-700 dark:text-slate-300 line-clamp-2 max-w-[120px] mx-auto"
-                        >
-                          {entry.teacherNote}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">—</span>
-                      )
-                    ) : (
+                          <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        aria-label={
-                          entry.teacherNote
-                            ? `تعديل ملاحظة ${entry.studentFullName}`
-                            : `إضافة ملاحظة للطالب ${entry.studentFullName}`
-                        }
-                        title={entry.teacherNote ? entry.teacherNote : 'إضافة ملاحظة'}
-                        onClick={() => onEditNote?.(entry)}
-                        className={`inline-flex items-center justify-center gap-1 rounded-lg font-bold cursor-pointer ${
-                          isFitMode
-                            ? 'min-h-[30px] px-1.5 py-1 text-[10px]'
-                            : 'min-h-[34px] px-2.5 py-1 text-[11px]'
-                        } ${
-                          entry.teacherNote
-                            ? 'bg-amber-50 border border-amber-300 text-amber-900'
-                            : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                        }`}
+                        aria-label={`عرض تقرير ${entry.studentFullName}`}
+                        title={`عرض تقرير ${entry.studentFullName}`}
+                        onClick={() => onViewStudentReport(entry, metrics)}
+                        className="min-h-[28px] w-[28px] inline-flex items-center justify-center rounded-md bg-[#0B1F3A]/8 hover:bg-[#0B1F3A]/15 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-white cursor-pointer"
                       >
-                        <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
-                        {!isFitMode && <span>{entry.teacherNote ? 'تعديل' : 'إضافة'}</span>}
+                        <FileText className="w-3.5 h-3.5 text-[#C59B27] shrink-0" />
                       </button>
-                    )}
-                  </td>
-
-                  {/* Student Detailed Report */}
-                  <td className={`text-center ${isFitMode ? 'px-0.5 py-1' : 'px-2 py-2'}`}>
-                    <button
-                      type="button"
-                      aria-label={`عرض تقرير ${entry.studentFullName}`}
-                      title={`عرض تقرير ${entry.studentFullName}`}
-                      onClick={() => onViewStudentReport(entry, metrics)}
-                      className={`inline-flex items-center justify-center gap-1 rounded-lg bg-[#0B1F3A]/5 hover:bg-[#0B1F3A]/10 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-white font-bold cursor-pointer ${
-                        isFitMode
-                          ? 'min-h-[30px] px-1.5 py-1 text-[10px]'
-                          : 'min-h-[34px] px-2.5 py-1 text-[11px]'
-                      }`}
-                    >
-                      <FileText className="w-3.5 h-3.5 text-[#C59B27] shrink-0" />
-                      {!isFitMode && <span>عرض</span>}
-                    </button>
+                    </div>
                   </td>
                 </tr>
               );

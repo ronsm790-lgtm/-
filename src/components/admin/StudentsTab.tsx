@@ -707,6 +707,20 @@ export function StudentsTab({
         : 'grid-cols-2 sm:grid-cols-4';
 
   const selectedClassTheme = getClassColorTheme(selectedClassObj?.name || '');
+  const canViewAuditOverrides = actorRole === 'owner' || actorRole === 'supervisor';
+  const actionButtonCount = (canManage ? 3 : 0) + (canViewAuditOverrides ? 1 : 0) + 2;
+  const actionGridClass =
+    actionButtonCount >= 6
+      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'
+      : actionButtonCount === 5
+        ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+        : actionButtonCount === 4
+          ? 'grid-cols-2 lg:grid-cols-4'
+          : actionButtonCount === 3
+            ? 'grid-cols-3'
+            : 'grid-cols-2';
+  const uniformActionBtnBase =
+    'w-full h-[36px] inline-flex items-center justify-center gap-1.5 px-2 text-[11px] sm:text-xs font-bold rounded-lg border cursor-pointer transition-colors whitespace-nowrap disabled:opacity-50 min-w-0';
 
   return (
     <div className="space-y-3 print:space-y-0">
@@ -732,20 +746,20 @@ export function StudentsTab({
                   setFilterClassId(String(c.id));
                   setFilterSectionId('');
                 }}
-                className={`min-h-[38px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 rounded-xl border text-center transition-all cursor-pointer flex items-center justify-center gap-1.5 min-w-0 ${
+                className={`min-h-[46px] sm:min-h-[42px] px-1.5 sm:px-3 py-1.5 rounded-xl border text-center transition-all cursor-pointer flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 min-w-0 ${
                   active
                     ? 'bg-[#0B1F3A] text-white border-[#0B1F3A] ring-1 ring-[#C59B27]/60 shadow-xs'
                     : `${theme.badgeBg} ${theme.badgeText} ${theme.badgeBorder} hover:brightness-95 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200`
                 }`}
               >
-                <span className="text-[11px] sm:text-xs font-extrabold truncate leading-tight">
+                <span className="text-[11px] sm:text-xs font-extrabold leading-snug max-w-full truncate">
                   {c.name}
                 </span>
                 <span
-                  className={`min-w-[20px] h-[18px] px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 leading-none ${
+                  className={`min-w-[24px] h-[17px] px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 leading-none ${
                     active
                       ? 'bg-[#C59B27] text-[#0B1F3A]'
-                      : 'bg-white/80 dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-200'
+                      : 'bg-white/85 dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-200'
                   }`}
                 >
                   {cnt}
@@ -756,22 +770,22 @@ export function StudentsTab({
         </div>
       )}
 
-      {/* Selected Class Card — Compact Filters, Search, and Horizontal Actions */}
+      {/* Selected Class Card — Compact Filters, Search, and Uniform Actions Grid */}
       <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-3.5 space-y-2.5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <SectionIconBadge icon={UsersRound} tone="navy" size="sm" />
-            <div className="min-w-0">
-              <h3 className="font-display text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate leading-tight">
+            <div className="min-w-0 space-y-0.5">
+              <h3 className="font-display text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-white leading-normal">
                 {selectedClassObj ? `طلبة ${selectedClassObj.name}` : 'دليل وسجلات الطلبة'}
               </h3>
-              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums leading-tight">
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 tabular-nums leading-normal">
                 إجمالي الصف: {selectedClassObj ? classCounts.get(selectedClassObj.id) ?? 0 : visibleStudents.length} طالب · مرتبون أبجدياً
               </p>
             </div>
           </div>
           <span
-            className={`px-2 py-0.5 rounded-md border text-[11px] font-bold tabular-nums shrink-0 ${selectedClassTheme.badgeBg} ${selectedClassTheme.badgeText} ${selectedClassTheme.badgeBorder}`}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold tabular-nums shrink-0 leading-none ${selectedClassTheme.badgeBg} ${selectedClassTheme.badgeText} ${selectedClassTheme.badgeBorder}`}
           >
             المطابقون: {filtered.length}
           </span>
@@ -783,7 +797,7 @@ export function StudentsTab({
             aria-label="تصفية حسب الشعبة"
             value={filterSectionId}
             onChange={(e) => setFilterSectionId(e.target.value)}
-            className="min-h-[36px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 sm:min-w-[135px] focus:border-[#1E4E8C] focus:outline-none"
+            className="min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 sm:min-w-[135px] focus:border-[#1E4E8C] focus:outline-none"
           >
             <option value="">كل الشعب</option>
             {selectedClassSections.map((s) => (
@@ -797,7 +811,7 @@ export function StudentsTab({
             aria-label="حالة ربط Google"
             value={googleFilter}
             onChange={(e) => setGoogleFilter(e.target.value as 'all' | 'linked' | 'unlinked')}
-            className="min-h-[36px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 sm:min-w-[130px] focus:border-[#1E4E8C] focus:outline-none"
+            className="min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 sm:min-w-[130px] focus:border-[#1E4E8C] focus:outline-none"
           >
             <option value="all">كل حالات الربط</option>
             <option value="linked">مرتبط بحساب Google</option>
@@ -811,35 +825,35 @@ export function StudentsTab({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="بحث بالاسم، الهوية الوطنية، أو واتساب..."
-              className="min-h-[36px] w-full pr-8 pl-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C] focus:outline-none"
+              className="min-h-[38px] w-full pr-8 pl-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C] focus:outline-none"
             />
           </div>
         </div>
 
-        {/* Compact Horizontal Action Buttons */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+        {/* Uniform Symmetrical Action Buttons Grid */}
+        <div className={`grid ${actionGridClass} gap-2 pt-1 border-t border-slate-100 dark:border-slate-800`}>
           {canManage && (
             <>
               <button
                 type="button"
                 onClick={openCreate}
-                className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap"
+                className={`${uniformActionBtnBase} bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white border-[#0B1F3A]`}
               >
                 <Plus className="w-3.5 h-3.5 text-[#C59B27] shrink-0" />
-                <span>إضافة طالب</span>
+                <span className="truncate">إضافة طالب</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowImportPanel((v) => !v)}
-                className={`min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 border text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${
+                className={`${uniformActionBtnBase} ${
                   showImportPanel
                     ? 'bg-[#1E4E8C] text-white border-[#1E4E8C]'
                     : 'bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-100 border-slate-300 dark:border-slate-700'
                 }`}
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
-                <span>{showImportPanel ? 'إغلاق الاستيراد' : 'استيراد Excel'}</span>
+                <span className="truncate">{showImportPanel ? 'إغلاق الاستيراد' : 'استيراد Excel'}</span>
               </button>
             </>
           )}
@@ -848,10 +862,10 @@ export function StudentsTab({
             type="button"
             disabled={exporting}
             onClick={() => void handleExportExcel()}
-            className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap"
+            className={`${uniformActionBtnBase} bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200`}
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <span>{exporting ? 'جاري التصدير...' : 'تصدير Excel'}</span>
+            <span className="truncate">{exporting ? 'جاري التصدير...' : 'تصدير Excel'}</span>
           </button>
 
           {canManage && (
@@ -859,35 +873,35 @@ export function StudentsTab({
               type="button"
               disabled={downloadingTpl}
               onClick={() => void handleDownloadStudentTemplate()}
-              className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap"
+              className={`${uniformActionBtnBase} bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-300 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100`}
             >
               <Download className="w-3.5 h-3.5 text-[#1E4E8C] dark:text-[#C59B27] shrink-0" />
-              <span>{downloadingTpl ? 'جاري التنزيل...' : 'القالب'}</span>
+              <span className="truncate">{downloadingTpl ? 'جاري التنزيل...' : 'قالب Excel'}</span>
             </button>
           )}
 
-          {(actorRole === 'owner' || actorRole === 'supervisor') && (
+          {canViewAuditOverrides && (
             <button
               type="button"
               onClick={() => setShowAuditModal(true)}
-              className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap"
+              className={`${uniformActionBtnBase} bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-300 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100`}
             >
               <History className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
-              <span>سجل التجاوزات</span>
+              <span className="truncate">سجل التجاوزات</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setShowStudentsList((v) => !v)}
-            className="min-h-[32px] sm:min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] sm:text-xs font-bold rounded-lg cursor-pointer transition-colors whitespace-nowrap"
+            className={`${uniformActionBtnBase} bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200`}
           >
             {showStudentsList ? (
               <EyeOff className="w-3.5 h-3.5 shrink-0" />
             ) : (
               <Eye className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span>{showStudentsList ? 'إخفاء الجدول' : 'عرض الجدول'}</span>
+            <span className="truncate">{showStudentsList ? 'إخفاء الجدول' : 'عرض الجدول'}</span>
           </button>
         </div>
       </div>

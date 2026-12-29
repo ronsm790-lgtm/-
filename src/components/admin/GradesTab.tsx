@@ -302,10 +302,14 @@ export function GradesTab({
   const [batchTargetStatus, setBatchTargetStatus] = useState<'draft' | 'published'>('draft');
   const [downloadingTemplate, setDownloadingTemplate] = useState(false);
 
-  // Manager-only explicit Effort & Final Grade calculation
+  // Explicit Effort & Final Grade calculation (teachers: sem1/sem2 only)
   const [showEffortCalc, setShowEffortCalc] = useState(false);
-  const [calcTarget, setCalcTarget] = useState<EffortCalculationTarget>('all');
-  const [calcSubjectScope, setCalcSubjectScope] = useState<'all' | 'selected'>('all');
+  const [calcTarget, setCalcTarget] = useState<EffortCalculationTarget>(
+    isTeacher ? 'bothTerms' : 'all'
+  );
+  const [calcSubjectScope, setCalcSubjectScope] = useState<'all' | 'selected'>(
+    isTeacher ? 'selected' : 'all'
+  );
   const [calcRequirePublished, setCalcRequirePublished] = useState(false);
   const [calcTargetStatus, setCalcTargetStatus] = useState<'draft' | 'published'>('draft');
   const [calculating, setCalculating] = useState(false);
@@ -1240,7 +1244,19 @@ export function GradesTab({
   };
 
   const handleCalculateEfforts = async () => {
-    if (!classId || isTeacher) return;
+    if (!classId || !canEdit) return;
+    if (isTeacher && !subjectId) {
+      setFeedback({ type: 'error', message: 'يرجى اختيار المادة الدراسية أولاً.' });
+      return;
+    }
+    const safeTarget: EffortCalculationTarget = isTeacher
+      ? calcTarget === 'sem1Average' || calcTarget === 'sem2Average' || calcTarget === 'bothTerms'
+        ? calcTarget
+        : 'bothTerms'
+      : calcTarget;
+    const safeSubjectId =
+      isTeacher || calcSubjectScope === 'selected' ? Number(subjectId) : 'all';
+
     setFeedback(null);
     setCalculating(true);
     try {
@@ -1248,10 +1264,10 @@ export function GradesTab({
         method: 'POST',
         body: JSON.stringify({
           ...(selectedYearId ? { yearId: selectedYearId } : {}),
-          target: calcTarget,
+          target: safeTarget,
           classId: Number(classId),
           sectionId: effectiveSectionId === 'all' ? 'all' : Number(effectiveSectionId),
-          subjectId: calcSubjectScope === 'selected' && subjectId ? Number(subjectId) : 'all',
+          subjectId: safeSubjectId,
           requirePublishedComponents: calcRequirePublished,
           targetStatus: canPublish ? calcTargetStatus : 'draft',
         }),
@@ -1260,8 +1276,8 @@ export function GradesTab({
         type: 'success',
         message:
           res.calculatedCount > 0
-            ? `تم الاحتساب بأمر المدير لـ (${res.targetExamNames.join('، ')}): اعتُمد حساب ${res.calculatedCount} درجة، وتُركت ${res.skippedIncompleteCount} خانة غير مكتملة الدرجات دون حساب (${res.status === 'published' ? 'منشورة' : 'مسودة للمراجعة'}).`
-            : `لم يتم احتساب أي خانة لعدم اكتمال الدرجات المطلوبة في هذا النطاق (غير مكتمل: ${res.skippedIncompleteCount}).`,
+            ? `تم حساب ${res.targetExamNames.join('، ')}: ${res.calculatedCount} درجة (${res.status === 'published' ? 'منشورة' : 'مسودة'})، غير مكتمل: ${res.skippedIncompleteCount}.`
+            : `لا توجد درجات مكتملة للحساب في هذا النطاق (غير مكتمل: ${res.skippedIncompleteCount}).`,
       });
       if (res.calculatedCount > 0 && rowsRef.current.length > 0) {
         void emitStudentGradeNotifications({
@@ -1271,7 +1287,7 @@ export function GradesTab({
             studentNationalId: r.inquiryCode,
             studentName: r.fullName,
             subjectId: Number(subjectId) || 0,
-            subjectName: calcSubjectScope === 'selected' ? selectedSubjectObj?.name || 'المادة' : 'معدلات السعي',
+            subjectName: isTeacher || calcSubjectScope === 'selected' ? selectedSubjectObj?.name || 'المادة' : 'معدلات السعي',
             examId: Number(examId) || 0,
             examName: res.targetExamNames.join(' / ') || 'السعي',
             score: null,
@@ -1282,7 +1298,7 @@ export function GradesTab({
       await loadBatch(true);
       onChanged();
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'تعذر تنفيذ الاحتساب التلقائي للسعي.' });
+      setFeedback({ type: 'error', message: err?.message || 'تعذر تنفيذ حساب السعي.' });
     } finally {
       setCalculating(false);
     }
@@ -1928,49 +1944,44 @@ export function GradesTab({
   }
 
   return (
-    <div className="space-y-5">
-      {/* Teacher Scope Banner */}
-      {isTeacher && (
-        <div className="bg-[#0B1F3A] text-white rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <GraduationCap className="w-5 h-5 text-[#C59B27] shrink-0" />
-            <div className="text-xs sm:text-sm">
-              <span className="font-bold">نطاق الصلاحية التدريسية:</span> يمكنك رفع وتعديل درجات الأشهر وسعي الفصلين للمواد والصفوف الموكلة لك فقط.
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
+    <div className="space-y-3">
+      {/* Compact Teacher Assignments Strip */}
+      {isTeacher && assignments.length > 0 && (
+        <div className="bg-[#0B1F3A] text-white rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+          <GraduationCap className="w-4 h-4 text-[#C59B27] shrink-0" />
+          <div className="flex flex-wrap gap-1.5 min-w-0">
             {assignments.map((a, i) => (
               <span
                 key={i}
-                className="px-2.5 py-1 rounded bg-white/10 border border-white/15 text-xs font-semibold text-[#C59B27]"
+                className="px-2 py-0.5 rounded-md bg-white/10 border border-white/15 text-[11px] font-bold text-[#F6E29D]"
               >
-                {a.subjectName} — {a.className} ({a.sectionId === null ? 'كل الشعب' : `شعبة ${a.sectionName}`})
+                {a.subjectName} · {a.className} ({a.sectionId === null ? 'كل الشعب' : a.sectionName})
               </span>
             ))}
           </div>
         </div>
       )}
 
-      {/* Selection Bar with soft class accent indicator */}
-      <div className={`bg-white border rounded-xl p-4 space-y-3 ${classTheme.cardBorder}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Compact Selection Bar */}
+      <div className={`bg-white dark:bg-slate-900 border rounded-xl p-3 sm:p-3.5 space-y-2.5 ${classTheme.cardBorder}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md border text-xs font-extrabold ${classTheme.badgeBg} ${classTheme.badgeText} ${classTheme.badgeBorder}`}
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-extrabold ${classTheme.badgeBg} ${classTheme.badgeText} ${classTheme.badgeBorder}`}
             >
               <span>{selectedClassObj?.name || 'اختر الصف'}</span>
-              {selectedClassObj?.isMinisterial && <span>· سادس وزاري</span>}
+              {selectedClassObj?.isMinisterial && <span>· وزاري</span>}
             </span>
             {selectedSubjectObj && entryMode !== 'qual' && entryMode !== 'exemptions' && (
-              <span className="text-xs font-bold text-[#0B1F3A]">
-                {selectedSubjectObj.name} — {selectedExamObj?.name || ''}
+              <span className="text-xs font-bold text-[#0B1F3A] dark:text-slate-100 truncate">
+                {selectedSubjectObj.name}{selectedExamObj ? ` · ${selectedExamObj.name}` : ''}
               </span>
             )}
           </div>
           {autoSaveNote && entryMode === 'manual' && (
             <span
               role="status"
-              className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-md ${
+              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md ${
                 autoSaveStatus === 'offline'
                   ? 'bg-amber-100 text-amber-900'
                   : autoSaveStatus === 'error'
@@ -1980,23 +1991,23 @@ export function GradesTab({
                       : 'bg-emerald-50 text-emerald-800'
               }`}
             >
-              {autoSaveStatus === 'offline' && <CloudOff className="w-3.5 h-3.5" />}
+              {autoSaveStatus === 'offline' && <CloudOff className="w-3 h-3" />}
               <span>{autoSaveNote}</span>
             </span>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <div>
-            <label htmlFor="grades-class" className="block text-xs font-bold text-slate-600 mb-1">
-              الصف الدراسي
+            <label htmlFor="grades-class" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+              الصف
             </label>
             <div className="relative">
               <select
                 id="grades-class"
                 value={classId}
                 onChange={(e) => setClassId(e.target.value)}
-                className="w-full min-h-[44px] appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                className="w-full min-h-[38px] appearance-none pr-2.5 pl-7 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
               >
                 {allowedClasses.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -2004,33 +2015,33 @@ export function GradesTab({
                   </option>
                 ))}
               </select>
-              <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <ChevronDown aria-hidden="true" className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" />
             </div>
           </div>
 
           <div>
-            <label htmlFor="grades-subject" className="block text-xs font-bold text-slate-600 mb-1">
-              المادة الدراسية
+            <label htmlFor="grades-subject" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+              المادة
             </label>
             <div className="relative">
               <select
                 id="grades-subject"
                 value={subjectId}
                 onChange={(e) => setSubjectId(e.target.value)}
-                className="w-full min-h-[44px] appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                className="w-full min-h-[38px] appearance-none pr-2.5 pl-7 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
               >
                 {allowedSubjects.map((sub) => (
                   <option key={sub.id} value={sub.id}>
-                    {sub.name} (من {sub.maxScore})
+                    {sub.name} ({sub.maxScore})
                   </option>
                 ))}
               </select>
-              <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <ChevronDown aria-hidden="true" className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" />
             </div>
           </div>
 
           <div>
-            <label htmlFor="grades-section" className="block text-xs font-bold text-slate-600 mb-1">
+            <label htmlFor="grades-section" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
               الشعبة
             </label>
             <div className="relative">
@@ -2038,7 +2049,7 @@ export function GradesTab({
                 id="grades-section"
                 value={effectiveSectionId}
                 onChange={(e) => setSectionId(e.target.value)}
-                className="w-full min-h-[44px] appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                className="w-full min-h-[38px] appearance-none pr-2.5 pl-7 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
               >
                 {canViewAllSections && <option value="all">جميع الشعب</option>}
                 {filteredSections.map((s) => (
@@ -2047,20 +2058,20 @@ export function GradesTab({
                   </option>
                 ))}
               </select>
-              <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <ChevronDown aria-hidden="true" className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" />
             </div>
           </div>
 
           <div>
-            <label htmlFor="grades-exam" className="block text-xs font-bold text-slate-600 mb-1">
-              نوع الامتحان
+            <label htmlFor="grades-exam" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+              الامتحان
             </label>
             <div className="relative">
               <select
                 id="grades-exam"
                 value={examId}
                 onChange={(e) => setExamId(e.target.value)}
-                className="w-full min-h-[44px] appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                className="w-full min-h-[38px] appearance-none pr-2.5 pl-7 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
               >
                 {allowedExams.map((ex) => (
                   <option key={ex.id} value={ex.id}>
@@ -2068,37 +2079,37 @@ export function GradesTab({
                   </option>
                 ))}
               </select>
-              <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <ChevronDown aria-hidden="true" className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute left-2 top-1/2 -translate-y-1/2" />
             </div>
           </div>
         </div>
       </div>
 
-      {/* Mode Switch & Quick Actions Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+      {/* Mode Switch & Compact Actions Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
             <button
               type="button"
               onClick={() => setEntryMode('manual')}
-              className={`min-h-[40px] px-3.5 py-1.5 text-xs font-bold rounded-md cursor-pointer transition-colors ${
+              className={`min-h-[34px] px-3 py-1 text-xs font-bold rounded-md cursor-pointer transition-colors ${
                 entryMode === 'manual'
                   ? 'bg-[#0B1F3A] text-white'
-                  : 'text-slate-600 hover:text-[#0B1F3A]'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A]'
               }`}
             >
-              الإدخال اليدوي المرن
+              رصد يدوي
             </button>
             <button
               type="button"
               onClick={() => setEntryMode('batch')}
-              className={`min-h-[40px] px-3.5 py-1.5 text-xs font-bold rounded-md cursor-pointer transition-colors ${
+              className={`min-h-[34px] px-3 py-1 text-xs font-bold rounded-md cursor-pointer transition-colors ${
                 entryMode === 'batch'
                   ? 'bg-[#0B1F3A] text-white'
-                  : 'text-slate-600 hover:text-[#0B1F3A]'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-[#0B1F3A]'
               }`}
             >
-              الرفع والتصدير الجماعي (Excel)
+              استيراد وتصدير Excel
             </button>
             {!isTeacher && (
               <button
@@ -2245,14 +2256,18 @@ export function GradesTab({
                   icon: showStudentsTable ? EyeOff : Eye,
                   onClick: () => setShowStudentsTable((v) => !v),
                 },
-                ...(!isTeacher && canEdit
+                ...(canEdit
                   ? [
                       {
                         id: 'manual-effort-calc',
                         label: showEffortCalc
-                          ? 'إخفاء شريط احتساب السعي'
-                          : 'احتساب السعي والدرجة النهائية (بأمر المدير)',
-                        description: 'فصل أول / فصل ثاني / سعي سنوي / درجة نهائية',
+                          ? 'إخفاء حساب السعي'
+                          : isTeacher
+                            ? 'حساب سعي الفصلين'
+                            : 'احتساب السعي والدرجة النهائية',
+                        description: isTeacher
+                          ? 'الفصل الأول والفصل الثاني للمادة المختارة'
+                          : 'فصل أول / فصل ثاني / سعي سنوي / درجة نهائية',
                         icon: Calculator,
                         tone: 'primary' as const,
                         dividerBefore: true,
@@ -2330,62 +2345,84 @@ export function GradesTab({
         </div>
       )}
 
-      {/* Manager-Only Explicit Effort & Final Grade Calculation Bar */}
-      {!isTeacher && canEdit && showEffortCalc && (
+      {/* Effort & Final Grade Calculation Bar (Teachers: Sem 1 & Sem 2 only) */}
+      {canEdit && showEffortCalc && (
         <section
-          aria-label="احتساب السعي والدرجة النهائية بأمر المدير"
-          className="bg-slate-50 border border-[#1E4E8C]/30 rounded-xl p-4 space-y-3"
+          aria-label="حساب السعي"
+          className="bg-slate-50 dark:bg-slate-900 border border-[#1E4E8C]/30 rounded-xl p-3.5 space-y-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
-            <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+            <div className="flex items-center gap-2">
               <SectionIconBadge icon={Calculator} tone="blue" size="sm" />
-              <h4 className="font-display text-sm font-bold text-[#0B1F3A]">
-                احتساب السعي والدرجات المعتمدة بأمر المدير فقط
+              <h4 className="font-display text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-white">
+                {isTeacher ? 'حساب سعي الفصل الأول والثاني' : 'حساب السعي والدرجة النهائية'}
               </h4>
             </div>
-            <span className="text-[11px] font-semibold text-slate-600">
-              لا يُحسب السعي تلقائياً إلا بعد اكتمال درجات الأشهر المطلوبة وموافقة المدير.
-            </span>
+            {isTeacher && selectedSubjectObj && (
+              <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-[#1E4E8C] dark:text-[#F6E29D]">
+                {selectedSubjectObj.name}
+              </span>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 ${isTeacher ? (canPublish ? 'lg:grid-cols-3' : 'lg:grid-cols-2') : 'lg:grid-cols-4'} gap-2.5 items-end`}>
             <div>
-              <label htmlFor="calc-target" className="block text-[11px] font-bold text-slate-600 mb-1">
-                الحقل المطلوب احتسابه
+              <label htmlFor="calc-target" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                المطلوب حسابه
               </label>
               <select
                 id="calc-target"
-                value={calcTarget}
+                value={
+                  isTeacher &&
+                  calcTarget !== 'sem1Average' &&
+                  calcTarget !== 'sem2Average' &&
+                  calcTarget !== 'bothTerms'
+                    ? 'bothTerms'
+                    : calcTarget
+                }
                 onChange={(e) => setCalcTarget(e.target.value as EffortCalculationTarget)}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
+                className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
               >
-                <option value="all">حساب الكل للمكتمل (الفصلين + السنوي + النهائية)</option>
-                <option value="sem1Average">سعي الفصل الأول فقط</option>
-                <option value="sem2Average">سعي الفصل الثاني فقط</option>
-                <option value="annualEffort">السعي السنوي فقط</option>
-                <option value="finalGrade">الدرجة النهائية فقط</option>
+                {isTeacher ? (
+                  <>
+                    <option value="bothTerms">سعي الفصل الأول والثاني</option>
+                    <option value="sem1Average">سعي الفصل الأول فقط</option>
+                    <option value="sem2Average">سعي الفصل الثاني فقط</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="all">الكل (الفصلين + السنوي + النهائية)</option>
+                    <option value="bothTerms">سعي الفصل الأول والثاني فقط</option>
+                    <option value="sem1Average">سعي الفصل الأول فقط</option>
+                    <option value="sem2Average">سعي الفصل الثاني فقط</option>
+                    <option value="annualEffort">السعي السنوي فقط</option>
+                    <option value="finalGrade">الدرجة النهائية فقط</option>
+                  </>
+                )}
               </select>
             </div>
 
-            <div>
-              <label htmlFor="calc-subject-scope" className="block text-[11px] font-bold text-slate-600 mb-1">
-                نطاق المواد
-              </label>
-              <select
-                id="calc-subject-scope"
-                value={calcSubjectScope}
-                onChange={(e) => setCalcSubjectScope(e.target.value === 'selected' ? 'selected' : 'all')}
-                className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
-              >
-                <option value="all">كل المواد للصف المختار</option>
-                <option value="selected">المادة المختارة أعلاه فقط</option>
-              </select>
-            </div>
+            {!isTeacher && (
+              <div>
+                <label htmlFor="calc-subject-scope" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                  نطاق المواد
+                </label>
+                <select
+                  id="calc-subject-scope"
+                  value={calcSubjectScope}
+                  onChange={(e) => setCalcSubjectScope(e.target.value === 'selected' ? 'selected' : 'all')}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                >
+                  <option value="all">كل المواد للصف المختار</option>
+                  <option value="selected">المادة المختارة فقط</option>
+                </select>
+              </div>
+            )}
 
             {canPublish && (
               <div>
-                <label htmlFor="calc-status" className="block text-[11px] font-bold text-slate-600 mb-1">
-                  حالة الدرجات الناتجة
+                <label htmlFor="calc-status" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                  حالة النتيجة
                 </label>
                 <select
                   id="calc-status"
@@ -2393,31 +2430,31 @@ export function GradesTab({
                   onChange={(e) =>
                     setCalcTargetStatus(e.target.value === 'published' ? 'published' : 'draft')
                   }
-                  className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
                 >
-                  <option value="draft">حفظ كمسودة للمراجعة أولاً</option>
-                  <option value="published">اعتماد ونشر مباشر للطلبة</option>
+                  <option value="draft">مسودة للمراجعة</option>
+                  <option value="published">اعتماد ونشر مباشر</option>
                 </select>
               </div>
             )}
 
-            <div className="flex flex-col justify-end gap-2 pt-3 sm:pt-0">
-              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+            <div className="flex flex-col gap-1.5">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={calcRequirePublished}
                   onChange={(e) => setCalcRequirePublished(e.target.checked)}
                 />
-                <span>الاعتماد من الدرجات المنشورة فقط</span>
+                <span>الدرجات المنشورة فقط</span>
               </label>
               <button
                 type="button"
-                disabled={calculating || !classId}
+                disabled={calculating || !classId || (isTeacher && !subjectId)}
                 onClick={handleCalculateEfforts}
-                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+                className="min-h-[38px] w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
               >
                 <Calculator className="w-3.5 h-3.5 text-[#C59B27]" />
-                <span>{calculating ? 'جاري الاحتساب...' : 'تنفيذ الاحتساب والاعتماد'}</span>
+                <span>{calculating ? 'جاري الحساب...' : 'حساب السعي'}</span>
               </button>
             </div>
           </div>

@@ -6,7 +6,6 @@ import {
   ClipboardCheck,
   Eye,
   History,
-  Info,
   Lock,
   MessageSquareText,
   Plus,
@@ -16,7 +15,6 @@ import {
   Settings2,
   SlidersHorizontal,
   Trash2,
-  UserCheck,
   X,
 } from 'lucide-react';
 import type {
@@ -185,11 +183,12 @@ export function DailyEvaluationTab({
   const [busyAction, setBusyAction] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Display & Rapid Entry Controls (Default: fit-to-screen)
+  // Display & Rapid Entry Controls
   const [matrixScale, setMatrixScale] = useState<DailyEvalMatrixScale>('fit');
   const [entryMode, setEntryMode] = useState<DailyEvalEntryMode>('table');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [studentSearchQuery, setStudentSearchQuery] = useState('');
+  const [showQuickFill, setShowQuickFill] = useState(false);
 
   // Modals / Drawers
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -856,58 +855,50 @@ export function DailyEvaluationTab({
   }
 
   return (
-    <div className="space-y-4">
-      {/* Top Info + Guardrail Notice */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
-            <ClipboardCheck className="w-5 h-5" />
+    <div className="space-y-3">
+      {/* Compact Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-[#0B1F3A] text-[#C59B27] flex items-center justify-center shrink-0">
+            <ClipboardCheck className="w-4 h-4" />
           </div>
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="font-display text-base font-extrabold text-[#0B1F3A] dark:text-white">
-                نظام التقييم اليومي المتدرج
-              </h3>
-              {isAdminViewer && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                  <Lock className="w-3 h-3 text-[#C59B27]" />
-                  عرض إداري للمتابعة والتدقيق فقط (للقراءة فقط)
-                </span>
-              )}
-              {selectedYearLabel && (
-                <span className="px-2.5 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] font-bold text-[#1E4E8C] dark:text-blue-200">
-                  {selectedYearLabel}
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-              <Info className="w-3.5 h-3.5 text-[#C59B27] shrink-0" />
-              <span>
-                التقييم اليومي مستقل تماماً لمتابعة التحضير والالتزام، ولا يُحتسب صفراً للخانات غير المقيّمة ولا يتحول تلقائياً إلى درجات الامتحانات أو السعي.
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <h3 className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white leading-normal">
+              التقييم اليومي
+            </h3>
+            {isAdminViewer && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10.5px] font-bold text-slate-600 dark:text-slate-300">
+                <Lock className="w-3 h-3 text-[#C59B27]" />
+                للقراءة فقط
               </span>
-            </p>
+            )}
+            {selectedYearLabel && (
+              <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[10.5px] font-bold text-[#1E4E8C] dark:text-blue-200">
+                {selectedYearLabel}
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {isTeacher && !isTeacherReadOnly && (
             <button
               type="button"
               onClick={handleOpenSettingsModal}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
             >
-              <Settings2 className="w-4 h-4 text-[#C59B27]" />
-              <span>المقياس والمعايير والصيغة</span>
+              <Settings2 className="w-3.5 h-3.5 text-[#C59B27]" />
+              <span>الإعدادات</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => setShowAuditModal(true)}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
           >
-            <History className="w-4 h-4 text-[#1E4E8C] dark:text-[#C59B27]" />
-            <span>سجل التدقيق</span>
-            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-[10px] font-bold tabular-nums">
+            <History className="w-3.5 h-3.5 text-[#1E4E8C] dark:text-[#C59B27]" />
+            <span>السجل</span>
+            <span className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-[10px] font-bold tabular-nums leading-none">
               {activeSheetAuditLogs.length}
             </span>
           </button>
@@ -915,7 +906,7 @@ export function DailyEvaluationTab({
             type="button"
             disabled={syncing}
             onClick={() => void handleRefreshSync()}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer disabled:opacity-50"
+            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-[#1E4E8C] dark:text-[#C59B27] ${syncing ? 'animate-spin' : ''}`} />
             <span>تحديث</span>
@@ -966,17 +957,17 @@ export function DailyEvaluationTab({
             </div>
           ) : (
             <>
-              {/* Filter Bar */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              {/* Compact Filter Bar */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                 <div className="space-y-1">
-                  <label htmlFor="de-subject-select" className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200">
-                    المادة الدراسية
+                  <label htmlFor="de-subject-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                    المادة
                   </label>
                   <select
                     id="de-subject-select"
                     value={selectedSubjectId}
                     onChange={(e) => setSelectedSubjectId(Number(e.target.value))}
-                    className="w-full min-h-[40px] px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
                     {availableSubjects.map((sub) => (
                       <option key={sub.id} value={sub.id}>
@@ -987,14 +978,14 @@ export function DailyEvaluationTab({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="de-class-select" className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200">
+                  <label htmlFor="de-class-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
                     الصف
                   </label>
                   <select
                     id="de-class-select"
                     value={selectedClassId}
                     onChange={(e) => setSelectedClassId(Number(e.target.value))}
-                    className="w-full min-h-[40px] px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
                     {availableClassesForSubject.map((cls) => (
                       <option key={cls.id} value={cls.id}>
@@ -1005,14 +996,14 @@ export function DailyEvaluationTab({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="de-section-select" className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200">
+                  <label htmlFor="de-section-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
                     الشعبة
                   </label>
                   <select
                     id="de-section-select"
                     value={selectedSectionId}
                     onChange={(e) => setSelectedSectionId(Number(e.target.value))}
-                    className="w-full min-h-[40px] px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
                     {availableSectionsForScope.map((sec) => (
                       <option key={sec.id} value={sec.id}>
@@ -1023,29 +1014,29 @@ export function DailyEvaluationTab({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="de-semester-select" className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200">
-                    الفصل الدراسي
+                  <label htmlFor="de-semester-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                    الفصل
                   </label>
                   <select
                     id="de-semester-select"
                     value={selectedSemester}
                     onChange={(e) => setSelectedSemester(e.target.value as DailyEvalSemester)}
-                    className="w-full min-h-[40px] px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
                     <option value="sem1">{DAILY_EVAL_SEMESTER_LABELS.sem1}</option>
                     <option value="sem2">{DAILY_EVAL_SEMESTER_LABELS.sem2}</option>
                   </select>
                 </div>
 
-                <div className="space-y-1">
-                  <label htmlFor="de-month-select" className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200">
+                <div className="space-y-1 col-span-2 sm:col-span-1">
+                  <label htmlFor="de-month-select" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
                     الشهر
                   </label>
                   <select
                     id="de-month-select"
                     value={selectedMonth}
                     onChange={(e) => setSelectedMonth(e.target.value as DailyEvalMonth)}
-                    className="w-full min-h-[40px] px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-h-[36px] px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white cursor-pointer"
                   >
                     <option value="m1">{DAILY_EVAL_MONTH_LABELS.m1}</option>
                     <option value="m2">{DAILY_EVAL_MONTH_LABELS.m2}</option>
@@ -1129,58 +1120,50 @@ export function DailyEvaluationTab({
                       </button>
                     </div>
                   )}
-                  {/* Sheet Toolbar */}
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 sm:p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-display text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white">
-                          {activeTeacherSheet.subjectName} — {activeTeacherSheet.className} ({activeTeacherSheet.sectionName})
+                  {/* Compact Sheet Toolbar */}
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="font-display text-sm font-extrabold text-[#0B1F3A] dark:text-white truncate">
+                        {activeTeacherSheet.subjectName} · {activeTeacherSheet.className} ({activeTeacherSheet.sectionName})
+                      </span>
+                      <span className={`px-2 py-0.5 rounded border text-[10.5px] font-bold ${STATUS_BADGE_CLASSES[activeTeacherSheet.status]}`}>
+                        {DAILY_EVAL_STATUS_LABELS[activeTeacherSheet.status]}
+                      </span>
+                      {hasUnsavedChanges && (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10.5px] font-bold">
+                          غير محفوظ
                         </span>
-                        <span className={`px-2 py-0.5 rounded border text-[11px] font-bold ${STATUS_BADGE_CLASSES[activeTeacherSheet.status]}`}>
-                          {DAILY_EVAL_STATUS_LABELS[activeTeacherSheet.status]}
-                        </span>
-                        {hasUnsavedChanges && (
-                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[11px] font-bold">
-                            تعديلات غير محفوظة
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                        {DAILY_EVAL_SEMESTER_LABELS[activeTeacherSheet.semester]} · {DAILY_EVAL_MONTH_LABELS[activeTeacherSheet.month]} ·{' '}
-                        {activeTeacherSheet.formulaSnapshot.mode === 'equal_items'
-                          ? 'متوسط مباشر لجميع العناصر المقيّمة'
-                          : `التحضير ${activeTeacherSheet.formulaSnapshot.prepWeightPercent}% + التقييمات العامة ${activeTeacherSheet.formulaSnapshot.generalWeightPercent}%`}
-                      </p>
+                      )}
                     </div>
 
                     {!isTeacherReadOnly && (
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {!showAddPrepInput ? (
                           <button
                             type="button"
                             disabled={busyAction}
                             onClick={() => setShowAddPrepInput(true)}
-                            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C59B27]/15 hover:bg-[#C59B27]/25 border border-[#C59B27]/40 text-[#0B1F3A] dark:text-[#f2d06b] text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#C59B27]/15 hover:bg-[#C59B27]/25 border border-[#C59B27]/40 text-[#0B1F3A] dark:text-[#f2d06b] text-xs font-extrabold cursor-pointer whitespace-nowrap"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>إضافة تحضير {activeTeacherSheet.prepColumns.length + 1}</span>
+                            <span>تحضير {activeTeacherSheet.prepColumns.length + 1}</span>
                           </button>
                         ) : (
-                          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                          <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
                             <input
                               type="text"
                               value={newPrepTopic}
                               onChange={(e) => setNewPrepTopic(e.target.value)}
-                              placeholder={`موضوع تحضير ${activeTeacherSheet.prepColumns.length + 1} (اختياري)`}
-                              className="min-h-[32px] px-2.5 py-1 text-xs rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white w-44"
+                              placeholder={`عنوان تحضير ${activeTeacherSheet.prepColumns.length + 1}`}
+                              className="min-h-[30px] px-2 py-1 text-xs rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white w-36"
                             />
                             <button
                               type="button"
                               disabled={busyAction}
                               onClick={() => void handleAddPrepColumn()}
-                              className="min-h-[32px] px-2.5 py-1 rounded bg-[#0B1F3A] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                              className="min-h-[30px] px-2.5 py-1 rounded bg-[#0B1F3A] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
                             >
-                              تأكيد الإضافة
+                              إضافة
                             </button>
                             <button
                               type="button"
@@ -1200,36 +1183,26 @@ export function DailyEvaluationTab({
                           type="button"
                           disabled={busyAction}
                           onClick={() => void handleSaveEntries(false)}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
                         >
                           <Save className="w-3.5 h-3.5 text-[#C59B27]" />
-                          <span>حفظ التقييمات</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() => void handlePublishStatus('approved')}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>اعتماد</span>
+                          <span>حفظ</span>
                         </button>
 
                         <button
                           type="button"
                           disabled={busyAction}
                           onClick={() => void handlePublishStatus('published')}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
                         >
                           <Send className="w-3.5 h-3.5" />
-                          <span>اعتماد ونشر للطلبة</span>
+                          <span>نشر</span>
                         </button>
                       </div>
                     )}
                   </div>
 
-                  {/* Display Size / Mode Controls + Quick Search */}
+                  {/* Display Mode Controls + Search + Collapsible Quick Fill */}
                   <SheetViewControlsBar
                     readOnly={isTeacherReadOnly}
                     entryMode={entryMode}
@@ -1242,10 +1215,12 @@ export function DailyEvaluationTab({
                     onSearchQueryChange={setStudentSearchQuery}
                     filteredCount={filteredDraftEntries.length}
                     totalCount={draftEntries.length}
+                    showQuickFill={showQuickFill}
+                    onToggleQuickFill={() => setShowQuickFill((prev) => !prev)}
                   />
 
-                  {/* Bulk Quick Column Fill Bar (Table Mode) */}
-                  {entryMode === 'table' && !isTeacherReadOnly && (
+                  {/* Collapsible Bulk Quick Column Fill Bar (Table Mode only) */}
+                  {entryMode === 'table' && !isTeacherReadOnly && showQuickFill && (
                     <QuickColumnFillBar
                       key={`${activeTeacherSheet.id}:${activeTeacherSheet.prepColumns.length}`}
                       sheet={activeTeacherSheet}

@@ -747,6 +747,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		}
 		if (activeSection === "grades") {
 			if (gradesSubTab === "daily_evaluation") return "التقييم اليومي للطلبة";
+			if (gradesSubTab === "monthly_calc") return "حساب درجة الأشهر";
 			if (gradesSubTab === "control") return "قسم الكونترول والباركود";
 			if (gradesSubTab === "group_results") return "قوائم النتائج والبطاقات";
 			if (gradesSubTab === "objections") return "مراجعة الاعتراضات";

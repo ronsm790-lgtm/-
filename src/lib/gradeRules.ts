@@ -702,7 +702,9 @@ export function computeEffortCalculations(params: {
   const orderedSlots: Array<'sem1Average' | 'sem2Average' | 'annualEffort' | 'finalGrade'> =
     target === 'all'
       ? ['sem1Average', 'sem2Average', 'annualEffort', 'finalGrade']
-      : [target];
+      : target === 'bothTerms'
+        ? ['sem1Average', 'sem2Average']
+        : [target];
 
   const entries: ComputedEffortEntry[] = [];
   let skippedIncompleteCount = 0;

@@ -96,6 +96,7 @@ export interface GroupExamRoster {
 export type EffortCalculationTarget =
   | 'sem1Average'
   | 'sem2Average'
+  | 'bothTerms'
   | 'annualEffort'
   | 'finalGrade'
   | 'all';
