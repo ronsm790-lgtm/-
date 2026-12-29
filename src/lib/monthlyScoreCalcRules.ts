@@ -451,7 +451,7 @@ export function computeTermEffortRow(
 
 /**
  * Checks whether a stored grade status maps to the teacher's simplified workflow label.
- * Whenever a numeric score is saved, NEVER return 'غير مرصود' — show 'مرصود' (or 'منشورة' / 'مسحوبة').
+ * Whenever a numeric score is saved, NEVER return 'غير محفوظ' — show 'محفوظ' (or 'منشورة' / 'مسحوبة').
  */
 export function getTeacherGradeStatusDisplay(
   status: GradeStatus | null,
@@ -460,20 +460,24 @@ export function getTeacherGradeStatusDisplay(
   label: string;
   key: 'empty' | 'draft' | 'saved' | 'published' | 'withdrawn';
 } {
-  if (hasScore === false) return { label: 'غير مرصود', key: 'empty' };
+  if (hasScore === false) return { label: 'غير محفوظ', key: 'empty' };
   if (!status) {
-    return hasScore ? { label: 'مرصود', key: 'draft' } : { label: 'غير مرصود', key: 'empty' };
+    return hasScore ? { label: 'محفوظ', key: 'draft' } : { label: 'غير محفوظ', key: 'empty' };
   }
   if (status === 'published') return { label: 'منشورة', key: 'published' };
   if (status === 'withdrawn') return { label: 'مسحوبة', key: 'withdrawn' };
-  return { label: 'مرصود', key: 'draft' };
+  return { label: 'محفوظ', key: 'draft' };
 }
 
 export interface AdvisoryGradeWarning {
-  kind: 'manual_effort_mismatch' | 'monthly_affects_effort' | 'monthly_merge_mismatch';
-  expectedScore: number;
+  kind:
+    | 'manual_effort_mismatch'
+    | 'missing_effort_source'
+    | 'monthly_affects_effort'
+    | 'monthly_merge_mismatch';
+  expectedScore: number | null;
   actualScore: number;
-  difference: number;
+  difference: number | null;
   message: string;
 }
 
@@ -500,23 +504,39 @@ export function buildAdvisoryGradeWarning(params: {
   const safeMax = Number.isFinite(params.maxScore) && params.maxScore > 0 ? params.maxScore : 100;
   const termLabel = params.semester === 'sem1' ? 'الفصل الأول' : 'الفصل الثاني';
 
-  // 1) Term Effort entered vs (M1 + M2) / 2 (works in unified manual + auto mode)
+  // 1) Term Effort entered: warn if Month 1 / Month 2 is missing OR mismatches (M1 + M2) / 2
   if (params.workType === 'term_effort') {
-    if (
-      params.enteredScore !== null &&
-      Number.isFinite(params.enteredScore) &&
-      params.m1Score !== null &&
-      params.m1Score !== undefined &&
-      Number.isFinite(params.m1Score) &&
-      params.m2Score !== null &&
-      params.m2Score !== undefined &&
-      Number.isFinite(params.m2Score)
-    ) {
+    if (params.enteredScore !== null && Number.isFinite(params.enteredScore)) {
+      const hasM1 =
+        params.m1Score !== null &&
+        params.m1Score !== undefined &&
+        Number.isFinite(params.m1Score);
+      const hasM2 =
+        params.m2Score !== null &&
+        params.m2Score !== undefined &&
+        Number.isFinite(params.m2Score);
+      const enteredRounded = roundIraqiHalfUp(params.enteredScore);
+
+      if (!hasM1 || !hasM2) {
+        const missingMsg =
+          !hasM1 && !hasM2
+            ? 'درجتا الشهر الأول والثاني غير متوفرتين.'
+            : !hasM1
+              ? 'درجة الشهر الأول غير متوفرة.'
+              : 'درجة الشهر الثاني غير متوفرة.';
+        return {
+          kind: 'missing_effort_source',
+          expectedScore: null,
+          actualScore: enteredRounded,
+          difference: null,
+          message: `تنبيه: ${missingMsg}`,
+        };
+      }
+
       const expected = Math.min(
         safeMax,
-        Math.max(0, roundIraqiHalfUp((params.m1Score + params.m2Score) / 2))
+        Math.max(0, roundIraqiHalfUp((params.m1Score! + params.m2Score!) / 2))
       );
-      const enteredRounded = roundIraqiHalfUp(params.enteredScore);
       const diff = Math.round((enteredRounded - expected) * 10) / 10;
       if (diff !== 0) {
         const sign = diff > 0 ? `+${diff}` : String(diff);
@@ -525,7 +545,7 @@ export function buildAdvisoryGradeWarning(params: {
           expectedScore: expected,
           actualScore: enteredRounded,
           difference: diff,
-          message: `الدرجة المدخلة (${enteredRounded}) لا تطابق السعي المتوقع (${expected}) من الشهر الأول (${fmtMetaNum(params.m1Score)}) والثاني (${fmtMetaNum(params.m2Score)}) — فرق ${sign}.`,
+          message: `الدرجة المدخلة (${enteredRounded}) لا تطابق السعي المتوقع (${expected}) من الشهر الأول (${fmtMetaNum(params.m1Score!)}) والثاني (${fmtMetaNum(params.m2Score!)}) — فرق ${sign}.`,
         };
       }
     }

@@ -853,7 +853,7 @@ export function TeacherGradesWorkspace({
           const savedMap = new Map(entriesToSave.map((e) => [e.studentId, e]));
           const nowIso = new Date().toISOString();
 
-          // Update batchRows in-place so status immediately flips from «غير مرصود» -> «مرصود»
+          // Update batchRows in-place so status immediately flips from «غير محفوظ» -> «محفوظ»
           setBatchRows((prev) =>
             prev.map((row) => {
               const saved = savedMap.get(row.studentId);
@@ -921,7 +921,7 @@ export function TeacherGradesWorkspace({
                 type: 'success',
                 message: reverted
                   ? `تم حفظ ${entriesToSave.length} درجة (النتائج المنشورة المعدّلة عادت لمسودة للمراجعة).`
-                  : `تم حفظ ${entriesToSave.length} درجة وتحديث الحالة إلى «مرصود».`,
+                  : `تم حفظ ${entriesToSave.length} درجة وتحديث الحالة إلى «محفوظ».`,
               });
             }
           }
@@ -1066,7 +1066,7 @@ export function TeacherGradesWorkspace({
         message:
           workType === 'monthly'
             ? 'لا توجد درجات مكتملة (درجة امتحان + تقييم يومي) جاهزة للدمج.'
-            : 'لا توجد درجتا شهر أول وثانٍ مرصودتان جاهزتان لاحتساب السعي.',
+            : 'لا توجد درجتا شهر أول وثانٍ محفوظتان جاهزتان لاحتساب السعي.',
       });
     } else {
       const pubNote =
@@ -1348,7 +1348,7 @@ export function TeacherGradesWorkspace({
         </div>
         <div className="bg-white dark:bg-[#0D1E35] border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-2 py-2 text-center">
           <p className="text-[10.5px] font-bold text-amber-700 dark:text-amber-300 truncate">
-            مرصود
+            محفوظ
           </p>
           <p className="text-sm sm:text-base font-extrabold text-amber-800 dark:text-amber-200 tabular-nums">
             {counts.recorded}
@@ -1364,7 +1364,7 @@ export function TeacherGradesWorkspace({
         </div>
       </div>
 
-      {/* Advisory Calculation Mismatch Summary (NON-BLOCKING) */}
+      {/* Advisory Calculation / Missing Month Summary (NON-BLOCKING) */}
       {counts.warnings > 0 && (
         <div
           role="status"
@@ -1372,7 +1372,7 @@ export function TeacherGradesWorkspace({
         >
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
           <span>
-            تنبيه إرشادي: يوجد {counts.warnings} طالب باختلاف حسابي عن الناتج المتوقع (يمكنك المتابعة والحفظ بحرية دون تغيير تلقائي).
+            تنبيه إرشادي: يوجد {counts.warnings} طالب بحاجة لمراجعة (نقص شهر أو اختلاف حسابي) — يمكنك المتابعة والحفظ بحرية دون تغيير تلقائي.
           </span>
         </div>
       )}
@@ -1587,17 +1587,26 @@ export function TeacherGradesWorkspace({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {filteredViewRows.map((v, idx) => {
                   const statusMeta = getTeacherGradeStatusDisplay(v.effectiveStatus, v.recorded);
+                  const hasM1 = hasRecordedScore(v.m1Row);
+                  const hasM2 = hasRecordedScore(v.m2Row);
+                  const hasEnteredEffort = workType === 'term_effort' && v.parsedRaw !== null;
+                  const m1MissingAlert =
+                    workType === 'term_effort' && !hasM1 && (hasM2 || hasEnteredEffort);
+                  const m2MissingAlert =
+                    workType === 'term_effort' && !hasM2 && (hasM1 || hasEnteredEffort);
                   return (
                     <tr
                       key={v.row.studentId}
                       className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/30 ${
                         v.advisoryWarning
                           ? 'bg-amber-50/55 dark:bg-amber-950/20'
-                          : v.edit.dirty
-                            ? 'bg-blue-50/40 dark:bg-blue-950/20'
-                            : v.needsReview
-                              ? 'bg-amber-50/40 dark:bg-amber-950/15'
-                              : ''
+                          : m1MissingAlert || m2MissingAlert
+                            ? 'bg-amber-50/30 dark:bg-amber-950/15'
+                            : v.edit.dirty
+                              ? 'bg-blue-50/40 dark:bg-blue-950/20'
+                              : v.needsReview
+                                ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                                : ''
                       }`}
                     >
                       <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[10.5px] sm:text-[11px] text-slate-400">
@@ -1722,22 +1731,36 @@ export function TeacherGradesWorkspace({
                         </>
                       )}
 
-                      {/* Term Effort: Unified Manual + Auto (any recorded M1/M2 accepted directly) */}
+                      {/* Term Effort: Unified Manual + Auto (highlights missing month without blocking) */}
                       {workType === 'term_effort' && (
                         <>
                           <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px]">
-                            {hasRecordedScore(v.m1Row) ? (
+                            {hasM1 ? (
                               <span className="font-bold text-slate-800 dark:text-slate-100">
                                 {fmtNum(v.m1Row!.score)}
+                              </span>
+                            ) : m1MissingAlert ? (
+                              <span
+                                title="درجة الشهر الأول غير متوفرة"
+                                className="inline-flex items-center justify-center min-w-[26px] h-6 px-1 rounded-md border border-amber-400 bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:border-amber-600 dark:text-amber-200 font-bold"
+                              >
+                                —
                               </span>
                             ) : (
                               <span className="text-slate-400">—</span>
                             )}
                           </td>
                           <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px]">
-                            {hasRecordedScore(v.m2Row) ? (
+                            {hasM2 ? (
                               <span className="font-bold text-slate-800 dark:text-slate-100">
                                 {fmtNum(v.m2Row!.score)}
+                              </span>
+                            ) : m2MissingAlert ? (
+                              <span
+                                title="درجة الشهر الثاني غير متوفرة"
+                                className="inline-flex items-center justify-center min-w-[26px] h-6 px-1 rounded-md border border-amber-400 bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:border-amber-600 dark:text-amber-200 font-bold"
+                              >
+                                —
                               </span>
                             ) : (
                               <span className="text-slate-400">—</span>

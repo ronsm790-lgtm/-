@@ -313,16 +313,16 @@ test('checkMonthlyNeedsReview flags published grade only when source or mode cha
   );
 });
 
-test('getTeacherGradeStatusDisplay returns مرصود for all non-published recorded scores (no separate معتمد)', () => {
-  assert.equal(getTeacherGradeStatusDisplay(null, false).label, 'غير مرصود');
-  assert.equal(getTeacherGradeStatusDisplay(null, true).label, 'مرصود');
-  assert.equal(getTeacherGradeStatusDisplay('draft', true).label, 'مرصود');
-  assert.equal(getTeacherGradeStatusDisplay('ready', true).label, 'مرصود');
-  assert.equal(getTeacherGradeStatusDisplay('in_review', true).label, 'مرصود');
+test('getTeacherGradeStatusDisplay returns محفوظ for all non-published recorded scores and غير محفوظ when empty', () => {
+  assert.equal(getTeacherGradeStatusDisplay(null, false).label, 'غير محفوظ');
+  assert.equal(getTeacherGradeStatusDisplay(null, true).label, 'محفوظ');
+  assert.equal(getTeacherGradeStatusDisplay('draft', true).label, 'محفوظ');
+  assert.equal(getTeacherGradeStatusDisplay('ready', true).label, 'محفوظ');
+  assert.equal(getTeacherGradeStatusDisplay('in_review', true).label, 'محفوظ');
   assert.equal(getTeacherGradeStatusDisplay('published', true).label, 'منشورة');
 });
 
-test('buildAdvisoryGradeWarning flags unified term effort mismatch (80+80 vs 90) and linked monthly edits', () => {
+test('buildAdvisoryGradeWarning flags unified term effort mismatch, missing source month, and linked monthly edits', () => {
   const mismatch = buildAdvisoryGradeWarning({
     workType: 'term_effort',
     semester: 'sem1',
@@ -336,6 +336,31 @@ test('buildAdvisoryGradeWarning flags unified term effort mismatch (80+80 vs 90)
   assert.equal(mismatch.expectedScore, 80);
   assert.equal(mismatch.actualScore, 90);
   assert.equal(mismatch.difference, 10);
+
+  const missingM2 = buildAdvisoryGradeWarning({
+    workType: 'term_effort',
+    semester: 'sem1',
+    enteredScore: 66,
+    m1Score: 66,
+    m2Score: null,
+    maxScore: 100,
+  });
+  assert.ok(missingM2);
+  assert.equal(missingM2.kind, 'missing_effort_source');
+  assert.equal(missingM2.expectedScore, null);
+  assert.equal(missingM2.message, 'تنبيه: درجة الشهر الثاني غير متوفرة.');
+
+  const missingM1 = buildAdvisoryGradeWarning({
+    workType: 'term_effort',
+    semester: 'sem1',
+    enteredScore: 75,
+    m1Score: null,
+    m2Score: 75,
+    maxScore: 100,
+  });
+  assert.ok(missingM1);
+  assert.equal(missingM1.kind, 'missing_effort_source');
+  assert.equal(missingM1.message, 'تنبيه: درجة الشهر الأول غير متوفرة.');
 
   const exact = buildAdvisoryGradeWarning({
     workType: 'term_effort',
