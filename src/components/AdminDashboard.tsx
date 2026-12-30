@@ -92,7 +92,8 @@ import {
   formatSyncActorRoleArabic,
 } from "../lib/syncLogic.ts";
 import { AttendanceTab } from "./admin/AttendanceTab.tsx";
-import { GradesHubTab } from "./admin/GradesHubTab.tsx";
+import { FocusedSubSectionBar, SubSectionHubGrid } from "./admin/FocusedSubSectionLayout.tsx";
+import { GradesHubTab, GRADES_SUBTAB_META } from "./admin/GradesHubTab.tsx";
 import { OperationsLogTab } from "./admin/OperationsLogTab.tsx";
 import { SchedulesHubTab } from "./admin/SchedulesHubTab.tsx";
 import { SettingsAndUsersTab } from "./admin/SettingsAndUsersTab.tsx";
@@ -104,7 +105,6 @@ import { AccountRequestsTab } from "./admin/AccountRequestsTab.tsx";
 import { HomeFeedSection } from "./HomeFeedSection.tsx";
 import { PrivateInquiryCenter } from "./PrivateInquiryCenter.tsx";
 import { NotificationsCenterDrawer } from "./NotificationsCenterDrawer.tsx";
-import { UnifiedSubTabs } from "./ui/UnifiedSubTabs.tsx";
 import { useAppearance } from "../lib/appearanceContext.tsx";
 import { usePrintSettings } from "../lib/printSettingsContext.tsx";
 import { UndoProvider } from "../lib/undoManager.tsx";
@@ -121,6 +121,7 @@ export interface AdminDashboardProps {
   onPublicDataChanged: () => void;
   onLogout: () => void;
   onViewPublic: () => void;
+  onFocusModeChange?: (focused: boolean) => void;
 }
 
 
@@ -142,7 +143,17 @@ var ADMIN_SUBSECTION_ICONS = {
 	operations_log: Activity,
 	account_requests: UserCheck
 };
-function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdated, onPublicDataChanged, onLogout, onViewPublic }) {
+var ADMIN_SUBSECTION_TONES = {
+	general_settings: "navy",
+	school_structure: "blue",
+	teachers_staff: "emerald",
+	admins_permissions: "gold",
+	weekly_schedules: "blue",
+	exam_schedules: "gold",
+	operations_log: "navy",
+	account_requests: "rose"
+};
+function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdated, onPublicDataChanged, onLogout, onViewPublic, onFocusModeChange }) {
 	const { setNotificationsHandler, setAcademicYearHandler } = useAppearance();
 	const { setOverrideAcademicYearId } = usePrintSettings();
 	const isOwner = admin.role === "owner";
@@ -153,8 +164,19 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	const [activeSection, setActiveSection] = (0, useState)(() => getDefaultMainSection(admin));
 	const [homeSubTab, setHomeSubTab] = (0, useState)("feed");
 	const [adminSubTab, setAdminSubTab] = (0, useState)(() => getDefaultAdminSubsection(admin));
+	const [adminFocused, setAdminFocused] = (0, useState)(false);
 	const [staffAvatarUrl, setStaffAvatarUrl] = (0, useState)(admin.avatarUrl ?? null);
-	const [gradesSubTab, setGradesSubTab] = (0, useState)(isTeacher ? "grades" : "control");
+	const [gradesSubTab, setGradesSubTab] = (0, useState)("grades");
+	const [gradesFocused, setGradesFocused] = (0, useState)(true);
+	const isFocusedFullScreen = activeSection === "grades" && gradesFocused || activeSection === "administration" && adminFocused && visibleAdminSubsections.length > 1;
+	(0, useEffect)(() => {
+		onFocusModeChange?.(isFocusedFullScreen);
+	}, [isFocusedFullScreen, onFocusModeChange]);
+	(0, useEffect)(() => {
+		return () => {
+			onFocusModeChange?.(false);
+		};
+	}, [onFocusModeChange]);
 	(0, useEffect)(() => {
 		if (!canAccessMainSection(admin, activeSection)) setActiveSection(getDefaultMainSection(admin));
 		if (!canAccessAdminSubsection(admin, adminSubTab)) setAdminSubTab(getDefaultAdminSubsection(admin));
@@ -666,10 +688,20 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	}, [effectiveYearId, setOverrideAcademicYearId]);
 	const selectMainSection = (0, useCallback)((section) => {
 		if (!canAccessMainSection(admin, section)) return;
+		const enteringNewSection = section !== activeSection;
 		setActiveSection(section);
 		if (section === "home") setHomeSubTab("feed");
-		if (section === "administration") setShowOverviewSummary(false);
-	}, [admin]);
+		if (section === "administration") {
+			setAdminFocused(false);
+		}
+		if (section === "grades") {
+			if (enteringNewSection) {
+				setGradesSubTab("grades");
+			}
+			setGradesFocused(true);
+		}
+		window.scrollTo({ top: 0, behavior: "instant" });
+	}, [admin, activeSection]);
 	const navigateWithTarget = (0, useCallback)((target) => {
 		const resolved = resolveAdminNavigationTarget(target, admin);
 		if (!resolved) return;
@@ -678,10 +710,19 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			setHomeSubTab(resolved.homeSub ?? "feed");
 		}
 		if (resolved.section === "administration") {
-			if (resolved.adminSub) setAdminSubTab(resolved.adminSub);
+			if (resolved.adminSub) {
+				setAdminSubTab(resolved.adminSub);
+				setAdminFocused(target !== "administration" && visibleAdminSubsections.length > 1);
+			} else {
+				setAdminFocused(false);
+			}
 		}
-		if (resolved.gradesSub) setGradesSubTab(resolved.gradesSub);
-	}, [admin]);
+		if (resolved.section === "grades") {
+			setGradesSubTab(resolved.gradesSub ?? "grades");
+			setGradesFocused(true);
+		}
+		window.scrollTo({ top: 0, behavior: "instant" });
+	}, [admin, visibleAdminSubsections.length]);
 	(0, useEffect)(() => {
 		const recipientKey = isTeacher ? admin.username : "admin";
 		const role = isTeacher ? "teacher" : "admin";
@@ -762,10 +803,53 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		homeSubTab,
 		isTeacher
 	]);
+	const focusedHeaderMeta = (0, useMemo)(() => {
+		if (!isFocusedFullScreen) return null;
+		if (activeSection === "grades") {
+			const meta = GRADES_SUBTAB_META[gradesSubTab] || GRADES_SUBTAB_META.grades;
+			return {
+				backLabel: "أقسام الدرجات",
+				onBack: () => {
+					setGradesFocused(false);
+					window.scrollTo({ top: 0, behavior: "instant" });
+				},
+				title: meta.label,
+				parentLabel: "الدرجات والتحصيل الدراسي",
+				icon: meta.icon,
+				tone: meta.tone,
+				badge: gradesSubTab === "objections" && pendingObjectionsCount > 0 ? pendingObjectionsCount : void 0,
+				backBadge: gradesSubTab !== "objections" && pendingObjectionsCount > 0 ? pendingObjectionsCount : void 0,
+				testId: "grades-focused-back"
+			};
+		}
+		const adminMeta = ADMINISTRATION_SUBSECTION_META[adminSubTab];
+		if (!adminMeta) return null;
+		return {
+			backLabel: "أقسام الإدارة",
+			onBack: () => {
+				setAdminFocused(false);
+				window.scrollTo({ top: 0, behavior: "instant" });
+			},
+			title: adminMeta.label,
+			parentLabel: "الإدارة",
+			icon: ADMIN_SUBSECTION_ICONS[adminSubTab] || Building2,
+			tone: ADMIN_SUBSECTION_TONES[adminSubTab] || "navy",
+			badge: adminSubTab === "account_requests" && pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0,
+			backBadge: adminSubTab !== "account_requests" && pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0,
+			testId: "admin-focused-back"
+		};
+	}, [
+		activeSection,
+		adminSubTab,
+		gradesSubTab,
+		isFocusedFullScreen,
+		pendingAccountRequestsCount,
+		pendingObjectionsCount
+	]);
 	return /* @__PURE__ */ _jsxs("div", {
-		className: "min-h-[calc(100vh-8rem)] bg-[#F8FAFC] dark:bg-[#071224] flex flex-col lg:flex-row print:block print:bg-white print:min-h-0 transition-colors",
+		className: `${isFocusedFullScreen ? "min-h-screen" : "min-h-[calc(100vh-8rem)]"} bg-[#F8FAFC] dark:bg-[#071224] flex flex-col lg:flex-row print:block print:bg-white print:min-h-0 transition-colors`,
 		children: [
-			/* @__PURE__ */ _jsxs("aside", {
+			!isFocusedFullScreen && /* @__PURE__ */ _jsxs("aside", {
 				className: "no-print hidden lg:flex w-[244px] bg-[#0B1F3A] text-slate-200 shrink-0 flex-col justify-between border-l border-slate-800",
 				children: [/* @__PURE__ */ _jsxs("div", {
 					className: "p-3 pb-6 space-y-4 overflow-y-auto",
@@ -832,7 +916,8 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			/* @__PURE__ */ _jsxs("div", {
 				className: "flex-1 min-w-0 flex flex-col",
 				children: [
-					/* @__PURE__ */ _jsxs("header", {
+					focusedHeaderMeta && /* @__PURE__ */ _jsx(FocusedSubSectionBar, { ...focusedHeaderMeta }),
+					!isFocusedFullScreen && /* @__PURE__ */ _jsxs("header", {
 						className: "no-print bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5",
 						children: [/* @__PURE__ */ _jsx("div", {
 							className: "flex items-center gap-3 min-w-0",
@@ -1068,23 +1153,30 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 						})]
 					}),
 					/* @__PURE__ */ _jsxs("main", {
-						className: "p-3 sm:p-4 lg:p-5 flex-1 w-full min-w-0 print:p-0 pb-20 lg:pb-6",
+						className: `${isFocusedFullScreen ? "p-2.5 sm:p-4 lg:p-5 pb-8" : "p-3 sm:p-4 lg:p-5 pb-20 lg:pb-6"} flex-1 w-full min-w-0 print:p-0`,
 						children: [
-							activeSection === "administration" && canAccessMainSection(admin, "administration") && /* @__PURE__ */ _jsxs("div", {
+							activeSection === "administration" && canAccessMainSection(admin, "administration") && (visibleAdminSubsections.length > 1 && !adminFocused ? /* @__PURE__ */ _jsx(SubSectionHubGrid, {
+								title: "أقسام الإدارة",
+								subtitle: "اختر قسماً فرعياً لفتحه منفرداً على كامل الشاشة",
+								ariaLabel: "أقسام الإدارة",
+								testIdPrefix: "admin-hub-card",
+								selectedId: adminSubTab,
+								onSelect: (nextId) => {
+									setAdminSubTab(nextId);
+									setAdminFocused(true);
+									window.scrollTo({ top: 0, behavior: "instant" });
+								},
+								items: visibleAdminSubsections.map((sub) => ({
+									id: sub.id,
+									label: sub.shortLabel || sub.label,
+									description: sub.description,
+									icon: ADMIN_SUBSECTION_ICONS[sub.id],
+									tone: ADMIN_SUBSECTION_TONES[sub.id] || "navy",
+									badge: sub.id === "account_requests" && pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0
+								}))
+							}) : /* @__PURE__ */ _jsxs("div", {
 								className: "space-y-3",
 								children: [
-									/* @__PURE__ */ _jsx(UnifiedSubTabs, {
-										title: "أقسام الإدارة",
-										ariaLabel: "أقسام الإدارة",
-										activeId: adminSubTab,
-										onChange: (nextId) => setAdminSubTab(nextId),
-										items: visibleAdminSubsections.map((sub) => ({
-											id: sub.id,
-											label: sub.shortLabel || sub.label,
-											icon: ADMIN_SUBSECTION_ICONS[sub.id],
-											badge: sub.id === "account_requests" && pendingAccountRequestsCount > 0 ? pendingAccountRequestsCount : void 0
-										}))
-									}),
 									/* @__PURE__ */ _jsxs(Fragment, { children: [
 									adminSubTab === "general_settings" && canAccessAdminSubsection(admin, "general_settings") && /* @__PURE__ */ _jsx(SettingsAndUsersTab, {
 										currentAdmin: settingsCurrentAdmin,
@@ -1163,7 +1255,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 										onPendingCountChanged: setPendingAccountRequestsCount
 									})
 								] })]
-							}),
+							})),
 							activeSection === "students" && canAccessMainSection(admin, "students") && /* @__PURE__ */ _jsx(StudentsTab, {
 								currentAdmin: admin,
 								students,
@@ -1205,6 +1297,9 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 								syncVersion,
 								initialSubTab: gradesSubTab,
 								pendingObjectionsCount,
+								focused: gradesFocused,
+								hideFocusedBar: true,
+								onFocusedChange: setGradesFocused,
 								onPendingObjectionsChange: setPendingObjectionsCount,
 								onSubTabChange: setGradesSubTab,
 								onChanged: handleDataChanged
@@ -1267,7 +1362,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 					})
 				]
 			}),
-			/* @__PURE__ */ _jsx("nav", {
+			!isFocusedFullScreen && /* @__PURE__ */ _jsx("nav", {
 				"data-testid": "admin-bottom-nav",
 				"aria-label": "شريط الأقسام الرئيسية",
 				className: "no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 shadow-[0_-4px_20px_rgba(11,31,58,0.08)] pb-safe",

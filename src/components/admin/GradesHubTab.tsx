@@ -21,7 +21,12 @@ import { DailyEvaluationTab } from './DailyEvaluationTab.tsx';
 import { GradesTab } from './GradesTab.tsx';
 import { GroupResultsTab } from './GroupResultsTab.tsx';
 import { ObjectionsTab } from './ObjectionsTab.tsx';
-import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
+import {
+  FocusedSubSectionBar,
+  SubSectionHubGrid,
+  type SubSectionHubItem,
+} from './FocusedSubSectionLayout.tsx';
+import type { IconBadgeTone } from './SectionIconBadge.tsx';
 
 export type GradesHubSubTab =
   | 'control'
@@ -29,6 +34,52 @@ export type GradesHubSubTab =
   | 'daily_evaluation'
   | 'group_results'
   | 'objections';
+
+export interface GradesSubTabMeta {
+  id: GradesHubSubTab;
+  label: string;
+  description: string;
+  icon: typeof QrCode;
+  tone: IconBadgeTone;
+}
+
+export const GRADES_SUBTAB_META: Record<GradesHubSubTab, GradesSubTabMeta> = {
+  grades: {
+    id: 'grades',
+    label: 'الدرجات والنتائج',
+    description: 'رصد الدرجات اليدوي وExcel، السعي، الإعفاء، الدرجة النهائية، والنشر',
+    icon: FileSpreadsheet,
+    tone: 'navy',
+  },
+  control: {
+    id: 'control',
+    label: 'الكنترول',
+    description: 'مسح الباركود، رصد امتحانات نصف السنة والنهائي، ونشر النتائج',
+    icon: QrCode,
+    tone: 'blue',
+  },
+  daily_evaluation: {
+    id: 'daily_evaluation',
+    label: 'التقييم اليومي',
+    description: 'إدارة التحاضير والمعايير العامة واحتساب الخلاصة الشهرية',
+    icon: ClipboardCheck,
+    tone: 'emerald',
+  },
+  group_results: {
+    id: 'group_results',
+    label: 'البطاقات والقوائم',
+    description: 'عرض وطباعة بطاقات الدرجات وقوائم النتائج الجماعية للصفوف',
+    icon: Layers,
+    tone: 'gold',
+  },
+  objections: {
+    id: 'objections',
+    label: 'الاعتراضات',
+    description: 'مراجعة اعتراضات الطلبة على الدرجات ومعالجتها وإشعارهم بالنتيجة',
+    icon: MessageSquareWarning,
+    tone: 'rose',
+  },
+};
 
 interface GradesHubTabProps {
   currentAdmin: AdminUser;
@@ -44,6 +95,9 @@ interface GradesHubTabProps {
   syncVersion?: number;
   initialSubTab?: GradesHubSubTab;
   pendingObjectionsCount?: number;
+  focused?: boolean;
+  hideFocusedBar?: boolean;
+  onFocusedChange?: (focused: boolean) => void;
   onPendingObjectionsChange?: (count: number) => void;
   onSubTabChange?: (sub: GradesHubSubTab) => void;
   onChanged: (opts?: { silent?: boolean }) => void;
@@ -63,6 +117,9 @@ export function GradesHubTab({
   syncVersion = 0,
   initialSubTab,
   pendingObjectionsCount = 0,
+  focused,
+  hideFocusedBar = false,
+  onFocusedChange,
   onPendingObjectionsChange,
   onSubTabChange,
   onChanged,
@@ -96,6 +153,16 @@ export function GradesHubTab({
     : initialSubTab || 'grades';
 
   const [subTab, setSubTab] = useState<GradesHubSubTab>(defaultTab);
+  const [internalFocused, setInternalFocused] = useState<boolean>(true);
+  const isFocused = focused !== undefined ? focused : internalFocused;
+
+  const setFocused = (next: boolean) => {
+    if (onFocusedChange) {
+      onFocusedChange(next);
+    } else {
+      setInternalFocused(next);
+    }
+  };
 
   useEffect(() => {
     if (initialSubTab) {
@@ -115,43 +182,30 @@ export function GradesHubTab({
   const handleSelectSubTab = (next: GradesHubSubTab) => {
     setSubTab(next);
     onSubTabChange?.(next);
+    setFocused(true);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
 
-  const tabs: Array<{
-    id: GradesHubSubTab;
-    label: string;
-    icon: typeof QrCode;
-    visible: boolean;
-    badge?: number;
-  }> = [
+  const tabs: Array<SubSectionHubItem<GradesHubSubTab> & { visible: boolean }> = [
     {
-      id: 'grades',
-      label: 'الدرجات والنتائج',
-      icon: FileSpreadsheet,
+      ...GRADES_SUBTAB_META.grades,
       visible: true,
+      highlight: true,
     },
     {
-      id: 'control',
-      label: 'الكنترول',
-      icon: QrCode,
+      ...GRADES_SUBTAB_META.control,
       visible: canManageControl,
     },
     {
-      id: 'daily_evaluation',
-      label: 'التقييم اليومي',
-      icon: ClipboardCheck,
+      ...GRADES_SUBTAB_META.daily_evaluation,
       visible: isTeacher || currentAdmin.role === 'owner' || currentAdmin.role === 'supervisor',
     },
     {
-      id: 'group_results',
-      label: 'البطاقات والقوائم',
-      icon: Layers,
+      ...GRADES_SUBTAB_META.group_results,
       visible: true,
     },
     {
-      id: 'objections',
-      label: 'الاعتراضات',
-      icon: MessageSquareWarning,
+      ...GRADES_SUBTAB_META.objections,
       visible: canViewObjections,
       badge: pendingObjectionsCount > 0 ? pendingObjectionsCount : undefined,
     },
@@ -159,20 +213,44 @@ export function GradesHubTab({
 
   const visibleTabs = tabs.filter((t) => t.visible);
 
+  if (!isFocused) {
+    return (
+      <SubSectionHubGrid
+        title="أقسام الدرجات والتحصيل الدراسي"
+        subtitle="اختر قسماً فرعياً لفتحه منفرداً على كامل الشاشة"
+        ariaLabel="أقسام الدرجات"
+        testIdPrefix="grades-hub-card"
+        items={visibleTabs}
+        selectedId={subTab}
+        onSelect={handleSelectSubTab}
+      />
+    );
+  }
+
+  const activeMeta = GRADES_SUBTAB_META[subTab] || GRADES_SUBTAB_META.grades;
+  const activeBadge =
+    subTab === 'objections' && pendingObjectionsCount > 0
+      ? pendingObjectionsCount
+      : undefined;
+
   return (
     <div className="space-y-3">
-      <UnifiedSubTabs
-        ariaLabel="أقسام الدرجات"
-        activeId={subTab}
-        onChange={handleSelectSubTab}
-        compact
-        items={visibleTabs.map((tab) => ({
-          id: tab.id,
-          label: tab.label,
-          icon: tab.icon,
-          badge: tab.badge,
-        }))}
-      />
+      {!hideFocusedBar && (
+        <FocusedSubSectionBar
+          backLabel="أقسام الدرجات"
+          onBack={() => {
+            setFocused(false);
+            window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+          }}
+          title={activeMeta.label}
+          parentLabel="الدرجات والتحصيل الدراسي"
+          icon={activeMeta.icon}
+          tone={activeMeta.tone}
+          badge={activeBadge}
+          backBadge={subTab !== 'objections' ? pendingObjectionsCount : undefined}
+          testId="grades-focused-back"
+        />
+      )}
 
       {subTab === 'control' && canManageControl && (
         <ControlTab

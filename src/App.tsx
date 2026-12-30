@@ -78,6 +78,7 @@ function AppShell() {
   const [view, setView] = useState<'public' | 'login' | 'admin'>(() =>
     window.location.pathname.startsWith('/admin') ? 'login' : 'public'
   );
+  const [adminFocusMode, setAdminFocusMode] = useState(false);
   const [settings, setSettings] = useState<SchoolSettings>(DEFAULT_SETTINGS);
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>(
     () => resolveAcademicYearsWithFallback([], DEFAULT_SETTINGS.academicYear) as AcademicYear[]
@@ -433,14 +434,16 @@ function AppShell() {
           style={rootBgInline}
           className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#071224] text-[#0F172A] dark:text-slate-100 transition-colors pb-[env(safe-area-inset-bottom,0px)] print:pb-0"
         >
-          <Navbar
-            settings={settings}
-            admin={admin}
-            studentSession={studentSession}
-            currentView={view}
-            onNavigate={handleNavigate}
-            onStudentLogout={() => void handleStudentLogout()}
-          />
+          {!(view === 'admin' && admin && adminFocusMode) && (
+            <Navbar
+              settings={settings}
+              admin={admin}
+              studentSession={studentSession}
+              currentView={view}
+              onNavigate={handleNavigate}
+              onStudentLogout={() => void handleStudentLogout()}
+            />
+          )}
 
           {bootLoading && !isStudentSuperAppActive ? (
             <div className="flex-1 flex items-center justify-center p-10 text-sm text-slate-500">
@@ -463,8 +466,15 @@ function AppShell() {
               onAdminUpdated={handleAdminUpdated}
               onSettingsUpdated={setSettings}
               onPublicDataChanged={handlePublicDataChanged}
-              onLogout={handleLogout}
-              onViewPublic={handleViewPublic}
+              onLogout={() => {
+                setAdminFocusMode(false);
+                handleLogout();
+              }}
+              onViewPublic={() => {
+                setAdminFocusMode(false);
+                handleViewPublic();
+              }}
+              onFocusModeChange={setAdminFocusMode}
             />
           ) : isStudentSuperAppActive && studentSession ? (
             <StudentDashboard
