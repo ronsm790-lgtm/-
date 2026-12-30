@@ -65,12 +65,14 @@ import {
   buildQualificationRegisterRows,
   buildStudentSlotScoresMap,
   computeAdminEffortEvaluation,
+  computeFinalGradeRowEvaluation,
   getAdminEffortTargetKey,
   getAdminEffortTitle,
   resolveAdminEffortExamKind,
   resolveFinalExamExemptionEval,
   type AdminEffortEvaluation,
   type FinalExamExemptionEval,
+  type FinalGradeRowEvaluation,
 } from '../../lib/adminEffortRules.ts';
 import {
   checkGradeConsistency,
@@ -895,101 +897,42 @@ export function GradesTab({
     yearSnapshotGrades,
   ]);
 
-  const autoFilledFinalKeysRef = useRef<Set<string>>(new Set());
+  const finalExamExamIds = useMemo(
+    () => new Set(exams.filter((e) => matchIraqiExamSlot(e.name) === 'finalExam').map((e) => e.id)),
+    [exams]
+  );
 
-  // Automatically repeat annual effort score into Final Grade for any exempt student whose Final Grade cell is empty
-  useEffect(() => {
-    if (!isFinalGradeSelected || !canEdit || loading || rows.length === 0) return;
-    const ctxKey = buildBatchContextKey();
-    const updates = new Map<number, { score: string; notes?: string }>();
+  const finalGradeEvalByStudentId = useMemo(() => {
+    const map: Record<number, FinalGradeRowEvaluation> = {};
+    if (!isFinalGradeSelected || !subjectId || !selectedClassObj) return map;
+    const targetSubjectId = Number(subjectId);
     for (const r of rows) {
       const exEval = finalExamExemptionByStudentId[r.studentId];
-      if (!exEval?.isExempt || exEval.autoFinalGrade === null) continue;
-      const fillKey = `${ctxKey}:${r.studentId}:${exEval.autoFinalGrade}:${exEval.isExempt}`;
-      if (autoFilledFinalKeysRef.current.has(fillKey)) continue;
-      autoFilledFinalKeysRef.current.add(fillKey);
-      if (r.score.trim() === '') {
-        updates.set(r.studentId, {
-          score: String(exEval.autoFinalGrade),
-          notes: r.notes.trim() ? r.notes : 'معفو',
-        });
+      let finalExamScore: number | null = null;
+      for (const g of yearSnapshotGrades) {
+        if (g.studentId !== r.studentId || g.subjectId !== targetSubjectId) continue;
+        if (!finalExamExamIds.has(g.examId)) continue;
+        if (g.score === null || g.score === undefined || !Number.isFinite(g.score)) continue;
+        finalExamScore = g.score;
       }
+      map[r.studentId] = computeFinalGradeRowEvaluation({
+        annualEffort: exEval?.annualEffort ?? null,
+        finalExamScore,
+        isExempt: Boolean(exEval?.isExempt),
+        isGeneralExempt: Boolean(exEval?.isGeneralExempt),
+        isIndividualExempt: Boolean(exEval?.isIndividualExempt),
+      });
     }
-    if (updates.size === 0) return;
-    setRows((prev) =>
-      prev.map((row) => {
-        const patch = updates.get(row.studentId);
-        if (!patch) return row;
-        return {
-          ...row,
-          score: patch.score,
-          notes: patch.notes ?? row.notes,
-        };
-      })
-    );
-    setDirtyStudentIds((prev) => {
-      const next = new Set(prev);
-      for (const id of updates.keys()) next.add(id);
-      return Array.from(next);
-    });
-  }, [buildBatchContextKey, canEdit, finalExamExemptionByStudentId, isFinalGradeSelected, loading, rows]);
-
-  const syncExemptStudentFinalGrade = useCallback(
-    async (studentId: number, autoScore: number, isNowExempt: boolean) => {
-      if (!finalGradeExamObj || !subjectId || !selectedClassObj || selectedClassObj.isMinisterial) return;
-      if (!isNowExempt) return;
-      const targetSubjectId = Number(subjectId);
-      const targetYearId = selectedYearId ?? undefined;
-      try {
-        await apiFetch('/api/admin/grades/save', {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(targetYearId ? { yearId: targetYearId } : {}),
-            subjectId: targetSubjectId,
-            examId: finalGradeExamObj.id,
-            entries: [
-              {
-                studentId,
-                score: autoScore,
-                status: 'draft',
-                notes: 'معفو',
-              },
-            ],
-          }),
-        });
-        setYearSnapshotGrades((prev) => {
-          const idx = prev.findIndex(
-            (g) =>
-              g.studentId === studentId &&
-              g.subjectId === targetSubjectId &&
-              g.examId === finalGradeExamObj.id
-          );
-          const nextRec: GradeRecord = {
-            id: idx >= 0 ? prev[idx].id : -Date.now(),
-            academicYearId: targetYearId ?? 1,
-            studentId,
-            subjectId: targetSubjectId,
-            examId: finalGradeExamObj.id,
-            score: autoScore,
-            status: 'draft',
-            notes: 'معفو',
-            updatedBy: admin.username,
-            updatedAt: new Date().toISOString(),
-            publishedAt: null,
-          };
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = { ...copy[idx], ...nextRec };
-            return copy;
-          }
-          return [...prev, nextRec];
-        });
-      } catch {
-        // Non-blocking background sync
-      }
-    },
-    [admin.username, finalGradeExamObj, selectedClassObj, selectedYearId, subjectId]
-  );
+    return map;
+  }, [
+    finalExamExamIds,
+    finalExamExemptionByStudentId,
+    isFinalGradeSelected,
+    rows,
+    selectedClassObj,
+    subjectId,
+    yearSnapshotGrades,
+  ]);
 
   const exemptionRegister = useMemo(() => {
     if (isTeacher || !selectedClassObj || selectedClassObj.isMinisterial) {
@@ -1974,6 +1917,122 @@ export function GradesTab({
     }
   };
 
+  const handleCalculateFinalGrades = async () => {
+    if (!isFinalGradeSelected || !classId || !subjectId || !examId || !canEdit) return;
+    setFeedback(null);
+    setCalculating(true);
+    try {
+      let exemptApplied = 0;
+      let examComputed = 0;
+      let incompleteCount = 0;
+      const entriesToSave: Array<{
+        studentId: number;
+        score: number;
+        status: GradeStatus;
+        notes: string;
+      }> = [];
+      const patchById = new Map<number, { score: string; notes: string }>();
+
+      for (const r of rowsRef.current) {
+        const fgEval = finalGradeEvalByStudentId[r.studentId];
+        if (!fgEval || fgEval.computedFinalGrade === null) {
+          incompleteCount += 1;
+          continue;
+        }
+        const nextScoreStr = String(fgEval.computedFinalGrade);
+        const nextNotes = fgEval.isExempt ? 'معفو' : r.notes;
+        patchById.set(r.studentId, { score: nextScoreStr, notes: nextNotes });
+        entriesToSave.push({
+          studentId: r.studentId,
+          score: fgEval.computedFinalGrade,
+          status: r.status === 'published' ? 'published' : 'draft',
+          notes: nextNotes,
+        });
+        if (fgEval.isExempt) exemptApplied += 1;
+        else examComputed += 1;
+      }
+
+      if (entriesToSave.length === 0) {
+        setFeedback({
+          type: 'error',
+          message: `لا توجد درجات مكتملة لحساب الدرجة النهائية (غير مكتمل: ${incompleteCount} طالب). يرجى استكمال السعي السنوي والامتحان النهائي أولاً.`,
+        });
+        return;
+      }
+
+      const targetYearId = selectedYearId ?? undefined;
+      await saveWithOfflineFallback(
+        '/api/admin/grades/save',
+        'POST',
+        {
+          ...(targetYearId ? { yearId: targetYearId } : {}),
+          subjectId: Number(subjectId),
+          examId: Number(examId),
+          entries: entriesToSave,
+        },
+        `حساب الدرجة النهائية (${entriesToSave.length} طالب)`
+      );
+
+      setRows((prev) =>
+        prev.map((row) => {
+          const patch = patchById.get(row.studentId);
+          return patch ? { ...row, score: patch.score, notes: patch.notes } : row;
+        })
+      );
+      for (const entry of entriesToSave) {
+        savedSnapshotRef.current[entry.studentId] = {
+          score: String(entry.score),
+          status: entry.status,
+          notes: entry.notes,
+        };
+      }
+      setDirtyStudentIds((prev) => prev.filter((id) => !patchById.has(id)));
+      setFeedback({
+        type: 'success',
+        message: `تم حساب وحفظ الدرجة النهائية لـ ${entriesToSave.length} طالب (معفو: ${exemptApplied} · بالامتحان النهائي: ${examComputed}${incompleteCount > 0 ? ` · غير مكتمل: ${incompleteCount}` : ''}).`,
+      });
+      await Promise.all([loadBatch(true), loadYearSnapshot()]);
+      onChanged();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'تعذر حساب الدرجة النهائية.' });
+    } finally {
+      setCalculating(false);
+    }
+  };
+
+  const handleCalculateFinalExamExemptions = async () => {
+    if (!isFinalExamSelected || !classId || !canEdit) return;
+    setFeedback(null);
+    setCalculating(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        processedStudents: number;
+        generalExemptCount: number;
+        individualSubjectCount: number;
+        status: 'draft' | 'published';
+      }>('/api/admin/exemptions/calculate', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(selectedYearId ? { yearId: selectedYearId } : {}),
+          classId: Number(classId),
+          sectionId: effectiveSectionId || 'all',
+          targetStatus: 'draft',
+        }),
+      });
+      setFeedback({
+        type: 'success',
+        message: `تم حساب واعتماد الإعفاء لـ ${res.processedStudents} طالب: إعفاء عام (${res.generalExemptCount}) · مواد إعفاء فردي (${res.individualSubjectCount}).`,
+      });
+      await Promise.all([loadBatch(true), loadYearSnapshot()]);
+      onChanged();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'تعذر حساب الإعفاء.' });
+    } finally {
+      setCalculating(false);
+    }
+  };
+
   const handleDownloadScopedTemplate = async (scope: 'selected' | 'all') => {
     setDownloadingTemplate(true);
     setFeedback(null);
@@ -2822,7 +2881,7 @@ export function GradesTab({
             <span className="inline-flex items-center gap-1 font-semibold">
               <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>
-                ضوابط الإعفاء: العام ≥{activeExemptionRules.generalMinAvg} (كل مادة ≥{activeExemptionRules.minSubject}) · الفردي ≥{activeExemptionRules.individualMin} — تتكرر درجة السعي تلقائياً في الدرجة النهائية للمعفيين
+                ضوابط الإعفاء: العام ≥{activeExemptionRules.generalMinAvg} (كل مادة ≥{activeExemptionRules.minSubject}) · الفردي ≥{activeExemptionRules.individualMin} — يُعتمد فقط عند الضغط على «حساب الإعفاء»
               </span>
             </span>
           </div>
@@ -2830,9 +2889,9 @@ export function GradesTab({
         {isFinalGradeSelected && !isTeacher && (
           <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-600 dark:text-slate-300">
             <span className="inline-flex items-center gap-1 font-semibold">
-              <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <Calculator className="w-3 h-3 text-[#1E4E8C] dark:text-blue-400 shrink-0" />
               <span>
-                للطالب المعفو (إعفاء عام ≥{activeExemptionRules.generalMinAvg} مع كل مادة ≥{activeExemptionRules.minSubject}، أو فردي ≥{activeExemptionRules.individualMin}) تُكرَّر درجة السعي السنوي تلقائياً في عمود الدرجة النهائية
+                الدرجة النهائية = (السعي السنوي + الامتحان النهائي) ÷ 2 · وللمعفو (عام ≥{activeExemptionRules.generalMinAvg} / كل مادة ≥{activeExemptionRules.minSubject}، أو فردي ≥{activeExemptionRules.individualMin}) تُكرَّر درجة السعي عند الضغط على «حساب الدرجة النهائية»
               </span>
             </span>
           </div>
@@ -3104,9 +3163,9 @@ export function GradesTab({
           ) : (
             <div
               className={`grid gap-1.5 ${
-                (activeEffortKind || isFinalExamSelected) && canEdit && canPublish
+                (activeEffortKind || isFinalExamSelected || isFinalGradeSelected) && canEdit && canPublish
                   ? 'grid-cols-2 sm:grid-cols-4'
-                  : ((activeEffortKind || isFinalExamSelected) && canEdit) || (canEdit && canPublish)
+                  : ((activeEffortKind || isFinalExamSelected || isFinalGradeSelected) && canEdit) || (canEdit && canPublish)
                     ? 'grid-cols-2 sm:grid-cols-3'
                     : 'grid-cols-2'
               }`}
@@ -3121,6 +3180,32 @@ export function GradesTab({
                 >
                   <Calculator className={`w-3 h-3 shrink-0 text-[#E3B946] ${calculating ? 'animate-pulse' : ''}`} />
                   <span>{calculating ? 'جاري الحساب...' : 'حساب السعي'}</span>
+                </button>
+              )}
+
+              {/* Show Calculate Exemption button ONLY on Final Exam for 4th/5th grades */}
+              {canEdit && isFinalExamSelected && (
+                <button
+                  type="button"
+                  disabled={calculating || loading || !classId}
+                  onClick={() => void handleCalculateFinalExamExemptions()}
+                  className="h-8 px-2 rounded-lg border border-[#1E4E8C] bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <ShieldCheck className={`w-3 h-3 shrink-0 text-[#E3B946] ${calculating ? 'animate-pulse' : ''}`} />
+                  <span>{calculating ? 'جاري الحساب...' : 'حساب الإعفاء'}</span>
+                </button>
+              )}
+
+              {/* Show Calculate Final Grade button ONLY on Final Grade for 4th/5th grades */}
+              {canEdit && isFinalGradeSelected && (
+                <button
+                  type="button"
+                  disabled={calculating || loading || !classId || !subjectId}
+                  onClick={() => void handleCalculateFinalGrades()}
+                  className="h-8 px-2 rounded-lg border border-[#1E4E8C] bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Calculator className={`w-3 h-3 shrink-0 text-[#E3B946] ${calculating ? 'animate-pulse' : ''}`} />
+                  <span>{calculating ? 'جاري الحساب...' : 'حساب الدرجة النهائية'}</span>
                 </button>
               )}
 
@@ -3845,17 +3930,12 @@ export function GradesTab({
                           <th className="py-2 px-1 w-12 text-center">السنوي</th>
                         </>
                       ) : isFinalExamSelected ? (
-                        <>
-                          <th className="py-2 px-1 w-10 text-center">السنوي</th>
-                          <th className="py-2 px-1 w-14 text-center">الدرجة</th>
-                          <th className="py-2 px-1 w-14 text-center">الإعفاء</th>
-                          <th className="py-2 px-1 w-11 text-center">النهائي</th>
-                        </>
+                        <th className="py-2 px-1 w-16 text-center">الامتحان النهائي</th>
                       ) : isFinalGradeSelected ? (
                         <>
-                          <th className="py-2 px-1 w-10 text-center">السنوي</th>
-                          <th className="py-2 px-1 w-14 text-center">النهائية</th>
-                          <th className="py-2 px-1 w-14 text-center">الإعفاء</th>
+                          <th className="py-2 px-0.5 w-10 text-center">السنوي</th>
+                          <th className="py-2 px-0.5 w-12 text-center">النهائي</th>
+                          <th className="py-2 px-1 w-12 text-center">النهائية</th>
                         </>
                       ) : (
                         <th className="py-2 px-1 w-14 text-center">الدرجة</th>
@@ -3868,12 +3948,15 @@ export function GradesTab({
                       const check = validateScoreInput(r.score, maxScore);
                       const effortEval = activeEffortKind ? effortEvalByStudentId[r.studentId] : undefined;
                       const exEval = (isFinalExamSelected || isFinalGradeSelected) ? finalExamExemptionByStudentId[r.studentId] : undefined;
+                      const fgEval = isFinalGradeSelected ? finalGradeEvalByStudentId[r.studentId] : undefined;
                       const cmp = !activeEffortKind ? consistencyByStudentId[r.studentId] : undefined;
                       const hasWarning = Boolean(
-                        effortEval?.warning || exEval?.warning || (cmp && !cmp.isConsistent)
+                        effortEval?.warning || (isFinalExamSelected && exEval?.warning) || (cmp && !cmp.isConsistent)
                       );
-                      const hasMissingAlert = Boolean(effortEval?.sources.some((s) => s.missingAlert));
-                      const overrideKey = `${r.studentId}:${subjectId}`;
+                      const hasMissingAlert = Boolean(
+                        effortEval?.sources.some((s) => s.missingAlert) ||
+                        (isFinalGradeSelected && (fgEval?.missingAnnual || fgEval?.missingFinalExam))
+                      );
                       return (
                         <tr
                           key={r.studentId}
@@ -3903,13 +3986,13 @@ export function GradesTab({
                                 <span>{effortEval.warning.message}</span>
                               </p>
                             )}
-                            {!effortEval?.warning && exEval?.warning && (
+                            {isFinalExamSelected && !effortEval?.warning && exEval?.warning && (
                               <p className="text-[9.5px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-0.5 leading-tight mt-0.5">
                                 <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
                                 <span>{exEval.warning.message}</span>
                               </p>
                             )}
-                            {!effortEval?.warning && !exEval?.warning && cmp && !cmp.isConsistent && (
+                            {!effortEval?.warning && !(isFinalExamSelected && exEval?.warning) && cmp && !cmp.isConsistent && (
                               <p className="text-[9.5px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-0.5 tabular-nums leading-tight mt-0.5">
                                 <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
                                 <span>
@@ -3933,20 +4016,37 @@ export function GradesTab({
                                 {src.score !== null ? src.score : src.missingAlert ? 'ناقص' : '—'}
                               </td>
                             ))}
-                          {(isFinalExamSelected || isFinalGradeSelected) && (
-                            <td
-                              className={`py-1.5 px-1 text-center text-[10.5px] font-bold tabular-nums ${
-                                exEval?.annualEffort === null
-                                  ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
-                                  : exEval?.isExempt
-                                    ? 'text-emerald-800 dark:text-emerald-300'
-                                    : 'text-slate-700 dark:text-slate-200'
-                              }`}
-                            >
-                              {exEval?.annualEffort !== null && exEval?.annualEffort !== undefined
-                                ? exEval.annualEffort
-                                : 'ناقص'}
-                            </td>
+                          {isFinalGradeSelected && (
+                            <>
+                              <td
+                                className={`py-1.5 px-0.5 text-center text-[10.5px] font-bold tabular-nums ${
+                                  fgEval?.missingAnnual
+                                    ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
+                                    : fgEval?.isExempt
+                                      ? 'text-emerald-800 dark:text-emerald-300'
+                                      : 'text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {fgEval?.annualEffort !== null && fgEval?.annualEffort !== undefined
+                                  ? fgEval.annualEffort
+                                  : 'ناقص'}
+                              </td>
+                              <td
+                                className={`py-1.5 px-0.5 text-center text-[10px] font-extrabold tabular-nums ${
+                                  fgEval?.isExempt
+                                    ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/35'
+                                    : fgEval?.missingFinalExam
+                                      ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
+                                      : 'text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {fgEval?.isExempt
+                                  ? 'معفو'
+                                  : fgEval?.finalExamScore !== null && fgEval?.finalExamScore !== undefined
+                                    ? fgEval.finalExamScore
+                                    : 'ناقص'}
+                              </td>
+                            </>
                           )}
                           <td className="py-1.5 px-1 text-center">
                             <input
@@ -3957,8 +4057,8 @@ export function GradesTab({
                               placeholder={
                                 isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
                                   ? 'معفو'
-                                  : isFinalGradeSelected && exEval?.autoFinalGrade !== null && exEval?.autoFinalGrade !== undefined
-                                    ? String(exEval.autoFinalGrade)
+                                  : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
+                                    ? String(fgEval.computedFinalGrade)
                                     : effortEval?.computedScore !== null && effortEval?.computedScore !== undefined
                                       ? String(effortEval.computedScore)
                                       : ''
@@ -3966,9 +4066,9 @@ export function GradesTab({
                               disabled={!canEdit}
                               value={r.score}
                               onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                              className={`w-11 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
+                              className={`w-12 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
                                 (isFinalExamSelected && exEval?.isExempt && r.score.trim() === '') ||
-                                (isFinalGradeSelected && exEval?.isExempt)
+                                (isFinalGradeSelected && fgEval?.isExempt)
                                   ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900 dark:text-emerald-200 placeholder:text-emerald-700'
                                   : !check.valid
                                     ? 'border-rose-500 text-rose-700 placeholder:text-slate-400/90'
@@ -3978,49 +4078,6 @@ export function GradesTab({
                               }`}
                             />
                           </td>
-                          {(isFinalExamSelected || isFinalGradeSelected) && (
-                            <td className="py-1.5 px-1 text-center">
-                              <button
-                                type="button"
-                                disabled={!canEdit}
-                                onClick={() => {
-                                  const nextExempt = !exEval?.isExempt;
-                                  setManualExemptOverrides((prev) => ({
-                                    ...prev,
-                                    [overrideKey]: nextExempt,
-                                  }));
-                                  if (nextExempt && exEval?.annualEffort !== null && exEval?.annualEffort !== undefined) {
-                                    if (isFinalExamSelected) {
-                                      void syncExemptStudentFinalGrade(r.studentId, exEval.annualEffort, true);
-                                    } else if (isFinalGradeSelected && r.score.trim() === '') {
-                                      updateRow(r.studentId, { score: String(exEval.annualEffort), notes: r.notes || 'معفو' });
-                                    }
-                                  }
-                                }}
-                                title={exEval?.detail || 'انقر لتبديل حالة الإعفاء يدوياً'}
-                                className={`h-7 px-1.5 rounded-md border text-[10px] font-extrabold whitespace-nowrap cursor-pointer disabled:opacity-60 ${
-                                  exEval?.isExempt
-                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:border-emerald-700 dark:text-emerald-200'
-                                    : 'border-slate-200 bg-slate-50 text-slate-500 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400'
-                                }`}
-                              >
-                                {exEval?.isExempt ? 'معفو' : '—'}
-                              </button>
-                            </td>
-                          )}
-                          {isFinalExamSelected && (
-                            <td
-                              className={`py-1.5 px-1 text-center text-[10.5px] font-extrabold tabular-nums ${
-                                exEval?.autoFinalGrade !== null && exEval?.autoFinalGrade !== undefined
-                                  ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50/60 dark:bg-emerald-950/30'
-                                  : 'text-slate-300 dark:text-slate-600'
-                              }`}
-                            >
-                              {exEval?.autoFinalGrade !== null && exEval?.autoFinalGrade !== undefined
-                                ? exEval.autoFinalGrade
-                                : '—'}
-                            </td>
-                          )}
                           <td className="py-1.5 px-1 text-center">
                             <select
                               aria-label={`حالة درجة الطالب ${r.fullName}`}
@@ -4088,17 +4145,12 @@ export function GradesTab({
                           <th className="py-2 px-2 w-24 text-center">السعي السنوي</th>
                         </>
                       ) : isFinalExamSelected ? (
-                        <>
-                          <th className="py-2 px-2 w-24 text-center">السعي السنوي</th>
-                          <th className="py-2 px-2 w-24 text-center">الامتحان النهائي</th>
-                          <th className="py-2 px-2 w-28 text-center">حالة الإعفاء</th>
-                          <th className="py-2 px-2 w-24 text-center">الدرجة النهائية</th>
-                        </>
+                        <th className="py-2 px-2 w-28 text-center">الامتحان النهائي</th>
                       ) : isFinalGradeSelected ? (
                         <>
                           <th className="py-2 px-2 w-24 text-center">السعي السنوي</th>
+                          <th className="py-2 px-2 w-28 text-center">الامتحان النهائي</th>
                           <th className="py-2 px-2 w-24 text-center">الدرجة النهائية</th>
-                          <th className="py-2 px-2 w-28 text-center">حالة الإعفاء</th>
                         </>
                       ) : (
                         <th className="py-2 px-2 w-24 text-center">الدرجة ({maxScore})</th>
@@ -4117,12 +4169,15 @@ export function GradesTab({
                       const check = validateScoreInput(r.score, maxScore);
                       const effortEval = activeEffortKind ? effortEvalByStudentId[r.studentId] : undefined;
                       const exEval = (isFinalExamSelected || isFinalGradeSelected) ? finalExamExemptionByStudentId[r.studentId] : undefined;
+                      const fgEval = isFinalGradeSelected ? finalGradeEvalByStudentId[r.studentId] : undefined;
                       const cmp = !activeEffortKind ? consistencyByStudentId[r.studentId] : undefined;
                       const hasWarning = Boolean(
-                        effortEval?.warning || exEval?.warning || (cmp && !cmp.isConsistent)
+                        effortEval?.warning || (isFinalExamSelected && exEval?.warning) || (cmp && !cmp.isConsistent)
                       );
-                      const hasMissingAlert = Boolean(effortEval?.sources.some((s) => s.missingAlert));
-                      const overrideKey = `${r.studentId}:${subjectId}`;
+                      const hasMissingAlert = Boolean(
+                        effortEval?.sources.some((s) => s.missingAlert) ||
+                        (isFinalGradeSelected && (fgEval?.missingAnnual || fgEval?.missingFinalExam))
+                      );
                       return (
                         <tr
                           key={r.studentId}
@@ -4147,13 +4202,13 @@ export function GradesTab({
                                 <span>{effortEval.warning.message}</span>
                               </p>
                             )}
-                            {!effortEval?.warning && exEval?.warning && (
+                            {isFinalExamSelected && !effortEval?.warning && exEval?.warning && (
                               <p className="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5 flex items-center gap-1 leading-tight">
                                 <AlertTriangle className="w-3 h-3 shrink-0" />
                                 <span>{exEval.warning.message}</span>
                               </p>
                             )}
-                            {!effortEval?.warning && !exEval?.warning && cmp && !cmp.isConsistent && (
+                            {!effortEval?.warning && !(isFinalExamSelected && exEval?.warning) && cmp && !cmp.isConsistent && (
                               <p className="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5 flex items-center gap-1 leading-tight tabular-nums">
                                 <AlertTriangle className="w-3 h-3 shrink-0" />
                                 <span>
@@ -4187,20 +4242,41 @@ export function GradesTab({
                                 {src.score !== null ? src.score : src.missingAlert ? 'غير متوفر' : '—'}
                               </td>
                             ))}
-                          {(isFinalExamSelected || isFinalGradeSelected) && (
-                            <td
-                              className={`py-1.5 px-2 text-center text-xs font-extrabold tabular-nums ${
-                                exEval?.annualEffort === null
-                                  ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
-                                  : exEval?.isExempt
-                                    ? 'text-emerald-800 dark:text-emerald-300'
-                                    : 'text-slate-700 dark:text-slate-200'
-                              }`}
-                            >
-                              {exEval?.annualEffort !== null && exEval?.annualEffort !== undefined
-                                ? exEval.annualEffort
-                                : 'غير متوفر'}
-                            </td>
+                          {isFinalGradeSelected && (
+                            <>
+                              <td
+                                className={`py-1.5 px-2 text-center text-xs font-extrabold tabular-nums ${
+                                  fgEval?.missingAnnual
+                                    ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
+                                    : fgEval?.isExempt
+                                      ? 'text-emerald-800 dark:text-emerald-300'
+                                      : 'text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {fgEval?.annualEffort !== null && fgEval?.annualEffort !== undefined
+                                  ? fgEval.annualEffort
+                                  : 'غير متوفر'}
+                              </td>
+                              <td
+                                className={`py-1.5 px-2 text-center text-xs font-extrabold tabular-nums ${
+                                  fgEval?.isExempt
+                                    ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/35'
+                                    : fgEval?.missingFinalExam
+                                      ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
+                                      : 'text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {fgEval?.isExempt ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-[11px] font-extrabold text-emerald-800 dark:text-emerald-200">
+                                    معفو
+                                  </span>
+                                ) : fgEval?.finalExamScore !== null && fgEval?.finalExamScore !== undefined ? (
+                                  fgEval.finalExamScore
+                                ) : (
+                                  'غير متوفر'
+                                )}
+                              </td>
+                            </>
                           )}
                           <td className="py-1.5 px-2 text-center">
                             <input
@@ -4214,8 +4290,8 @@ export function GradesTab({
                               placeholder={
                                 isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
                                   ? 'معفو'
-                                  : isFinalGradeSelected && exEval?.autoFinalGrade !== null && exEval?.autoFinalGrade !== undefined
-                                    ? String(exEval.autoFinalGrade)
+                                  : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
+                                    ? String(fgEval.computedFinalGrade)
                                     : effortEval
                                       ? effortEval.computedScore !== null
                                         ? String(effortEval.computedScore)
@@ -4228,7 +4304,7 @@ export function GradesTab({
                               onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
                               className={`w-20 h-8 px-1.5 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
                                 (isFinalExamSelected && exEval?.isExempt && r.score.trim() === '') ||
-                                (isFinalGradeSelected && exEval?.isExempt)
+                                (isFinalGradeSelected && fgEval?.isExempt)
                                   ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900 dark:text-emerald-200 placeholder:text-emerald-700'
                                   : !check.valid
                                     ? 'border-rose-500 text-rose-700 placeholder:text-slate-400/90'
@@ -4237,65 +4313,12 @@ export function GradesTab({
                                       : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
                               }`}
                             />
-                            {isFinalGradeSelected && exEval?.isExempt && exEval.autoFinalGrade !== null && (
+                            {isFinalGradeSelected && fgEval?.isExempt && fgEval.computedFinalGrade !== null && (
                               <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 leading-none whitespace-nowrap">
                                 من السعي السنوي
                               </span>
                             )}
                           </td>
-                          {(isFinalExamSelected || isFinalGradeSelected) && (
-                            <td className="py-1.5 px-2 text-center">
-                              <div className="inline-flex flex-col items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  disabled={!canEdit}
-                                  onClick={() => {
-                                    const nextExempt = !exEval?.isExempt;
-                                    setManualExemptOverrides((prev) => ({
-                                      ...prev,
-                                      [overrideKey]: nextExempt,
-                                    }));
-                                    if (nextExempt && exEval?.annualEffort !== null && exEval?.annualEffort !== undefined) {
-                                      if (isFinalExamSelected) {
-                                        void syncExemptStudentFinalGrade(r.studentId, exEval.annualEffort, true);
-                                      } else if (isFinalGradeSelected && r.score.trim() === '') {
-                                        updateRow(r.studentId, { score: String(exEval.annualEffort), notes: r.notes || 'معفو' });
-                                      }
-                                    }
-                                  }}
-                                  className={`h-7 px-2 rounded-md border text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                                    exEval?.isExempt
-                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/45 dark:border-emerald-700 dark:text-emerald-200'
-                                      : 'border-slate-200 bg-slate-50 text-slate-600 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300'
-                                  }`}
-                                >
-                                  {exEval?.isExempt && <ShieldCheck className="w-3 h-3 shrink-0" />}
-                                  <span>{exEval?.isExempt ? 'معفو' : 'غير معفو'}</span>
-                                </button>
-                                {exEval?.detail && (
-                                  <span className="text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
-                                    {exEval.detail}
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                          )}
-                          {isFinalExamSelected && (
-                            <td className="py-1.5 px-2 text-center">
-                              {exEval?.autoFinalGrade !== null && exEval?.autoFinalGrade !== undefined ? (
-                                <div className="inline-flex flex-col items-center">
-                                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">
-                                    {exEval.autoFinalGrade}
-                                  </span>
-                                  <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
-                                    تلقائي من السعي
-                                  </span>
-                                </div>
-                              ) : (
-                                <span className="text-slate-300 dark:text-slate-600 font-bold">—</span>
-                              )}
-                            </td>
-                          )}
                           <td className="py-1.5 px-2 text-center">
                             <select
                               aria-label={`حالة درجة الطالب ${r.fullName}`}

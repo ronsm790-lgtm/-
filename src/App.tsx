@@ -103,8 +103,25 @@ function AppShell() {
     }) => {
       let resolvedYearName: string | undefined;
       if (Array.isArray(data?.academicYears)) {
+        const migDone =
+          typeof window !== 'undefined' &&
+          window.localStorage?.getItem('almuntadhar_exemption_avg_85_boot_v1') === '1';
+        const normalizedYears = migDone
+          ? data.academicYears
+          : data.academicYears.map((y) =>
+              Number(y.exemptionGeneralMinAvg) === 75
+                ? { ...y, exemptionGeneralMinAvg: 85 }
+                : y
+            );
+        if (!migDone && data.academicYears.length > 0 && typeof window !== 'undefined' && window.localStorage) {
+          try {
+            window.localStorage.setItem('almuntadhar_exemption_avg_85_boot_v1', '1');
+          } catch {
+            // ignore
+          }
+        }
         const safeYears = resolveAcademicYearsWithFallback(
-          data.academicYears,
+          normalizedYears,
           data?.settings?.academicYear || DEFAULT_SETTINGS.academicYear
         ) as AcademicYear[];
         setAcademicYears(safeYears);

@@ -217,10 +217,33 @@ export function saveOfflineBootstrap(
 }
 
 export function loadOfflineBootstrap(yearId?: number | null): CachedBootstrapPayload | null {
-  if (yearId !== undefined && yearId !== null) {
-    return loadOfflineScopedData<CachedBootstrapPayload>(buildBootstrapCacheKey(yearId));
+  const raw =
+    yearId !== undefined && yearId !== null
+      ? loadOfflineScopedData<CachedBootstrapPayload>(buildBootstrapCacheKey(yearId))
+      : loadOfflineScopedData<CachedBootstrapPayload>(buildBootstrapCacheKey(null));
+  if (!raw) return null;
+  const fixYear = (y?: AcademicYear): AcademicYear | undefined =>
+    y && Number(y.exemptionGeneralMinAvg) === 75
+      ? { ...y, exemptionGeneralMinAvg: 85 }
+      : y;
+  try {
+    const done =
+      typeof window !== 'undefined' &&
+      window.localStorage?.getItem('almuntadhar_exemption_avg_85_boot_v1') === '1';
+    if (!done) {
+      return {
+        ...raw,
+        academicYears: Array.isArray(raw.academicYears)
+          ? raw.academicYears.map((y) => fixYear(y)!)
+          : raw.academicYears,
+        currentYear: fixYear(raw.currentYear),
+        selectedYear: fixYear(raw.selectedYear),
+      };
+    }
+  } catch {
+    // ignore storage errors
   }
-  return loadOfflineScopedData<CachedBootstrapPayload>(buildBootstrapCacheKey(null));
+  return raw;
 }
 
 export function purgeYearOfflineCaches(yearId: number): void {

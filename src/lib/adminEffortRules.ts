@@ -616,3 +616,75 @@ export function buildQualificationRegisterRows(params: {
     incompleteCount,
   };
 }
+
+export interface FinalGradeRowEvaluation {
+  annualEffort: number | null;
+  finalExamScore: number | null;
+  /** 'معفو' for exempt students, formatted score for non-exempt, null when missing. */
+  finalExamDisplay: string;
+  isExempt: boolean;
+  isGeneralExempt: boolean;
+  isIndividualExempt: boolean;
+  /** Computed Final Grade: annualEffort if exempt, else roundIraqiHalfUp((annualEffort + finalExam) / 2), else null. */
+  computedFinalGrade: number | null;
+  missingAnnual: boolean;
+  missingFinalExam: boolean;
+}
+
+/**
+ * Evaluates a single student's Final Grade row (الدرجة النهائية) for non-ministerial classes:
+ * - If exempt (general avg >= 85 with all subjects >= 75, OR individual >= 90):
+ *     finalExamDisplay = 'معفو', computedFinalGrade = annualEffort (repeats effort score).
+ * - If NOT exempt:
+ *     finalExamDisplay = numeric score (or ''), computedFinalGrade = (annualEffort + finalExam) / 2
+ *     when BOTH scores are present; otherwise null.
+ */
+export function computeFinalGradeRowEvaluation(params: {
+  annualEffort: number | null;
+  finalExamScore: number | null;
+  isExempt: boolean;
+  isGeneralExempt: boolean;
+  isIndividualExempt: boolean;
+}): FinalGradeRowEvaluation {
+  const { annualEffort, finalExamScore, isExempt, isGeneralExempt, isIndividualExempt } = params;
+  const cleanAnnual =
+    typeof annualEffort === 'number' && Number.isFinite(annualEffort)
+      ? roundIraqiHalfUp(annualEffort)
+      : null;
+  const cleanExam =
+    typeof finalExamScore === 'number' && Number.isFinite(finalExamScore)
+      ? roundIraqiHalfUp(finalExamScore)
+      : null;
+
+  if (isExempt) {
+    return {
+      annualEffort: cleanAnnual,
+      finalExamScore: null,
+      finalExamDisplay: 'معفو',
+      isExempt: true,
+      isGeneralExempt,
+      isIndividualExempt,
+      computedFinalGrade: cleanAnnual,
+      missingAnnual: cleanAnnual === null,
+      missingFinalExam: false,
+    };
+  }
+
+  const computed =
+    cleanAnnual !== null && cleanExam !== null
+      ? roundIraqiHalfUp((cleanAnnual + cleanExam) / 2)
+      : null;
+
+  return {
+    annualEffort: cleanAnnual,
+    finalExamScore: cleanExam,
+    finalExamDisplay: cleanExam !== null ? String(cleanExam) : '',
+    isExempt: false,
+    isGeneralExempt: false,
+    isIndividualExempt: false,
+    computedFinalGrade: computed,
+    missingAnnual: cleanAnnual === null,
+    missingFinalExam: cleanExam === null,
+  };
+}
+

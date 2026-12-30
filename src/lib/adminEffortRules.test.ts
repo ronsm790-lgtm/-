@@ -4,6 +4,7 @@ import {
   buildExemptionRegisterRows,
   buildQualificationRegisterRows,
   computeAdminEffortEvaluation,
+  computeFinalGradeRowEvaluation,
   getAdminEffortTargetKey,
   resolveAdminAnnualOutcome,
   resolveAdminEffortExamKind,
@@ -463,3 +464,71 @@ test('buildQualificationRegisterRows computes Grade 6 ministerial qualification 
   });
   assert.equal(nonMin.rows.length, 0);
 });
+
+test('computeFinalGradeRowEvaluation handles exempt, non-exempt, and missing scores', () => {
+  // Exempt student: finalExamDisplay = "معفو", final grade repeats annual effort
+  const exempt = computeFinalGradeRowEvaluation({
+    annualEffort: 92,
+    finalExamScore: 70,
+    isExempt: true,
+    isGeneralExempt: false,
+    isIndividualExempt: true,
+  });
+  assert.equal(exempt.finalExamDisplay, 'معفو');
+  assert.equal(exempt.finalExamScore, null);
+  assert.equal(exempt.computedFinalGrade, 92);
+  assert.equal(exempt.missingAnnual, false);
+  assert.equal(exempt.missingFinalExam, false);
+
+  // Exempt student missing annual effort -> computedFinalGrade is null
+  const exemptNoAnnual = computeFinalGradeRowEvaluation({
+    annualEffort: null,
+    finalExamScore: null,
+    isExempt: true,
+    isGeneralExempt: true,
+    isIndividualExempt: false,
+  });
+  assert.equal(exemptNoAnnual.finalExamDisplay, 'معفو');
+  assert.equal(exemptNoAnnual.computedFinalGrade, null);
+  assert.equal(exemptNoAnnual.missingAnnual, true);
+
+  // Non-exempt with both scores -> Iraqi half-up average (75 + 80) / 2 = 77.5 -> 78
+  const nonExemptComplete = computeFinalGradeRowEvaluation({
+    annualEffort: 75,
+    finalExamScore: 80,
+    isExempt: false,
+    isGeneralExempt: false,
+    isIndividualExempt: false,
+  });
+  assert.equal(nonExemptComplete.finalExamDisplay, '80');
+  assert.equal(nonExemptComplete.computedFinalGrade, 78);
+  assert.equal(nonExemptComplete.missingAnnual, false);
+  assert.equal(nonExemptComplete.missingFinalExam, false);
+
+  // Non-exempt missing final exam -> computedFinalGrade is null
+  const nonExemptMissingExam = computeFinalGradeRowEvaluation({
+    annualEffort: 75,
+    finalExamScore: null,
+    isExempt: false,
+    isGeneralExempt: false,
+    isIndividualExempt: false,
+  });
+  assert.equal(nonExemptMissingExam.finalExamDisplay, '');
+  assert.equal(nonExemptMissingExam.computedFinalGrade, null);
+  assert.equal(nonExemptMissingExam.missingAnnual, false);
+  assert.equal(nonExemptMissingExam.missingFinalExam, true);
+
+  // Non-exempt missing annual effort -> computedFinalGrade is null
+  const nonExemptMissingAnnual = computeFinalGradeRowEvaluation({
+    annualEffort: null,
+    finalExamScore: 82,
+    isExempt: false,
+    isGeneralExempt: false,
+    isIndividualExempt: false,
+  });
+  assert.equal(nonExemptMissingAnnual.finalExamDisplay, '82');
+  assert.equal(nonExemptMissingAnnual.computedFinalGrade, null);
+  assert.equal(nonExemptMissingAnnual.missingAnnual, true);
+  assert.equal(nonExemptMissingAnnual.missingFinalExam, false);
+});
+

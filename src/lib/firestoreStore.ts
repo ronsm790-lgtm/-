@@ -505,7 +505,35 @@ function serializeStructureForFirestore(structure: StoredStructure): string {
 let structureInitPromise: Promise<StoredStructure> | null = null;
 
 export async function loadSchoolStructure(): Promise<StoredStructure> {
-  const cached = getLocalKvSync<StoredStructure>('school_structure_v1');
+  let cached = getLocalKvSync<StoredStructure>('school_structure_v1');
+  if (cached && Array.isArray(cached.years)) {
+    let migrated = false;
+    try {
+      const done =
+        typeof window !== 'undefined' &&
+        window.localStorage?.getItem('almuntadhar_exemption_avg_85_v1') === '1';
+      if (!done && cached.years.some((y) => Number(y.exemptionGeneralMinAvg) === 75)) {
+        cached = {
+          ...cached,
+          years: cached.years.map((y) =>
+            Number(y.exemptionGeneralMinAvg) === 75
+              ? { ...y, exemptionGeneralMinAvg: 85 }
+              : y
+          ),
+        };
+        setLocalKv('school_structure_v1', cached);
+        migrated = true;
+      }
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem('almuntadhar_exemption_avg_85_v1', '1');
+      }
+    } catch {
+      // safe ignore storage access error
+    }
+    if (migrated && !isClientOffline() && auth.currentUser) {
+      void saveSchoolStructure(cached).catch(() => {});
+    }
+  }
   const localCursor = getSectionSyncCursor('structure');
 
   if (!isClientOffline()) {
