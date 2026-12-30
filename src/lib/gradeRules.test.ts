@@ -962,13 +962,13 @@ test('sortStudentsAlphabetically orders Arabic student names أ to ي and buildS
   assert.ok(file.includes('جرائم_حزب_البعث'));
 });
 
-test('evaluateIraqiExemptions evaluates Individual (>=90) & General (>=75 avg & >=75 all subjects) only for non-ministerial classes', () => {
+test('evaluateIraqiExemptions evaluates Individual (>=90) & General (>=85 avg & >=75 all subjects) only for non-ministerial classes', () => {
   const cls4Subjects: Subject[] = [
     { id: 1, academicYearId: 1, name: 'التربية الإسلامية', maxScore: 100, displayOrder: 1, classId: 2, sectionId: null, isActive: true },
     { id: 2, academicYearId: 1, name: 'اللغة العربية', maxScore: 100, displayOrder: 2, classId: 2, sectionId: null, isActive: true },
     { id: 3, academicYearId: 1, name: 'جرائم حزب البعث', maxScore: 100, displayOrder: 3, classId: 2, sectionId: null, isActive: true },
   ];
-  const rules = { generalMinAvg: 75, minSubject: 75, individualMin: 90 };
+  const rules = { generalMinAvg: 85, minSubject: 75, individualMin: 90 };
 
   // 1) Ministerial Grade 6 MUST NEVER qualify for exemptions
   const ministerialAttempt = evaluateIraqiExemptions({
@@ -980,28 +980,38 @@ test('evaluateIraqiExemptions evaluates Individual (>=90) & General (>=75 avg & 
   assert.equal(ministerialAttempt.overallDecision, null);
   assert.equal(ministerialAttempt.subjectDecisions.every((d) => d.decision === null), true);
 
-  // 2) General Exemption: average >= 75 AND all subjects >= 75 -> all subjects 'exempt' with type 'general'
+  // 2) General Exemption: average >= 85 AND all subjects >= 75 -> all subjects 'exempt' with type 'general'
   const generalExempt = evaluateIraqiExemptions({
     isMinisterial: false,
     subjects: cls4Subjects,
-    annualEffortBySubjectId: new Map([[1, 75], [2, 80], [3, 82]]),
+    annualEffortBySubjectId: new Map([[1, 80], [2, 85], [3, 90]]), // avg = 85, min = 80 >= 75
     rules,
   });
   assert.equal(generalExempt.overallDecision, 'exempt');
   assert.equal(generalExempt.subjectDecisions.every((d) => d.decision === 'exempt' && d.exemptionType === 'general'), true);
 
-  // 3) Average >= 75 overall, BUT one subject < 75 (70) -> NOT General, only Individual >= 90 exempted
-  const individualOnly = evaluateIraqiExemptions({
+  // 3) Average >= 85 overall (88.67), BUT one subject < 75 (74) -> NOT General, only Individual >= 90 exempted
+  const highAvgBlockedByMinSubj = evaluateIraqiExemptions({
     isMinisterial: false,
     subjects: cls4Subjects,
-    annualEffortBySubjectId: new Map([[1, 92], [2, 70], [3, 88]]),
+    annualEffortBySubjectId: new Map([[1, 96], [2, 74], [3, 96]]),
     rules,
   });
-  assert.equal(individualOnly.overallDecision, 'not_exempt');
-  assert.equal(individualOnly.subjectDecisions.find((d) => d.subjectId === 1)?.decision, 'exempt');
-  assert.equal(individualOnly.subjectDecisions.find((d) => d.subjectId === 1)?.exemptionType, 'individual');
-  assert.equal(individualOnly.subjectDecisions.find((d) => d.subjectId === 2)?.decision, 'not_exempt');
-  assert.equal(individualOnly.subjectDecisions.find((d) => d.subjectId === 3)?.decision, 'not_exempt');
+  assert.equal(highAvgBlockedByMinSubj.overallDecision, 'not_exempt');
+  assert.equal(highAvgBlockedByMinSubj.subjectDecisions.find((d) => d.subjectId === 1)?.decision, 'exempt');
+  assert.equal(highAvgBlockedByMinSubj.subjectDecisions.find((d) => d.subjectId === 1)?.exemptionType, 'individual');
+  assert.equal(highAvgBlockedByMinSubj.subjectDecisions.find((d) => d.subjectId === 2)?.decision, 'not_exempt');
+  assert.equal(highAvgBlockedByMinSubj.subjectDecisions.find((d) => d.subjectId === 3)?.decision, 'exempt');
+
+  // 4) All subjects >= 75, BUT average < 85 (80) -> NOT General
+  const below85Avg = evaluateIraqiExemptions({
+    isMinisterial: false,
+    subjects: cls4Subjects,
+    annualEffortBySubjectId: new Map([[1, 78], [2, 80], [3, 82]]),
+    rules,
+  });
+  assert.equal(below85Avg.overallDecision, 'not_exempt');
+  assert.equal(below85Avg.subjectDecisions.every((d) => d.decision === 'not_exempt'), true);
 });
 
 test('buildAllPublishedReportCard reflects exemptions (معفو, finalGrade=annualEffort) and Second Round updates', () => {

@@ -851,7 +851,7 @@ export const DEFAULT_FALLBACK_ACADEMIC_YEAR: FallbackAcademicYearShape = {
   isActive: true,
   grade6MaxFailSubjects: 3,
   grade6DecisionBonus: 10,
-  exemptionGeneralMinAvg: 75,
+  exemptionGeneralMinAvg: 85,
   exemptionMinSubject: 75,
   exemptionIndividualMin: 90,
   attendanceLessonsPerDay: 6,

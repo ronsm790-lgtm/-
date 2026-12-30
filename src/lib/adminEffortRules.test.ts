@@ -108,23 +108,23 @@ test('computeAdminEffortEvaluation requires all 3 components for annual effort',
 
 test('resolveAdminAnnualOutcome renders معفو for 4th/5th exemptions and numeric score otherwise', () => {
   const subjects = [makeSubject(1, 'رياضيات'), makeSubject(2, 'فيزياء')];
-  const rules = { generalMinAvg: 75, minSubject: 75, individualMin: 90 };
+  const rules = { generalMinAvg: 85, minSubject: 75, individualMin: 90 };
 
-  // General exemption: avg = 80, both >= 75
+  // General exemption: avg = 85, both >= 75
   const general = resolveAdminAnnualOutcome({
     isMinisterial: false,
     subjectId: 1,
     classSubjects: subjects,
     annualEffortBySubjectId: new Map([
-      [1, 78],
-      [2, 82],
+      [1, 80],
+      [2, 90],
     ]),
     exemptionRules: rules,
     grade6Rules: { maxFailSubjects: 3, decisionBonus: 10 },
   });
   assert.equal(general.kind, 'exempt_general');
   assert.equal(general.label, 'معفو');
-  assert.equal(general.numericScore, 78);
+  assert.equal(general.numericScore, 80);
 
   // Individual exemption: subject 1 is 92 (>=90), subject 2 is 60 (blocks general)
   const individual = resolveAdminAnnualOutcome({
@@ -176,7 +176,7 @@ test('resolveAdminAnnualOutcome renders مؤهل / غير مؤهل for 6th minis
     makeSubject(3, 'كيمياء'),
     makeSubject(4, 'أحياء'),
   ];
-  const rules = { generalMinAvg: 75, minSubject: 75, individualMin: 90 };
+  const rules = { generalMinAvg: 85, minSubject: 75, individualMin: 90 };
 
   // 1 failing subject (45) lifted by 10 decision bonus -> qualified
   const qualified = resolveAdminAnnualOutcome({
@@ -227,20 +227,20 @@ test('resolveAdminAnnualOutcome renders مؤهل / غير مؤهل for 6th minis
 
 test('buildExemptionRegisterRows filters to exempt students only and keeps non-exempt cells blank', () => {
   const subjects = [makeSubject(1, 'رياضيات'), makeSubject(2, 'فيزياء'), makeSubject(3, 'كيمياء')];
-  const rules = { generalMinAvg: 75, minSubject: 75, individualMin: 90 };
+  const rules = { generalMinAvg: 85, minSubject: 75, individualMin: 90 };
   const students = [
     { id: 1, fullName: 'طالب إعفاء عام', sectionName: 'أ' },
     { id: 2, fullName: 'طالب إعفاء فردي', sectionName: 'أ' },
     { id: 3, fullName: 'طالب غير معفي', sectionName: 'ب' },
   ];
   const efforts = new Map<number, Map<number, number>>([
-    // General exempt (avg 83.3, all >= 75)
+    // General exempt (avg 86.67 >= 85, all >= 75)
     [
       1,
       new Map([
         [1, 80],
-        [2, 85],
-        [3, 85],
+        [2, 90],
+        [3, 90],
       ]),
     ],
     // Individual exempt in subject 1 only (94 >= 90); subject 2 (65) blocks general exemption
@@ -303,9 +303,9 @@ test('buildExemptionRegisterRows filters to exempt students only and keeps non-e
 
 test('resolveFinalExamExemptionEval marks >=90 as معفو, warns on manual score or missing annual effort', () => {
   const subjects = [makeSubject(1, 'رياضيات'), makeSubject(2, 'فيزياء')];
-  const rules = { generalMinAvg: 75, minSubject: 75, individualMin: 90 };
+  const rules = { generalMinAvg: 85, minSubject: 75, individualMin: 90 };
 
-  // Individual exempt (>=90) with no manual exam score
+  // Individual exempt (>=90) with no manual exam score -> autoFinalGrade repeats annualEffort
   const indiv = resolveFinalExamExemptionEval({
     isMinisterial: false,
     subjectId: 1,
@@ -321,6 +321,7 @@ test('resolveFinalExamExemptionEval marks >=90 as معفو, warns on manual scor
   assert.equal(indiv.isIndividualExempt, true);
   assert.equal(indiv.isGeneralExempt, false);
   assert.equal(indiv.label, 'معفو');
+  assert.equal(indiv.autoFinalGrade, 90);
   assert.equal(indiv.warning, null);
 
   // Exempt student with manual score entered -> warns clearly
@@ -336,16 +337,17 @@ test('resolveFinalExamExemptionEval marks >=90 as معفو, warns on manual scor
     enteredExamScore: 88,
   });
   assert.equal(manualOnExempt.isExempt, true);
+  assert.equal(manualOnExempt.autoFinalGrade, 94);
   assert.ok(manualOnExempt.warning);
   assert.equal(manualOnExempt.warning.kind, 'score_on_exempt');
 
-  // General exempt (avg 80, all >=75)
+  // General exempt (avg 85 >= 85, all >=75) -> autoFinalGrade repeats annualEffort (78)
   const general = resolveFinalExamExemptionEval({
     isMinisterial: false,
     subjectId: 2,
     classSubjects: subjects,
     annualEffortBySubjectId: new Map([
-      [1, 82],
+      [1, 92],
       [2, 78],
     ]),
     rules,
@@ -354,6 +356,23 @@ test('resolveFinalExamExemptionEval marks >=90 as معفو, warns on manual scor
   assert.equal(general.isExempt, true);
   assert.equal(general.isGeneralExempt, true);
   assert.equal(general.label, 'معفو');
+  assert.equal(general.autoFinalGrade, 78);
+
+  // Avg >= 85 (85) but one subject < 75 (72) -> NOT general exempt; subject 2 autoFinalGrade is null
+  const blocked = resolveFinalExamExemptionEval({
+    isMinisterial: false,
+    subjectId: 2,
+    classSubjects: subjects,
+    annualEffortBySubjectId: new Map([
+      [1, 98],
+      [2, 72],
+    ]),
+    rules,
+    enteredExamScore: null,
+  });
+  assert.equal(blocked.isGeneralExempt, false);
+  assert.equal(blocked.isExempt, false);
+  assert.equal(blocked.autoFinalGrade, null);
 
   // Missing annual effort warns
   const missing = resolveFinalExamExemptionEval({

@@ -18,7 +18,7 @@ import type { SchoolSettings, Subject } from '../../types/school.ts';
 import { OfficialSheetHeader, PrincipalSignature } from '../ReportCard.tsx';
 import { ResponsiveSheetFrame } from '../ui/ResponsiveSheetFrame.tsx';
 
-const ROWS_PER_A4_PAGE = 22;
+const ROWS_PER_A4_PAGE = 50;
 
 const FALLBACK_SETTINGS: Pick<
   SchoolSettings,
@@ -112,7 +112,7 @@ export function RegisterA4Modal({
     if (els.length === 0) return;
     setBusyAction('print');
     try {
-      await printElementsAsImages(els, 'landscape', { pixelRatio: 2 });
+      await printElementsAsImages(els, 'portrait', { pixelRatio: 2 });
     } catch {
       window.print();
     } finally {
@@ -128,7 +128,7 @@ export function RegisterA4Modal({
       const baseTitle = isExemption
         ? `كشف-المعفيين-${classNameLabel}-${sectionLabel}.pdf`
         : `كشف-المؤهلين-${classNameLabel}-${sectionLabel}.pdf`;
-      await exportElementsAsPdf(els, baseTitle.replace(/\s+/g, '_'), 'landscape', {
+      await exportElementsAsPdf(els, baseTitle.replace(/\s+/g, '_'), 'portrait', {
         pixelRatio: 2,
         marginMm: 4,
       });
@@ -160,7 +160,7 @@ export function RegisterA4Modal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[96vw] xl:max-w-[1360px] max-h-[94vh] bg-slate-100 dark:bg-[#081526] border border-slate-300 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-[96vw] xl:max-w-[980px] max-h-[94vh] bg-slate-100 dark:bg-[#081526] border border-slate-300 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Modal Header */}
@@ -186,7 +186,7 @@ export function RegisterA4Modal({
                   : `كشف المؤهلين — ${classNameLabel} (${sectionLabel})`}
               </h3>
               <p className="text-[10.5px] text-slate-300 truncate m-0">
-                معاينة وطباعة صفحة A4 رسمية · {rulesHint}
+                معاينة وطباعة صفحة A4 عمودية (50 طالباً/صفحة) · {rulesHint}
               </p>
             </div>
           </div>
@@ -339,11 +339,11 @@ export function RegisterA4Modal({
                       pageRefs.current[pageIdx] = el;
                     }}
                     dir="rtl"
-                    className={`print-a4-root print-sheet a4-landscape-sheet mx-auto border-[2.5px] border-[#0B1F3A] bg-white text-black p-3.5 shadow-lg flex flex-col justify-between ${
+                    className={`print-a4-root print-sheet a4-portrait-sheet mx-auto border-[2px] border-[#0B1F3A] bg-white text-black p-2 shadow-lg flex flex-col justify-between ${
                       pageIdx < pages.length - 1 ? 'print-page-break' : ''
                     }`}
                   >
-                    <div className="border border-black/80 p-3 flex-1 flex flex-col gap-2.5 bg-white">
+                    <div className="border border-black/80 p-1.5 flex-1 flex flex-col gap-1 bg-white">
                       {/* Official Iraqi School Header */}
                       <OfficialSheetHeader
                         density="roster"
@@ -353,55 +353,55 @@ export function RegisterA4Modal({
                         schoolName={headerInfo.schoolName}
                         emblemUrl={headerInfo.emblemUrl}
                         metaItems={[
-                          <span key="year" className="text-[11px] font-semibold text-black">
-                            العام الدراسي:{' '}
+                          <span key="year" className="text-[9.5px] font-semibold text-black">
+                            العام:{' '}
                             <span dir="ltr" className="font-bold tabular-nums whitespace-nowrap">
                               {headerInfo.academicYear}
                             </span>
                           </span>,
-                          <span key="cls" className="text-[11px] font-bold text-black">
+                          <span key="cls" className="text-[9.5px] font-bold text-black">
                             الصف: <span className="font-extrabold">{classNameLabel}</span>
                           </span>,
-                          <span key="sec" className="text-[11px] font-bold text-black">
+                          <span key="sec" className="text-[9.5px] font-bold text-black">
                             الشعبة: <span className="font-extrabold">{sectionLabel}</span>
                           </span>,
-                          <span key="pg" className="text-[10.5px] font-semibold text-neutral-700">
-                            الصفحة: {pageIdx + 1} من {pages.length}
+                          <span key="pg" className="text-[9px] font-semibold text-neutral-700">
+                            صفحة {pageIdx + 1} / {pages.length} ({startSeq + 1}–{startSeq + pageRows.length})
                           </span>,
                         ]}
                       />
 
                       {/* Title Banner */}
-                      <div className="flex items-center justify-between gap-3 px-3 py-1.5 bg-[#0B1F3A] text-white border border-black">
-                        <h2 className="font-display text-[13.5px] font-extrabold m-0">
+                      <div className="flex items-center justify-between gap-2 px-2 py-0.5 bg-[#0B1F3A] text-white border border-black">
+                        <h2 className="font-display text-[11px] font-extrabold m-0">
                           {sheetTitle}
                         </h2>
-                        <span className="text-[10.5px] font-bold text-[#F6E29D] whitespace-nowrap">
+                        <span className="text-[8.5px] font-bold text-[#F6E29D] whitespace-nowrap">
                           {rulesHint}
                         </span>
                       </div>
 
-                      {/* Official Matrix Table */}
+                      {/* Official Portrait Matrix Table (fits 50 students per A4 page) */}
                       <div className="flex-1">
                         <table className="w-full table-fixed border-collapse text-center">
                           <thead>
                             <tr className="bg-[#E5E7EB] text-black">
-                              <th className="w-[32px] border border-black py-1.5 px-1 text-[10.5px] font-extrabold">
+                              <th className="w-[22px] border border-black py-1 px-0.5 text-[8px] font-extrabold">
                                 ت
                               </th>
-                              <th className="w-[170px] border border-black py-1.5 px-1.5 text-[11px] font-extrabold">
+                              <th className="w-[134px] border border-black py-1 px-1 text-[8.5px] font-extrabold">
                                 اسم الطالب
                               </th>
                               {subjects.map((sub) => (
                                 <th
                                   key={sub.id}
-                                  className="border border-black py-1.5 px-1 text-[9.5px] font-extrabold leading-tight break-words"
+                                  className="border border-black py-0.5 px-0.5 text-[7px] font-extrabold leading-[1.15] break-words"
                                 >
                                   {sub.name}
                                 </th>
                               ))}
                               <th
-                                className={`w-[88px] border border-black py-1.5 px-1 text-[10.5px] font-extrabold ${
+                                className={`w-[58px] border border-black py-1 px-0.5 text-[7.5px] font-extrabold leading-tight ${
                                   isExemption ? 'bg-[#DCFCE7]' : 'bg-[#FEF3C7]'
                                 }`}
                               >
@@ -419,17 +419,17 @@ export function RegisterA4Modal({
                                 return (
                                   <tr
                                     key={exRow.studentId}
-                                    className={`h-[22px] ${
+                                    className={`h-[16px] ${
                                       exRow.isGeneralExempt ? 'bg-[#F0FDF4]' : stripe
                                     }`}
                                   >
-                                    <td className="border border-black py-0.5 px-1 text-[10px] font-bold tabular-nums">
+                                    <td className="border border-black py-0 px-0.5 text-[7.5px] font-bold tabular-nums leading-none">
                                       {rowNum}
                                     </td>
-                                    <td className="border border-black py-0.5 px-1.5 text-right text-[10.5px] font-bold leading-tight whitespace-nowrap overflow-hidden text-ellipsis">
+                                    <td className="border border-black py-0 px-1 text-right text-[8px] font-bold leading-none whitespace-nowrap overflow-hidden text-ellipsis">
                                       {exRow.fullName}
                                       {sectionLabel === 'جميع الشعب' && exRow.sectionName ? (
-                                        <span className="text-[9px] font-medium text-neutral-600 mr-1">
+                                        <span className="text-[7px] font-medium text-neutral-600 mr-0.5">
                                           ({exRow.sectionName})
                                         </span>
                                       ) : null}
@@ -439,7 +439,7 @@ export function RegisterA4Modal({
                                       return (
                                         <td
                                           key={sub.id}
-                                          className={`border border-black py-0.5 px-0.5 text-[10px] font-extrabold ${
+                                          className={`border border-black py-0 px-0 text-[7px] font-extrabold leading-none ${
                                             val === 'معفى'
                                               ? 'text-[#065F46] bg-[#ECFDF5]'
                                               : 'bg-transparent'
@@ -450,7 +450,7 @@ export function RegisterA4Modal({
                                       );
                                     })}
                                     <td
-                                      className={`border border-black py-0.5 px-1 text-[10.5px] font-extrabold ${
+                                      className={`border border-black py-0 px-0.5 text-[7.5px] font-extrabold leading-none ${
                                         exRow.generalExemptionLabel === 'إعفاء عام'
                                           ? 'text-[#065F46] bg-[#DCFCE7]'
                                           : ''
@@ -468,7 +468,7 @@ export function RegisterA4Modal({
                               return (
                                 <tr
                                   key={qRow.studentId}
-                                  className={`h-[22px] ${
+                                  className={`h-[16px] ${
                                     qRow.overallLabel === 'مؤهل'
                                       ? 'bg-[#F0FDF4]'
                                       : qRow.overallLabel === 'غير مؤهل'
@@ -476,13 +476,13 @@ export function RegisterA4Modal({
                                         : stripe
                                   }`}
                                 >
-                                  <td className="border border-black py-0.5 px-1 text-[10px] font-bold tabular-nums">
+                                  <td className="border border-black py-0 px-0.5 text-[7.5px] font-bold tabular-nums leading-none">
                                     {rowNum}
                                   </td>
-                                  <td className="border border-black py-0.5 px-1.5 text-right text-[10.5px] font-bold leading-tight whitespace-nowrap overflow-hidden text-ellipsis">
+                                  <td className="border border-black py-0 px-1 text-right text-[8px] font-bold leading-none whitespace-nowrap overflow-hidden text-ellipsis">
                                     {qRow.fullName}
                                     {sectionLabel === 'جميع الشعب' && qRow.sectionName ? (
-                                      <span className="text-[9px] font-medium text-neutral-600 mr-1">
+                                      <span className="text-[7px] font-medium text-neutral-600 mr-0.5">
                                         ({qRow.sectionName})
                                       </span>
                                     ) : null}
@@ -492,7 +492,7 @@ export function RegisterA4Modal({
                                     return (
                                       <td
                                         key={sub.id}
-                                        className={`border border-black py-0.5 px-0.5 text-[9.5px] font-extrabold ${
+                                        className={`border border-black py-0 px-0 text-[6.5px] font-extrabold leading-none ${
                                           val === 'مؤهل'
                                             ? 'text-[#065F46] bg-[#ECFDF5]'
                                             : val === 'غير مؤهل'
@@ -505,7 +505,7 @@ export function RegisterA4Modal({
                                     );
                                   })}
                                   <td
-                                    className={`border border-black py-0.5 px-1 text-[10.5px] font-extrabold ${
+                                    className={`border border-black py-0 px-0.5 text-[7.5px] font-extrabold leading-none ${
                                       qRow.overallLabel === 'مؤهل'
                                         ? 'text-[#065F46] bg-[#DCFCE7]'
                                         : qRow.overallLabel === 'غير مؤهل'
@@ -523,8 +523,8 @@ export function RegisterA4Modal({
                       </div>
 
                       {/* A4 Footer Summary & Principal Signature */}
-                      <div className="pt-2 border-t border-black flex items-end justify-between gap-4">
-                        <div className="space-y-1 text-[10.5px] font-bold text-black">
+                      <div className="pt-1 border-t border-black flex items-end justify-between gap-2">
+                        <div className="space-y-0.5 text-[8.5px] font-bold text-black">
                           {isExemption ? (
                             <p className="m-0">
                               ملخص الكشف: إجمالي المعفيين ({exemptionSummary.totalExemptStudents}) · إعفاء عام ({exemptionSummary.generalExemptCount}) · إعفاء فردي فقط ({exemptionSummary.individualOnlyCount})
@@ -537,7 +537,7 @@ export function RegisterA4Modal({
                                 : ''}
                             </p>
                           )}
-                          <p className="m-0 text-[9.5px] font-semibold text-neutral-600">
+                          <p className="m-0 text-[7.5px] font-semibold text-neutral-600">
                             {isExemption
                               ? 'تُترك خانات المواد غير المعفاة وخانة الإعفاء العام للطلبة غير المشمولين فارغة وفق التعليمات.'
                               : 'يعتمد التأهيل الوزاري على درجات السعي السنوي والضوابط المعتمدة للعام الدراسي.'}

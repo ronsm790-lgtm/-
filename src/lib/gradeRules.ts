@@ -2305,12 +2305,12 @@ export function evaluatePromotionCandidates(params: {
 }
 
 // =============================================================================
-// IRAQI EXEMPTIONS ENGINE (INDIVIDUAL >=90 & GENERAL AVG >=75 / MIN >=75)
+// IRAQI EXEMPTIONS ENGINE (INDIVIDUAL >=90 & GENERAL AVG >=85 / MIN >=75)
 // Strictly applies to NON-MINISTERIAL classes (e.g. الرابع / الخامس); NEVER السادس.
 // =============================================================================
 
 export interface IraqiExemptionRuleConfig {
-  generalMinAvg: number; // default 75
+  generalMinAvg: number; // default 85
   minSubject: number; // default 75
   individualMin: number; // default 90
 }
@@ -2352,7 +2352,7 @@ export function evaluateIraqiExemptions(params: {
 
   const safeIndividual = Number.isFinite(rules.individualMin) ? rules.individualMin : 90;
   const safeMinSubj = Number.isFinite(rules.minSubject) ? rules.minSubject : 75;
-  const safeGeneralAvg = Number.isFinite(rules.generalMinAvg) ? rules.generalMinAvg : 75;
+  const safeGeneralAvg = Number.isFinite(rules.generalMinAvg) ? rules.generalMinAvg : 85;
 
   const efforts = subjects.map((sub) => {
     const raw = annualEffortBySubjectId.get(sub.id);

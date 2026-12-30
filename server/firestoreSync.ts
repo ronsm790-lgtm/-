@@ -1234,7 +1234,12 @@ export async function syncStructureFromFirestore(db: Database.Database): Promise
             y.is_active !== 0 ? 1 : 0,
             Number(y.grade6_max_fail_subjects ?? 3),
             Number(y.grade6_decision_bonus ?? 10),
-            Number(y.exemption_general_min_avg ?? 75),
+            (() => {
+              const raw = Number(y.exemption_general_min_avg);
+              if (!Number.isFinite(raw)) return 85;
+              if (!y.exemption_rule_v2 && raw === 75) return 85;
+              return raw;
+            })(),
             Number(y.exemption_min_subject ?? 75),
             Number(y.exemption_individual_min ?? 90),
             Number(y.attendance_lessons_per_day ?? 6),

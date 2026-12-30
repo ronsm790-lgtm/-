@@ -384,6 +384,8 @@ export interface FinalExamExemptionEval {
   reason: 'general' | 'individual' | null;
   label: 'معفو' | '';
   detail: string | null;
+  /** Annual effort automatically repeated in the Final Grade column when exempt. */
+  autoFinalGrade: number | null;
   warning: {
     kind: 'missing_annual' | 'score_on_exempt';
     message: string;
@@ -424,6 +426,7 @@ export function resolveFinalExamExemptionEval(params: {
       reason: null,
       label: '',
       detail: null,
+      autoFinalGrade: null,
       warning: null,
     };
   }
@@ -483,6 +486,7 @@ export function resolveFinalExamExemptionEval(params: {
       : isIndividualExempt
         ? `إعفاء فردي (${annualEffort} ≥ ${rules.individualMin})`
         : null,
+    autoFinalGrade: isExempt && annualEffort !== null ? annualEffort : null,
     warning,
   };
 }

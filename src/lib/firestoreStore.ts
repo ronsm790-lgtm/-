@@ -245,7 +245,7 @@ export function buildDefaultStructure(): StoredStructure {
       isActive: true,
       grade6MaxFailSubjects: 3,
       grade6DecisionBonus: 10,
-      exemptionGeneralMinAvg: 75,
+      exemptionGeneralMinAvg: 85,
       exemptionMinSubject: 75,
       exemptionIndividualMin: 90,
       attendanceLessonsPerDay: 6,
@@ -343,7 +343,12 @@ function normalizeStructurePayload(rawJson: string): StoredStructure | null {
         isActive: (y.is_active ?? y.isActive ?? 1) !== 0,
         grade6MaxFailSubjects: Number(y.grade6_max_fail_subjects ?? y.grade6MaxFailSubjects ?? 3),
         grade6DecisionBonus: Number(y.grade6_decision_bonus ?? y.grade6DecisionBonus ?? 10),
-        exemptionGeneralMinAvg: Number(y.exemption_general_min_avg ?? y.exemptionGeneralMinAvg ?? 75),
+        exemptionGeneralMinAvg: (() => {
+          const raw = Number(y.exemption_general_min_avg ?? y.exemptionGeneralMinAvg);
+          if (!Number.isFinite(raw)) return 85;
+          if (!y.exemption_rule_v2 && raw === 75) return 85;
+          return raw;
+        })(),
         exemptionMinSubject: Number(y.exemption_min_subject ?? y.exemptionMinSubject ?? 75),
         exemptionIndividualMin: Number(y.exemption_individual_min ?? y.exemptionIndividualMin ?? 90),
         attendanceLessonsPerDay: Number(y.attendance_lessons_per_day ?? y.attendanceLessonsPerDay ?? 6),
@@ -448,6 +453,7 @@ function serializeStructureForFirestore(structure: StoredStructure): string {
       exemption_general_min_avg: y.exemptionGeneralMinAvg,
       exemption_min_subject: y.exemptionMinSubject,
       exemption_individual_min: y.exemptionIndividualMin,
+      exemption_rule_v2: 1,
       attendance_lessons_per_day: y.attendanceLessonsPerDay,
       attendance_lessons_to_day: y.attendanceLessonsToDay,
       attendance_warning1_days: y.attendanceWarning1Days,

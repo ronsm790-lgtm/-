@@ -2361,7 +2361,7 @@ async function startServer() {
     const cloneFromYearId = req.body?.cloneFromYearId ? Number(req.body.cloneFromYearId) : null;
     const grade6MaxFailSubjects = Math.max(0, Math.min(12, Math.floor(Number(req.body?.grade6MaxFailSubjects ?? 3))));
     const grade6DecisionBonus = Math.max(0, Math.min(50, Number(req.body?.grade6DecisionBonus ?? 10)));
-    const exemptionGeneralMinAvg = Math.max(50, Math.min(100, Number(req.body?.exemptionGeneralMinAvg ?? 75)));
+    const exemptionGeneralMinAvg = Math.max(50, Math.min(100, Number(req.body?.exemptionGeneralMinAvg ?? 85)));
     const exemptionMinSubject = Math.max(50, Math.min(100, Number(req.body?.exemptionMinSubject ?? 75)));
     const exemptionIndividualMin = Math.max(50, Math.min(100, Number(req.body?.exemptionIndividualMin ?? 90)));
 

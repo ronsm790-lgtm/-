@@ -148,6 +148,7 @@ import {
   normalizeArabicText,
   parseRequestedRosterExamIds,
   resolveStatusOnGradeEdit,
+  roundIraqiHalfUp,
   sortStudentsAlphabetically,
   validateExemptionImportRows,
   validateGrade6QualificationImportRows,
@@ -1615,7 +1616,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       isActive: true,
       grade6MaxFailSubjects: Number(body.grade6MaxFailSubjects ?? 3),
       grade6DecisionBonus: Number(body.grade6DecisionBonus ?? 10),
-      exemptionGeneralMinAvg: Number(body.exemptionGeneralMinAvg ?? 75),
+      exemptionGeneralMinAvg: Number(body.exemptionGeneralMinAvg ?? 85),
       exemptionMinSubject: Number(body.exemptionMinSubject ?? 75),
       exemptionIndividualMin: Number(body.exemptionIndividualMin ?? 90),
       attendanceLessonsPerDay: 6,
@@ -1708,7 +1709,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
           isActive: body.isActive !== undefined ? Boolean(body.isActive) : y.isActive,
           grade6MaxFailSubjects: Number(body.grade6MaxFailSubjects ?? y.grade6MaxFailSubjects),
           grade6DecisionBonus: Number(body.grade6DecisionBonus ?? y.grade6DecisionBonus),
-          exemptionGeneralMinAvg: Number(body.exemptionGeneralMinAvg ?? y.exemptionGeneralMinAvg ?? 75),
+          exemptionGeneralMinAvg: Number(body.exemptionGeneralMinAvg ?? y.exemptionGeneralMinAvg ?? 85),
           exemptionMinSubject: Number(body.exemptionMinSubject ?? y.exemptionMinSubject ?? 75),
           exemptionIndividualMin: Number(body.exemptionIndividualMin ?? y.exemptionIndividualMin ?? 90),
         };
@@ -3883,7 +3884,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       isMinisterial: Boolean(clsObj?.isMinisterial),
       className: clsObj?.name || '',
       rules: {
-        generalMinAvg: yearObj.exemptionGeneralMinAvg ?? 75,
+        generalMinAvg: yearObj.exemptionGeneralMinAvg ?? 85,
         minSubject: yearObj.exemptionMinSubject ?? 75,
         individualMin: yearObj.exemptionIndividualMin ?? 90,
       },
@@ -3948,6 +3949,45 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       });
 
     await saveExemptionsToFirestore(yearObj.id, classId, studentById, records);
+
+    // Sync exempt subjects' annual effort automatically into Final Grade (الدرجة النهائية)
+    const clsObj = structure.classes.find((c) => c.id === classId);
+    const finalGradeExam = structure.exams.find(
+      (e) => e.academicYearId === yearObj.id && matchIraqiExamSlot(e.name) === 'finalGrade'
+    );
+    if (finalGradeExam && !clsObj?.isMinisterial) {
+      const stuByCode = new Map(students.map((s) => [s.inquiryCode, s]));
+      const allGrades = await listYearGradesFromFirestore(yearObj.id, stuByCode);
+      const effortsByStudent = getAllYearEffortGradesForStudents({ yearId: yearObj.id, structure, grades: allGrades });
+      const bySubj = new Map<number, Array<{ student: Student; score: number; status: GradeStatus; notes: string }>>();
+      for (const rec of records) {
+        const stu = studentById.get(rec.studentId);
+        if (!stu) continue;
+        const effMap = effortsByStudent.get(rec.studentId);
+        if (!effMap) continue;
+        for (const sd of rec.subjects) {
+          if (sd.decision !== 'exempt' && rec.overall.decision !== 'exempt') continue;
+          const ann = effMap.get(sd.subjectId);
+          if (ann === undefined || ann === null || !Number.isFinite(ann)) continue;
+          const list = bySubj.get(sd.subjectId) ?? [];
+          list.push({ student: stu, score: roundIraqiHalfUp(ann), status, notes: 'معفو' });
+          bySubj.set(sd.subjectId, list);
+        }
+      }
+      for (const [subId, batchEntries] of bySubj.entries()) {
+        const subObj = structure.subjects.find((s) => s.id === subId);
+        await saveGradesBatchToFirestore({
+          academicYearId: yearObj.id,
+          subjectId: subId,
+          subjectName: subObj?.name || '',
+          examId: finalGradeExam.id,
+          examName: finalGradeExam.name,
+          updatedBy: admin.username,
+          entries: batchEntries,
+        });
+      }
+    }
+
     return { ok: true, savedCount: records.length, status } as T;
   }
 
@@ -3994,7 +4034,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         subjects,
         annualEffortBySubjectId: effortsByStudent.get(st.id) ?? new Map(),
         rules: {
-          generalMinAvg: yearObj.exemptionGeneralMinAvg ?? 75,
+          generalMinAvg: yearObj.exemptionGeneralMinAvg ?? 85,
           minSubject: yearObj.exemptionMinSubject ?? 75,
           individualMin: yearObj.exemptionIndividualMin ?? 90,
         },
@@ -4036,6 +4076,41 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     });
 
     await saveExemptionsToFirestore(yearObj.id, classId, studentById, records);
+
+    // Sync exempt subjects' annual effort automatically into Final Grade (الدرجة النهائية)
+    const finalGradeExam = structure.exams.find(
+      (e) => e.academicYearId === yearObj.id && matchIraqiExamSlot(e.name) === 'finalGrade'
+    );
+    if (finalGradeExam && !clsObj?.isMinisterial) {
+      const bySubj = new Map<number, Array<{ student: Student; score: number; status: GradeStatus; notes: string }>>();
+      for (const rec of records) {
+        const stu = studentById.get(rec.studentId);
+        if (!stu) continue;
+        const effMap = effortsByStudent.get(rec.studentId);
+        if (!effMap) continue;
+        for (const sd of rec.subjects) {
+          if (sd.decision !== 'exempt' && rec.overall.decision !== 'exempt') continue;
+          const ann = effMap.get(sd.subjectId);
+          if (ann === undefined || ann === null || !Number.isFinite(ann)) continue;
+          const list = bySubj.get(sd.subjectId) ?? [];
+          list.push({ student: stu, score: roundIraqiHalfUp(ann), status: targetStatus, notes: 'معفو' });
+          bySubj.set(sd.subjectId, list);
+        }
+      }
+      for (const [subId, batchEntries] of bySubj.entries()) {
+        const subObj = structure.subjects.find((s) => s.id === subId);
+        await saveGradesBatchToFirestore({
+          academicYearId: yearObj.id,
+          subjectId: subId,
+          subjectName: subObj?.name || '',
+          examId: finalGradeExam.id,
+          examName: finalGradeExam.name,
+          updatedBy: admin.username,
+          entries: batchEntries,
+        });
+      }
+    }
+
     return {
       ok: true,
       processedStudents: students.length,

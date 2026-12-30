@@ -52,7 +52,7 @@ export function StructureTab({
   const [cloneFromYearId, setCloneFromYearId] = useState<string>('');
   const [newYearMaxFail, setNewYearMaxFail] = useState('3');
   const [newYearBonus, setNewYearBonus] = useState('10');
-  const [newYearExGenAvg, setNewYearExGenAvg] = useState('75');
+  const [newYearExGenAvg, setNewYearExGenAvg] = useState('85');
   const [newYearExMinSubj, setNewYearExMinSubj] = useState('75');
   const [newYearExIndivMin, setNewYearExIndivMin] = useState('90');
   const [newYearSetCurrent, setNewYearSetCurrent] = useState(true);
@@ -108,7 +108,7 @@ export function StructureTab({
       const val = {
         maxFail: String(yr.grade6MaxFailSubjects ?? 3),
         bonus: String(yr.grade6DecisionBonus ?? 10),
-        exGenAvg: String(yr.exemptionGeneralMinAvg ?? 75),
+        exGenAvg: String(yr.exemptionGeneralMinAvg ?? 85),
         exMinSubj: String(yr.exemptionMinSubject ?? 75),
         exIndivMin: String(yr.exemptionIndividualMin ?? 90),
       };
@@ -148,7 +148,7 @@ export function StructureTab({
               isActive: yr.isActive,
               grade6MaxFailSubjects: Number(ed.maxFail || 3),
               grade6DecisionBonus: Number(ed.bonus || 10),
-              exemptionGeneralMinAvg: Number(ed.exGenAvg || 75),
+              exemptionGeneralMinAvg: Number(ed.exGenAvg || 85),
               exemptionMinSubject: Number(ed.exMinSubj || 75),
               exemptionIndividualMin: Number(ed.exIndivMin || 90),
             }),
@@ -191,7 +191,7 @@ export function StructureTab({
           cloneFromYearId: cloneFromYearId ? Number(cloneFromYearId) : null,
           grade6MaxFailSubjects: Number(newYearMaxFail || 3),
           grade6DecisionBonus: Number(newYearBonus || 10),
-          exemptionGeneralMinAvg: Number(newYearExGenAvg || 75),
+          exemptionGeneralMinAvg: Number(newYearExGenAvg || 85),
           exemptionMinSubject: Number(newYearExMinSubj || 75),
           exemptionIndividualMin: Number(newYearExIndivMin || 90),
         }),
@@ -223,7 +223,7 @@ export function StructureTab({
           isActive: yr.isActive,
           grade6MaxFailSubjects: Number(ed?.maxFail ?? yr.grade6MaxFailSubjects),
           grade6DecisionBonus: Number(ed?.bonus ?? yr.grade6DecisionBonus),
-          exemptionGeneralMinAvg: Number(ed?.exGenAvg ?? yr.exemptionGeneralMinAvg ?? 75),
+          exemptionGeneralMinAvg: Number(ed?.exGenAvg ?? yr.exemptionGeneralMinAvg ?? 85),
           exemptionMinSubject: Number(ed?.exMinSubj ?? yr.exemptionMinSubject ?? 75),
           exemptionIndividualMin: Number(ed?.exIndivMin ?? yr.exemptionIndividualMin ?? 90),
         }),
@@ -434,7 +434,7 @@ export function StructureTab({
 
               <div>
                 <label htmlFor="new-year-ex-avg" className="block text-[11px] font-bold text-slate-600 mb-1">
-                  معدل الإعفاء العام (افتراضي 75)
+                  معدل الإعفاء العام (افتراضي 85)
                 </label>
                 <input
                   id="new-year-ex-avg"
@@ -504,7 +504,7 @@ export function StructureTab({
             const editState = yearEdits[yr.id] ?? {
               maxFail: String(yr.grade6MaxFailSubjects),
               bonus: String(yr.grade6DecisionBonus),
-              exGenAvg: String(yr.exemptionGeneralMinAvg ?? 75),
+              exGenAvg: String(yr.exemptionGeneralMinAvg ?? 85),
               exMinSubj: String(yr.exemptionMinSubject ?? 75),
               exIndivMin: String(yr.exemptionIndividualMin ?? 90),
             };
@@ -533,7 +533,7 @@ export function StructureTab({
                     )}
                   </div>
                   <p className="text-xs text-slate-500">
-                    التأهيل للسادس: حد {yr.grade6MaxFailSubjects} مواد رسوب + {yr.grade6DecisionBonus} قرار · الإعفاء: عام ≥{yr.exemptionGeneralMinAvg ?? 75}% (أدنى مادة {yr.exemptionMinSubject ?? 75}) / فردي ≥{yr.exemptionIndividualMin ?? 90}
+                    التأهيل للسادس: حد {yr.grade6MaxFailSubjects} مواد رسوب + {yr.grade6DecisionBonus} قرار · الإعفاء: عام ≥{yr.exemptionGeneralMinAvg ?? 85}% (أدنى مادة {yr.exemptionMinSubject ?? 75}) / فردي ≥{yr.exemptionIndividualMin ?? 90}
                   </p>
                 </div>
 

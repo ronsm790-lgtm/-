@@ -106,7 +106,7 @@ export async function migrateSqliteToPostgres(
           is_active INTEGER NOT NULL DEFAULT 1,
           grade6_max_fail_subjects INTEGER NOT NULL DEFAULT 3,
           grade6_decision_bonus INTEGER NOT NULL DEFAULT 10,
-          exemption_general_min_avg DOUBLE PRECISION NOT NULL DEFAULT 75,
+          exemption_general_min_avg DOUBLE PRECISION NOT NULL DEFAULT 85,
           exemption_min_subject DOUBLE PRECISION NOT NULL DEFAULT 75,
           exemption_individual_min DOUBLE PRECISION NOT NULL DEFAULT 90,
           attendance_lessons_per_day INTEGER NOT NULL DEFAULT 6,

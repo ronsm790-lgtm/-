@@ -305,7 +305,7 @@ function initializeSchema(db: Database.Database): void {
       is_active INTEGER NOT NULL DEFAULT 1,
       grade6_max_fail_subjects INTEGER NOT NULL DEFAULT 3,
       grade6_decision_bonus INTEGER NOT NULL DEFAULT 10,
-      exemption_general_min_avg REAL NOT NULL DEFAULT 75,
+      exemption_general_min_avg REAL NOT NULL DEFAULT 85,
       exemption_min_subject REAL NOT NULL DEFAULT 75,
       exemption_individual_min REAL NOT NULL DEFAULT 90,
       attendance_lessons_per_day INTEGER NOT NULL DEFAULT 6,
@@ -682,13 +682,21 @@ function initializeSchema(db: Database.Database): void {
 
   // Idempotent migration: academic_years exemption thresholds
   if (!tableHasColumn(db, 'academic_years', 'exemption_general_min_avg')) {
-    db.exec('ALTER TABLE academic_years ADD COLUMN exemption_general_min_avg REAL NOT NULL DEFAULT 75');
+    db.exec('ALTER TABLE academic_years ADD COLUMN exemption_general_min_avg REAL NOT NULL DEFAULT 85');
   }
   if (!tableHasColumn(db, 'academic_years', 'exemption_min_subject')) {
     db.exec('ALTER TABLE academic_years ADD COLUMN exemption_min_subject REAL NOT NULL DEFAULT 75');
   }
   if (!tableHasColumn(db, 'academic_years', 'exemption_individual_min')) {
     db.exec('ALTER TABLE academic_years ADD COLUMN exemption_individual_min REAL NOT NULL DEFAULT 90');
+  }
+  // One-time migration: Iraqi general exemption average updated from 75 to 85 (min subject stays 75)
+  const exMigDone = db
+    .prepare("SELECT value FROM settings WHERE key = 'exemption_general_avg_85_migrated'")
+    .get() as { value: string } | undefined;
+  if (!exMigDone) {
+    db.exec('UPDATE academic_years SET exemption_general_min_avg = 85 WHERE exemption_general_min_avg = 75');
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('exemption_general_avg_85_migrated', '1')").run();
   }
   if (!tableHasColumn(db, 'academic_years', 'attendance_lessons_per_day')) {
     db.exec('ALTER TABLE academic_years ADD COLUMN attendance_lessons_per_day INTEGER NOT NULL DEFAULT 6');
@@ -2275,7 +2283,7 @@ function mapAcademicYearRow(r: any): AcademicYear {
     isActive: Boolean(r.isActive),
     grade6MaxFailSubjects: Number(r.grade6MaxFailSubjects ?? 3),
     grade6DecisionBonus: Number(r.grade6DecisionBonus ?? 10),
-    exemptionGeneralMinAvg: Number(r.exemptionGeneralMinAvg ?? 75),
+    exemptionGeneralMinAvg: Number(r.exemptionGeneralMinAvg ?? 85),
     exemptionMinSubject: Number(r.exemptionMinSubject ?? 75),
     exemptionIndividualMin: Number(r.exemptionIndividualMin ?? 90),
     attendanceLessonsPerDay: Number(r.attendanceLessonsPerDay ?? 6),
@@ -2393,7 +2401,7 @@ export function getCurrentAcademicYear(): AcademicYear {
       isActive: true,
       grade6MaxFailSubjects: 3,
       grade6DecisionBonus: 10,
-      exemptionGeneralMinAvg: 75,
+      exemptionGeneralMinAvg: 85,
       exemptionMinSubject: 75,
       exemptionIndividualMin: 90,
       attendanceLessonsPerDay: 6,
