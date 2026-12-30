@@ -17,6 +17,7 @@ import {
   Search,
   Send,
 } from 'lucide-react';
+import { ActionMenu } from '../ui/ActionMenu.tsx';
 import type {
   AdminUser,
   DailyEvalMonth,
@@ -1887,14 +1888,10 @@ export function TeacherGradesWorkspace({
           </div>
         </div>
 
-        {/* Merged Unified Action Buttons (Calculate | Save | Publish | Withdraw) */}
+        {/* Merged Unified Action Buttons (Calculate | Save | Publish Dropdown) */}
         <div
           className={`grid gap-1.5 ${
-            canPublish
-              ? counts.published > 0
-                ? 'grid-cols-2 sm:grid-cols-4'
-                : 'grid-cols-3'
-              : 'grid-cols-2'
+            canPublish ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'
           }`}
         >
           <button
@@ -1925,27 +1922,35 @@ export function TeacherGradesWorkspace({
           </button>
 
           {canPublish && (
-            <button
-              type="button"
-              disabled={publishing || loading || !activeExam || counts.total === 0}
-              onClick={() => void handleStatusChange('published')}
-              className="h-9 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
-            >
-              <Send className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">نشر للطلبة</span>
-            </button>
-          )}
-
-          {canPublish && counts.published > 0 && (
-            <button
-              type="button"
+            <ActionMenu
+              label="نشر للطلبة"
+              icon={Send}
+              variant="emerald"
+              size="sm"
+              className="col-span-2 sm:col-span-1 w-full [&>button]:w-full [&>button]:min-h-[36px] [&>button]:h-9 [&>button]:justify-center [&>button]:text-[11px] [&>button>span>svg]:w-3.5 [&>button>span>svg]:h-3.5"
               disabled={publishing || loading || !activeExam}
-              onClick={() => void handleStatusChange('withdrawn')}
-              className="h-9 px-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
-            >
-              <EyeOff className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">سحب النشر</span>
-            </button>
+              items={[
+                {
+                  id: 'teacher-pub-subject',
+                  label: 'نشر هذه المادة للطلبة',
+                  description: 'اعتماد ونشر درجات المادة الحالية للطلبة',
+                  icon: Send,
+                  tone: 'emerald',
+                  disabled: counts.total === 0,
+                  onClick: () => void handleStatusChange('published'),
+                },
+                {
+                  id: 'teacher-withdraw-subject',
+                  label: 'سحب نشر هذه المادة',
+                  description: 'إخفاء النتائج المنشورة مؤقتاً للمراجعة',
+                  icon: EyeOff,
+                  tone: 'amber',
+                  dividerBefore: true,
+                  disabled: counts.published === 0,
+                  onClick: () => void handleStatusChange('withdrawn'),
+                },
+              ]}
+            />
           )}
         </div>
       </section>

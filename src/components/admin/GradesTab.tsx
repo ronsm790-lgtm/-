@@ -29,7 +29,6 @@ import {
   Search,
   Send,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -3134,6 +3133,30 @@ export function GradesTab({
                 </span>
               )}
 
+              {!isMinisterialQualSelected && (
+                <button
+                  type="button"
+                  onClick={() => setShowStudentsTable((v) => !v)}
+                  title={showStudentsTable ? 'إخفاء جدول الطلبة' : `عرض جدول الطلبة (${rows.length})`}
+                  aria-label={showStudentsTable ? 'إخفاء جدول الطلبة' : `عرض جدول الطلبة (${rows.length})`}
+                  className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-200 flex items-center justify-center cursor-pointer"
+                >
+                  {showStudentsTable ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                </button>
+              )}
+
+              {!isTeacher && !isMinisterialQualSelected && (
+                <button
+                  type="button"
+                  onClick={() => setShowAuditModal(true)}
+                  title="سجل التجاوزات التدقيقي"
+                  aria-label="سجل التجاوزات التدقيقي"
+                  className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-200 flex items-center justify-center cursor-pointer"
+                >
+                  <History className="w-3 h-3" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -3146,6 +3169,7 @@ export function GradesTab({
                   }
                 }}
                 disabled={loading || saving || qualLoading || qualSaving}
+                title="تحديث البيانات"
                 aria-label="تحديث البيانات"
                 className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-50"
               >
@@ -3155,7 +3179,7 @@ export function GradesTab({
           </div>
 
           {isMinisterialQualSelected ? (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {canEdit && (
                 <button
                   type="button"
@@ -3189,29 +3213,18 @@ export function GradesTab({
                   <span>نشر للطلبة</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowRegisterModal('qualification');
-                  void loadYearSnapshot();
-                }}
-                className="h-8 px-2 rounded-lg border border-[#C59B27]/60 bg-amber-50 hover:bg-amber-100 text-[#0B1F3A] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <Award className="w-3 h-3 shrink-0 text-[#C59B27]" />
-                <span>كشف المؤهلين (A4)</span>
-              </button>
               <ActionMenu
-                label="المزيد"
-                icon={SlidersHorizontal}
-                variant="secondary"
+                label="كشف المؤهلين"
+                icon={Award}
+                variant="amber-soft"
                 size="sm"
-                className="w-full [&>button]:w-full [&>button]:min-h-[32px] [&>button]:h-8 [&>button]:justify-center [&>button]:text-[11px] [&>button>svg]:w-3 [&>button>svg]:h-3"
+                className="w-full [&>button]:w-full [&>button]:min-h-[32px] [&>button]:h-8 [&>button]:justify-center [&>button]:text-[11px] [&>button>span>svg]:w-3 [&>button>span>svg]:h-3 [&>button>svg]:w-3.5 [&>button>svg]:h-3.5"
                 disabled={qualSaving}
                 items={[
                   {
                     id: 'view-qual-register',
-                    label: 'كشف المؤهلين (A4)',
-                    description: 'عرض وطباعة صفحة A4 رسمية بمواد الصف والتأهيل',
+                    label: 'عرض وطباعة كشف المؤهلين (A4)',
+                    description: 'معاينة وطباعة صفحة A4 رسمية بمواد الصف والتأهيل',
                     icon: Award,
                     tone: 'amber',
                     onClick: () => {
@@ -3222,6 +3235,7 @@ export function GradesTab({
                   {
                     id: 'export-qual-register',
                     label: 'تصدير سجل التأهيل الوزاري (Excel)',
+                    description: 'تنزيل ملف Excel بسجل التأهيل الوزاري الكامل',
                     icon: FileSpreadsheet,
                     tone: 'emerald',
                     disabled: !classId || downloadingTemplate,
@@ -3234,11 +3248,15 @@ export function GradesTab({
           ) : (
             <div
               className={`grid gap-1.5 ${
-                (activeEffortKind || isFinalExamSelected || isFinalGradeSelected) && canEdit && canPublish
+                isFinalExamSelected && canEdit && canPublish
                   ? 'grid-cols-2 sm:grid-cols-4'
-                  : ((activeEffortKind || isFinalExamSelected || isFinalGradeSelected) && canEdit) || (canEdit && canPublish)
-                    ? 'grid-cols-2 sm:grid-cols-3'
-                    : 'grid-cols-2'
+                  : (activeEffortKind || isFinalGradeSelected) && canEdit && canPublish
+                    ? 'grid-cols-3'
+                    : isFinalExamSelected && (canEdit || canPublish)
+                      ? 'grid-cols-2 sm:grid-cols-3'
+                      : (activeEffortKind || isFinalGradeSelected || canPublish) && canEdit
+                        ? 'grid-cols-2'
+                        : 'grid-cols-1 sm:grid-cols-2'
               }`}
             >
               {/* Show Calculate Effort button ONLY when an effort exam is selected */}
@@ -3280,19 +3298,40 @@ export function GradesTab({
                 </button>
               )}
 
-              {/* Show Exemption Register A4 button ONLY on Final Exam for 4th/5th grades */}
+              {/* Exemption Register Menu (ALL exemption register/export commands grouped together) */}
               {isFinalExamSelected && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowRegisterModal('exemption');
-                    void loadYearSnapshot();
-                  }}
-                  className="h-8 px-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
-                >
-                  <ShieldCheck className="w-3 h-3 shrink-0 text-emerald-700" />
-                  <span>كشف المعفيين (A4)</span>
-                </button>
+                <ActionMenu
+                  label={`كشف المعفيين${exemptionRegister.totalExemptStudents > 0 ? ` (${exemptionRegister.totalExemptStudents})` : ''}`}
+                  icon={ShieldCheck}
+                  variant="emerald-soft"
+                  size="sm"
+                  className="w-full [&>button]:w-full [&>button]:min-h-[32px] [&>button]:h-8 [&>button]:justify-center [&>button]:text-[11px] [&>button>span>svg]:w-3 [&>button>span>svg]:h-3 [&>button>svg]:w-3.5 [&>button>svg]:h-3.5"
+                  disabled={!classId}
+                  items={[
+                    {
+                      id: 'view-exemption-register',
+                      label: `عرض وطباعة كشف المعفيين (A4)${exemptionRegister.totalExemptStudents > 0 ? ` (${exemptionRegister.totalExemptStudents})` : ''}`,
+                      description: 'معاينة وطباعة صفحة A4 للطلبة المعفيين فقط',
+                      icon: ShieldCheck,
+                      tone: 'emerald',
+                      disabled: !classId,
+                      onClick: () => {
+                        setShowRegisterModal('exemption');
+                        void loadYearSnapshot();
+                      },
+                    },
+                    {
+                      id: 'export-exempt-register',
+                      label: 'تصدير سجل الإعفاءات (Excel)',
+                      description: 'تنزيل ملف Excel بسجل الطلبة المعفيين',
+                      icon: FileSpreadsheet,
+                      tone: 'emerald',
+                      disabled: !classId || downloadingTemplate,
+                      dividerBefore: true,
+                      onClick: () => void handleExportExemptionsRegister(),
+                    },
+                  ]}
+                />
               )}
 
               {canEdit && (
@@ -3317,98 +3356,52 @@ export function GradesTab({
                 </button>
               )}
 
+              {/* Unified Publish Menu (ALL publish & withdraw commands grouped together) */}
               {canPublish && (
-                <button
-                  type="button"
-                  disabled={saving || loading || rows.length === 0}
-                  onClick={() => void handleBatchStatus('published')}
-                  className="h-8 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
-                >
-                  <Send className="w-3 h-3 shrink-0" />
-                  <span className="truncate">نشر للطلبة</span>
-                </button>
-              )}
-
-              <ActionMenu
-                label="المزيد"
-                icon={SlidersHorizontal}
-                variant="secondary"
-                size="sm"
-                className="w-full [&>button]:w-full [&>button]:min-h-[32px] [&>button]:h-8 [&>button]:justify-center [&>button]:text-[11px] [&>button>svg]:w-3 [&>button>svg]:h-3"
-                disabled={saving}
-                items={[
-                  {
-                    id: 'manual-toggle-table',
-                    label: showStudentsTable ? 'إخفاء جدول الطلبة' : `عرض جدول الطلبة (${rows.length})`,
-                    icon: showStudentsTable ? EyeOff : Eye,
-                    onClick: () => setShowStudentsTable((v) => !v),
-                  },
-                  ...(isFinalExamSelected
-                    ? [
-                        {
-                          id: 'view-exemption-register',
-                          label: `كشف المعفيين (A4)${exemptionRegister.totalExemptStudents > 0 ? ` (${exemptionRegister.totalExemptStudents})` : ''}`,
-                          description: 'معاينة وطباعة صفحة A4 للطلبة المعفيين فقط',
-                          icon: ShieldCheck,
-                          tone: 'emerald' as const,
-                          disabled: !classId,
-                          dividerBefore: true,
-                          onClick: () => {
-                            setShowRegisterModal('exemption');
-                            void loadYearSnapshot();
+                <ActionMenu
+                  label="نشر للطلبة"
+                  icon={Send}
+                  variant="emerald"
+                  size="sm"
+                  className="w-full [&>button]:w-full [&>button]:min-h-[32px] [&>button]:h-8 [&>button]:justify-center [&>button]:text-[11px] [&>button>span>svg]:w-3 [&>button>span>svg]:h-3 [&>button>svg]:w-3.5 [&>button>svg]:h-3.5"
+                  disabled={saving || loading}
+                  items={[
+                    {
+                      id: 'manual-pub-subject',
+                      label: 'نشر هذه المادة للطلبة',
+                      description: 'اعتماد ونشر درجات المادة الحالية فقط',
+                      icon: Send,
+                      tone: 'emerald',
+                      disabled: rows.length === 0,
+                      onClick: () => void handleBatchStatus('published'),
+                    },
+                    ...(!isTeacher
+                      ? [
+                          {
+                            id: 'manual-pub-all-subjects',
+                            label: 'نشر جميع المواد دفعة واحدة لهذا الامتحان',
+                            description: 'اعتماد ونشر كل مواد الصف المختار',
+                            icon: Layers,
+                            disabled: !classId || !examId,
+                            tone: 'primary' as const,
+                            dividerBefore: true,
+                            onClick: () => void handlePublishAllSubjects(),
                           },
-                        },
-                        {
-                          id: 'export-exempt-register',
-                          label: 'تصدير سجل الإعفاءات (Excel)',
-                          icon: FileSpreadsheet,
-                          tone: 'emerald' as const,
-                          disabled: !classId || downloadingTemplate,
-                          onClick: () => void handleExportExemptionsRegister(),
-                        },
-                      ]
-                    : []),
-                  ...(canPublish && !isTeacher
-                    ? [
-                        {
-                          id: 'manual-pub-all-subjects',
-                          label: 'نشر جميع المواد دفعة واحدة لهذا الامتحان',
-                          description: 'اعتماد ونشر كل مواد الصف المختار',
-                          icon: Layers,
-                          disabled: !classId || !examId,
-                          tone: 'primary' as const,
-                          dividerBefore: true,
-                          onClick: () => void handlePublishAllSubjects(),
-                        },
-                      ]
-                    : []),
-                  ...(canPublish
-                    ? [
-                        {
-                          id: 'manual-withdraw',
-                          label: 'سحب نشر هذه المادة',
-                          description: 'إخفاء النتائج مؤقتاً للمراجعة',
-                          icon: EyeOff,
-                          disabled: rows.length === 0,
-                          tone: 'amber' as const,
-                          onClick: () => void handleBatchStatus('withdrawn'),
-                        },
-                      ]
-                    : []),
-                  ...(!isTeacher
-                    ? [
-                        {
-                          id: 'manual-audit-overrides',
-                          label: 'سجل التجاوزات التدقيقي',
-                          description: 'عرض كل التحذيرات التي تم تجاوزها وأسبابها',
-                          icon: History,
-                          dividerBefore: true,
-                          onClick: () => setShowAuditModal(true),
-                        },
-                      ]
-                    : []),
-                ]}
-              />
+                        ]
+                      : []),
+                    {
+                      id: 'manual-withdraw',
+                      label: 'سحب نشر هذه المادة',
+                      description: 'إخفاء النتائج مؤقتاً للمراجعة',
+                      icon: EyeOff,
+                      disabled: rows.length === 0,
+                      tone: 'amber',
+                      dividerBefore: true,
+                      onClick: () => void handleBatchStatus('withdrawn'),
+                    },
+                  ]}
+                />
+              )}
             </div>
           )}
         </section>
