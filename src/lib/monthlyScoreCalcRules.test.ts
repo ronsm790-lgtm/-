@@ -5,6 +5,7 @@ import {
   buildEffortCalcNotes,
   buildMonthlyMergedNotes,
   checkMonthlyNeedsReview,
+  computeMergedMonthlyAverage,
   computeMonthlyScoreRows,
   computeTermEffortRow,
   findMatchingMonthlyExam,
@@ -194,10 +195,19 @@ test('computeMonthlyScoreRows keeps exam_only mode untouched and never treats mi
       },
     ],
   });
-  assert.equal(missing.results[0].finalScore, 72);
+  assert.equal(missing.results[0].finalScore, null);
+  assert.equal(missing.results[0].delta, null);
   assert.equal(missing.results[0].status, 'exam_only_no_daily');
   assert.equal(missing.results[1].finalScore, null);
   assert.equal(missing.results[1].status, 'missing_exam');
+});
+
+test('computeMergedMonthlyAverage computes (exam + daily) / 2 and returns null if either is missing', () => {
+  assert.equal(computeMergedMonthlyAverage(66, 70, 100), 68);
+  assert.equal(computeMergedMonthlyAverage(66, null, 100), null);
+  assert.equal(computeMergedMonthlyAverage(null, 70, 100), null);
+  assert.equal(computeMergedMonthlyAverage(null, null, 100), null);
+  assert.equal(computeMergedMonthlyAverage(75, 84, 100), 80);
 });
 
 test('computeTermEffortRow accepts any recorded score by default, prevents duplicate calc, and flags review', () => {
@@ -386,6 +396,63 @@ test('buildAdvisoryGradeWarning flags unified term effort mismatch, missing sour
   assert.ok(monthlyAffectsEffort);
   assert.equal(monthlyAffectsEffort.kind, 'monthly_affects_effort');
   assert.equal(monthlyAffectsEffort.expectedScore, 85);
+
+  // Preview only (finalScoreEntered: null) must NOT trigger a mismatch warning
+  const previewOnly = buildAdvisoryGradeWarning({
+    workType: 'monthly',
+    monthlyMode: 'average_with_daily',
+    semester: 'sem1',
+    month: 'm1',
+    enteredScore: 66,
+    dailyScaledScore: 70,
+    finalScoreEntered: null,
+    storedScore: 66,
+    maxScore: 100,
+  });
+  assert.equal(previewOnly, null);
+
+  // Exact merged score (66 + 70) / 2 = 68 must NOT trigger any warning
+  const exactMerged = buildAdvisoryGradeWarning({
+    workType: 'monthly',
+    monthlyMode: 'average_with_daily',
+    semester: 'sem1',
+    month: 'm1',
+    enteredScore: 66,
+    dailyScaledScore: 70,
+    finalScoreEntered: 68,
+    maxScore: 100,
+  });
+  assert.equal(exactMerged, null);
+
+  // Manual override differing from (66 + 70) / 2 = 68 shows advisory mismatch warning
+  const manualOverride = buildAdvisoryGradeWarning({
+    workType: 'monthly',
+    monthlyMode: 'average_with_daily',
+    semester: 'sem1',
+    month: 'm1',
+    enteredScore: 66,
+    dailyScaledScore: 70,
+    finalScoreEntered: 72,
+    maxScore: 100,
+  });
+  assert.ok(manualOverride);
+  assert.equal(manualOverride.kind, 'monthly_merge_mismatch');
+  assert.equal(manualOverride.expectedScore, 68);
+  assert.equal(manualOverride.actualScore, 72);
+  assert.equal(manualOverride.difference, 4);
+
+  // Missing daily with empty final must NOT trigger a warning
+  const missingDailyPreview = buildAdvisoryGradeWarning({
+    workType: 'monthly',
+    monthlyMode: 'average_with_daily',
+    semester: 'sem1',
+    month: 'm1',
+    enteredScore: 66,
+    dailyScaledScore: null,
+    finalScoreEntered: null,
+    maxScore: 100,
+  });
+  assert.equal(missingDailyPreview, null);
 });
 
 test('computeEffortCalculations with bothTerms updates only sem1Average and sem2Average', () => {

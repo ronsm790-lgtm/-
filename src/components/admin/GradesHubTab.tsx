@@ -92,7 +92,7 @@ export function GradesHubTab({
       : initialSubTab === 'group_results'
         ? 'group_results'
         : 'grades'
-    : initialSubTab || (canManageControl ? 'control' : 'grades');
+    : initialSubTab || 'grades';
 
   const [subTab, setSubTab] = useState<GradesHubSubTab>(defaultTab);
 
@@ -124,16 +124,16 @@ export function GradesHubTab({
     badge?: number;
   }> = [
     {
-      id: 'control',
-      label: 'الكنترول',
-      icon: QrCode,
-      visible: canManageControl,
-    },
-    {
       id: 'grades',
       label: 'الدرجات والنتائج',
       icon: FileSpreadsheet,
       visible: true,
+    },
+    {
+      id: 'control',
+      label: 'الكنترول',
+      icon: QrCode,
+      visible: canManageControl,
     },
     {
       id: 'daily_evaluation',

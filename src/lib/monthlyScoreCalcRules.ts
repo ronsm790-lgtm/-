@@ -230,6 +230,33 @@ export function scaleDailyPercentageToMax(
 }
 
 /**
+ * Single canonical formula for merging a monthly exam score with a daily evaluation score:
+ *   (examScore + dailyScoreScaled) / 2  -> rounded via Iraqi half-up.
+ * Returns null if EITHER input is missing or non-finite (never treats missing as 0 or partial).
+ */
+export function computeMergedMonthlyAverage(
+  examScore: number | null | undefined,
+  dailyScoreScaled: number | null | undefined,
+  maxScore: number
+): number | null {
+  if (
+    examScore === null ||
+    examScore === undefined ||
+    !Number.isFinite(examScore) ||
+    dailyScoreScaled === null ||
+    dailyScoreScaled === undefined ||
+    !Number.isFinite(dailyScoreScaled)
+  ) {
+    return null;
+  }
+  const safeMax = Number.isFinite(maxScore) && maxScore > 0 ? maxScore : 100;
+  const clampedExam = Math.min(safeMax, Math.max(0, examScore));
+  const clampedDaily = Math.min(safeMax, Math.max(0, dailyScoreScaled));
+  const rawAverage = (clampedExam + clampedDaily) / 2;
+  return Math.min(safeMax, Math.max(0, roundIraqiHalfUp(rawAverage)));
+}
+
+/**
  * Computes optional monthly final grade combining Daily Evaluation and Monthly Exam Score.
  *
  * Rules:
@@ -311,19 +338,28 @@ export function computeMonthlyScoreRows(params: {
     // mode === 'average_with_daily'
     if (!hasDaily || dailyScoreScaled === null) {
       examOnlyNoDailyCount += 1;
-      const finalScore = roundIraqiHalfUp(normalizedExam!);
       return {
         ...row,
         dailyScoreScaled: null,
-        finalScore,
-        delta: 0,
+        finalScore: null,
+        delta: null,
         status: 'exam_only_no_daily',
         canApply: false,
       };
     }
 
-    const rawAverage = (dailyScoreScaled + normalizedExam!) / 2;
-    const finalScore = Math.min(maxScore, Math.max(0, roundIraqiHalfUp(rawAverage)));
+    const finalScore = computeMergedMonthlyAverage(normalizedExam!, dailyScoreScaled, maxScore);
+    if (finalScore === null) {
+      examOnlyNoDailyCount += 1;
+      return {
+        ...row,
+        dailyScoreScaled,
+        finalScore: null,
+        delta: null,
+        status: 'exam_only_no_daily',
+        canApply: false,
+      };
+    }
     const delta = Math.round((finalScore - normalizedExam!) * 10) / 10;
     averagedCount += 1;
     if (finalScore !== roundIraqiHalfUp(normalizedExam!)) {
@@ -494,6 +530,8 @@ export function buildAdvisoryGradeWarning(params: {
   semester: DailyEvalSemester;
   month?: DailyEvalMonth;
   enteredScore: number | null;
+  /** Optional explicit/saved final score in the Final field (for average_with_daily mode). */
+  finalScoreEntered?: number | null;
   storedScore?: number | null;
   m1Score?: number | null;
   m2Score?: number | null;
@@ -552,40 +590,46 @@ export function buildAdvisoryGradeWarning(params: {
     return null;
   }
 
-  // 2) Monthly exam edited when a saved term effort already exists (re-check linked calculation)
+  // 2) Monthly exam edited when a saved term effort already exists OR merged final differs
   if (params.workType === 'monthly') {
-    const effectiveMonthlyScore =
-      params.monthlyMode === 'average_with_daily' &&
-      params.enteredScore !== null &&
-      params.dailyScaledScore !== null &&
-      params.dailyScaledScore !== undefined &&
-      Number.isFinite(params.dailyScaledScore)
-        ? Math.min(
-            safeMax,
-            Math.max(0, roundIraqiHalfUp((params.enteredScore + params.dailyScaledScore) / 2))
-          )
-        : params.enteredScore;
+    const expectedMerged =
+      params.monthlyMode === 'average_with_daily'
+        ? computeMergedMonthlyAverage(params.enteredScore, params.dailyScaledScore, safeMax)
+        : null;
+
+    const actualFinalToCheck =
+      params.monthlyMode === 'average_with_daily'
+        ? params.finalScoreEntered !== undefined
+          ? params.finalScoreEntered
+          : (params.storedScore ?? null)
+        : null;
 
     if (
       params.monthlyMode === 'average_with_daily' &&
-      params.storedScore !== null &&
-      params.storedScore !== undefined &&
-      Number.isFinite(params.storedScore) &&
-      effectiveMonthlyScore !== null &&
-      Number.isFinite(effectiveMonthlyScore) &&
-      roundIraqiHalfUp(params.storedScore) !== roundIraqiHalfUp(effectiveMonthlyScore)
+      expectedMerged !== null &&
+      actualFinalToCheck !== null &&
+      Number.isFinite(actualFinalToCheck)
     ) {
-      const storedR = roundIraqiHalfUp(params.storedScore);
-      const expectedR = roundIraqiHalfUp(effectiveMonthlyScore);
-      const diff = Math.round((storedR - expectedR) * 10) / 10;
-      return {
-        kind: 'monthly_merge_mismatch',
-        expectedScore: expectedR,
-        actualScore: storedR,
-        difference: diff,
-        message: `الدرجة المحفوظة (${storedR}) تختلف عن ناتج الدمج المتوقع (${expectedR}).`,
-      };
+      const actualR = roundIraqiHalfUp(actualFinalToCheck);
+      if (actualR !== expectedMerged) {
+        const diff = Math.round((actualR - expectedMerged) * 10) / 10;
+        const sign = diff > 0 ? `+${diff}` : String(diff);
+        return {
+          kind: 'monthly_merge_mismatch',
+          expectedScore: expectedMerged,
+          actualScore: actualR,
+          difference: diff,
+          message: `الدرجة النهائية (${actualR}) تختلف عن ناتج الدمج المتوقع (${expectedMerged}) من الامتحان (${fmtMetaNum(params.enteredScore!)}) واليومي (${fmtMetaNum(params.dailyScaledScore!)}) — فرق ${sign}.`,
+        };
+      }
     }
+
+    const effectiveMonthlyScore =
+      params.monthlyMode === 'average_with_daily'
+        ? actualFinalToCheck !== null && Number.isFinite(actualFinalToCheck)
+          ? roundIraqiHalfUp(actualFinalToCheck)
+          : expectedMerged
+        : params.enteredScore;
 
     if (
       params.savedEffortScore !== null &&
@@ -633,12 +677,16 @@ export function checkMonthlyNeedsReview(params: {
   const meta = parseGradeCalcMeta(params.storedNotes);
   if (params.storedScore === null || params.storedStatus !== 'published') return false;
   if (params.mode === 'average_with_daily') {
-    if (params.currentRawExamScore === null || params.currentDailyScoreScaled === null) return false;
-    const expected = roundIraqiHalfUp((params.currentRawExamScore + params.currentDailyScoreScaled) / 2);
+    const expected = computeMergedMonthlyAverage(
+      params.currentRawExamScore,
+      params.currentDailyScoreScaled,
+      Math.max(params.storedScore, params.currentRawExamScore ?? 0, params.currentDailyScoreScaled ?? 0, 100)
+    );
+    if (expected === null) return false;
     if (meta.monthlyMode === 'average_with_daily') {
       const sourceChanged =
-        (meta.rawExamScore !== null && Math.abs(meta.rawExamScore - params.currentRawExamScore) >= 0.01) ||
-        (meta.dailyScoreUsed !== null && Math.abs(meta.dailyScoreUsed - params.currentDailyScoreScaled) >= 0.01);
+        (meta.rawExamScore !== null && Math.abs(meta.rawExamScore - params.currentRawExamScore!) >= 0.01) ||
+        (meta.dailyScoreUsed !== null && Math.abs(meta.dailyScoreUsed - params.currentDailyScoreScaled!) >= 0.01);
       return sourceChanged || roundIraqiHalfUp(params.storedScore) !== expected;
     }
     return roundIraqiHalfUp(params.storedScore) !== expected;

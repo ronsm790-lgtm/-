@@ -15,7 +15,6 @@ import {
   CheckCircle2,
   CloudOff,
   Download,
-  Edit3,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -23,11 +22,13 @@ import {
   History,
   Layers,
   Loader2,
+  PenLine,
   RefreshCw,
   Save,
   Search,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -58,6 +59,16 @@ import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts';
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
 import { useUndo } from '../../lib/undoManager.tsx';
+import {
+  buildStudentSlotScoresMap,
+  computeAdminEffortEvaluation,
+  getAdminEffortTargetKey,
+  getAdminEffortTitle,
+  resolveAdminAnnualOutcome,
+  resolveAdminEffortExamKind,
+  type AdminAnnualOutcome,
+  type AdminEffortEvaluation,
+} from '../../lib/adminEffortRules.ts';
 import {
   checkGradeConsistency,
   evaluateValidationGate,
@@ -410,6 +421,45 @@ export function GradesTab({
     );
   }, [selectedExamObj]);
 
+  const activeEffortKind = useMemo(() => {
+    if (isTeacher || !selectedExamObj) return null;
+    return resolveAdminEffortExamKind(selectedExamObj.name);
+  }, [isTeacher, selectedExamObj]);
+
+  const examsById = useMemo(() => {
+    const map = new Map<number, Exam>();
+    for (const ex of exams) map.set(ex.id, ex);
+    return map;
+  }, [exams]);
+
+  const classSubjectsForEval = useMemo(() => {
+    if (!selectedClassObj) return allowedSubjects;
+    const filtered = subjects.filter(
+      (s) =>
+        s.isActive &&
+        (s.classId === null || s.classId === selectedClassObj.id) &&
+        !isSubjectExcludedForClass(s.name, selectedClassObj.name, selectedClassObj.isMinisterial)
+    );
+    return filtered.length > 0 ? filtered : allowedSubjects;
+  }, [allowedSubjects, selectedClassObj, subjects]);
+
+  const activeExemptionRules = useMemo(
+    () => ({
+      generalMinAvg: selectedYear?.exemptionGeneralMinAvg ?? exemptRules.generalMinAvg ?? 75,
+      minSubject: selectedYear?.exemptionMinSubject ?? exemptRules.minSubject ?? 75,
+      individualMin: selectedYear?.exemptionIndividualMin ?? exemptRules.individualMin ?? 90,
+    }),
+    [exemptRules.generalMinAvg, exemptRules.individualMin, exemptRules.minSubject, selectedYear]
+  );
+
+  const activeGrade6Rules = useMemo(
+    () => ({
+      maxFailSubjects: selectedYear?.grade6MaxFailSubjects ?? qualRuleInfo.maxFail ?? 3,
+      decisionBonus: selectedYear?.grade6DecisionBonus ?? qualRuleInfo.bonus ?? 10,
+    }),
+    [qualRuleInfo.bonus, qualRuleInfo.maxFail, selectedYear]
+  );
+
   const scoreInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const savedSnapshotRef = useRef<Record<number, SavedRowSnapshot>>({});
   const rowsRef = useRef<BatchRow[]>([]);
@@ -712,6 +762,74 @@ export function GradesTab({
     );
   }, [rows, searchQuery]);
 
+  const effortEvalByStudentId = useMemo(() => {
+    const map: Record<number, AdminEffortEvaluation> = {};
+    if (!activeEffortKind || !subjectId) return map;
+    const targetSubjectId = Number(subjectId);
+    for (const r of rows) {
+      const check = validateScoreInput(r.score, maxScore);
+      const enteredScore = check.valid ? check.score : null;
+      const studentSubjectGrades = yearSnapshotGrades.filter(
+        (g) => g.studentId === r.studentId && g.subjectId === targetSubjectId
+      );
+      const scoresBySlot = buildStudentSlotScoresMap({
+        studentGrades: studentSubjectGrades,
+        examsById,
+      });
+      map[r.studentId] = computeAdminEffortEvaluation({
+        effortKind: activeEffortKind,
+        scoresBySlot,
+        enteredScore,
+      });
+    }
+    return map;
+  }, [activeEffortKind, examsById, maxScore, rows, subjectId, yearSnapshotGrades]);
+
+  const annualOutcomeByStudentId = useMemo(() => {
+    const map: Record<number, AdminAnnualOutcome> = {};
+    if (activeEffortKind !== 'annual' || !subjectId || !selectedClassObj) return map;
+    const targetSubjectId = Number(subjectId);
+    const annualExamIds = new Set(
+      exams.filter((e) => matchIraqiExamSlot(e.name) === 'annualEffort').map((e) => e.id)
+    );
+    for (const r of rows) {
+      const annualMap = new Map<number, number>();
+      for (const g of yearSnapshotGrades) {
+        if (g.studentId !== r.studentId) continue;
+        if (!annualExamIds.has(g.examId)) continue;
+        if (g.score === null || g.score === undefined || !Number.isFinite(g.score)) continue;
+        annualMap.set(g.subjectId, g.score);
+      }
+      // Prefer live entered score in current table; otherwise keep saved snapshot
+      const check = validateScoreInput(r.score, maxScore);
+      if (check.valid && check.score !== null) {
+        annualMap.set(targetSubjectId, check.score);
+      } else if (r.score.trim() === '') {
+        annualMap.delete(targetSubjectId);
+      }
+      map[r.studentId] = resolveAdminAnnualOutcome({
+        isMinisterial: Boolean(selectedClassObj.isMinisterial),
+        subjectId: targetSubjectId,
+        classSubjects: classSubjectsForEval,
+        annualEffortBySubjectId: annualMap,
+        exemptionRules: activeExemptionRules,
+        grade6Rules: activeGrade6Rules,
+      });
+    }
+    return map;
+  }, [
+    activeEffortKind,
+    activeExemptionRules,
+    activeGrade6Rules,
+    classSubjectsForEval,
+    exams,
+    maxScore,
+    rows,
+    selectedClassObj,
+    subjectId,
+    yearSnapshotGrades,
+  ]);
+
   const consistencyByStudentId = useMemo(() => {
     const map: Record<number, GradeConsistencyComparison> = {};
     if (!selectedExamObj || !subjectId) return map;
@@ -736,17 +854,36 @@ export function GradesTab({
     let saved = 0;
     let published = 0;
     let warnings = 0;
+    let exemptCount = 0;
+    let qualifiedCount = 0;
+    let notQualifiedCount = 0;
     for (const r of rows) {
       const hasScore = r.score.trim() !== '';
       if (hasScore) {
         if (r.status === 'published') published += 1;
         else if (r.status !== 'withdrawn') saved += 1;
       }
-      const cmp = consistencyByStudentId[r.studentId];
-      if (cmp && !cmp.isConsistent) warnings += 1;
+      if (activeEffortKind) {
+        if (effortEvalByStudentId[r.studentId]?.warning) warnings += 1;
+      } else {
+        const cmp = consistencyByStudentId[r.studentId];
+        if (cmp && !cmp.isConsistent) warnings += 1;
+      }
+      if (activeEffortKind === 'annual') {
+        const outcome = annualOutcomeByStudentId[r.studentId];
+        if (outcome?.kind === 'exempt_general' || outcome?.kind === 'exempt_individual') exemptCount += 1;
+        if (outcome?.kind === 'qualified') qualifiedCount += 1;
+        if (outcome?.kind === 'not_qualified') notQualifiedCount += 1;
+      }
     }
-    return { total: rows.length, saved, published, warnings };
-  }, [consistencyByStudentId, rows]);
+    return { total: rows.length, saved, published, warnings, exemptCount, qualifiedCount, notQualifiedCount };
+  }, [
+    activeEffortKind,
+    annualOutcomeByStudentId,
+    consistencyByStudentId,
+    effortEvalByStudentId,
+    rows,
+  ]);
 
   const dirtyValidation = useMemo(() => {
     const issues: ValidationIssue[] = [];
@@ -1086,9 +1223,7 @@ export function GradesTab({
         } else {
           setAutoSaveStatus('saved');
           setManualOverrideReason('');
-          if (isManualButton) {
-            void loadYearSnapshot();
-          }
+          void loadYearSnapshot();
           const msg = reverted
             ? 'تم الحفظ (أُعيدت الدرجات المنشورة المعدلة لمسودة)'
             : `تم حفظ ${dirtyRows.length} درجة في Cloud Firestore بنجاح`;
@@ -1452,6 +1587,86 @@ export function GradesTab({
       onChanged();
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر تنفيذ حساب السعي.' });
+    } finally {
+      setCalculating(false);
+    }
+  };
+
+  const handleCalculateActiveAdminEffort = async () => {
+    if (!activeEffortKind || !classId || !subjectId || !canEdit) return;
+    setFeedback(null);
+    setCalculating(true);
+    const effortTitle = getAdminEffortTitle(activeEffortKind);
+    const targetKey = getAdminEffortTargetKey(activeEffortKind);
+    try {
+      const res = await apiFetch<EffortCalculationResult>('/api/admin/grades/calculate-efforts', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(selectedYearId ? { yearId: selectedYearId } : {}),
+          target: targetKey,
+          classId: Number(classId),
+          sectionId: effectiveSectionId === 'all' ? 'all' : Number(effectiveSectionId),
+          subjectId: Number(subjectId),
+          requirePublishedComponents: false,
+          targetStatus: 'draft',
+        }),
+      });
+
+      let extraSummary = '';
+      if (activeEffortKind === 'annual') {
+        try {
+          if (selectedClassObj?.isMinisterial) {
+            const qualRes = await apiFetch<{
+              qualifiedCount: number;
+              notQualifiedCount: number;
+              incompleteCount: number;
+            }>('/api/admin/grade6-qualification/calculate', {
+              method: 'POST',
+              body: JSON.stringify({
+                ...(selectedYearId ? { yearId: selectedYearId } : {}),
+                classId: Number(classId),
+                sectionId: effectiveSectionId || 'all',
+                targetStatus: 'draft',
+              }),
+            });
+            extraSummary = ` · التأهيل الوزاري: مؤهل ${qualRes.qualifiedCount}، غير مؤهل ${qualRes.notQualifiedCount}`;
+          } else {
+            const exemptRes = await apiFetch<{
+              generalExemptCount: number;
+              individualSubjectCount: number;
+            }>('/api/admin/exemptions/calculate', {
+              method: 'POST',
+              body: JSON.stringify({
+                ...(selectedYearId ? { yearId: selectedYearId } : {}),
+                classId: Number(classId),
+                sectionId: effectiveSectionId || 'all',
+                targetStatus: 'draft',
+              }),
+            });
+            extraSummary = ` · الإعفاء: عام ${exemptRes.generalExemptCount}، فردي ${exemptRes.individualSubjectCount} مادة`;
+          }
+        } catch {
+          // Non-fatal: annual effort grades are already saved
+        }
+      }
+
+      const incompleteCount = res.skippedIncompleteCount ?? 0;
+      if (res.calculatedCount > 0) {
+        setFeedback({
+          type: 'success',
+          message: `تم حساب وحفظ ${effortTitle} لـ ${res.calculatedCount} طالب${incompleteCount > 0 ? ` · تنبيه: ${incompleteCount} طالب غير مكتمل الدرجات المطلوبة ولم يُحتسب لهم` : ''}${extraSummary}.`,
+        });
+      } else {
+        setFeedback({
+          type: 'error',
+          message: `لا توجد درجات مكتملة لحساب ${effortTitle} (غير مكتمل: ${incompleteCount} طالب). يرجى استكمال الدرجات المطلوبة أولاً.`,
+        });
+      }
+
+      await Promise.all([loadBatch(true), loadYearSnapshot()]);
+      onChanged();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || `تعذر حساب ${effortTitle}.` });
     } finally {
       setCalculating(false);
     }
@@ -2134,37 +2349,34 @@ export function GradesTab({
         </div>
       )}
 
-      {/* STEP 1: Unified Mode Grid + Scope Filters (matches TeacherGradesWorkspace design) */}
-      <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 sm:p-3 space-y-2.5">
-        <div
-          className={`grid gap-1.5 ${
-            !isTeacher ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2'
-          }`}
-        >
+      {/* STEP 1: Unified Mode Toggle + Button-based Class & Section Selectors */}
+      <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-3 sm:p-3.5 space-y-3">
+        {/* Clean 2-mode toggle: Manual Entry vs Excel (standalone Exemption & Qual buttons removed while keeping their full logic) */}
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => setEntryMode('manual')}
-            className={`h-9 px-2 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer truncate ${
+            className={`h-9 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               entryMode === 'manual'
                 ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
-                : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
+                : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
-            <Edit3
+            <PenLine
               className={`w-3.5 h-3.5 shrink-0 ${
-                entryMode === 'manual' ? 'text-[#E3B946]' : 'text-[#1E4E8C]'
+                entryMode === 'manual' ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-blue-400'
               }`}
             />
-            <span className="truncate">رصد يدوي</span>
+            <span className="truncate">الدرجات والرصد اليدوي</span>
           </button>
 
           <button
             type="button"
             onClick={() => setEntryMode('batch')}
-            className={`h-9 px-2 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer truncate ${
+            className={`h-9 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               entryMode === 'batch'
                 ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
-                : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
+                : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
             <FileSpreadsheet
@@ -2172,100 +2384,119 @@ export function GradesTab({
                 entryMode === 'batch' ? 'text-[#E3B946]' : 'text-emerald-700 dark:text-emerald-400'
               }`}
             />
-            <span className="truncate">استيراد Excel</span>
+            <span className="truncate">استيراد وتصدير Excel</span>
           </button>
-
-          {!isTeacher && (
-            <button
-              type="button"
-              onClick={() => setEntryMode('exemptions')}
-              className={`h-9 px-2 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer truncate ${
-                entryMode === 'exemptions'
-                  ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
-                  : !selectedClassObj?.isMinisterial
-                    ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100/70'
-                    : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <ShieldCheck
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  entryMode === 'exemptions' ? 'text-[#E3B946]' : 'text-emerald-700 dark:text-emerald-400'
-                }`}
-              />
-              <span className="truncate">الإعفاء الفردي والعام</span>
-            </button>
-          )}
-
-          {!isTeacher && (
-            <button
-              type="button"
-              onClick={() => setEntryMode('qual')}
-              className={`h-9 px-2 rounded-lg border text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer truncate ${
-                entryMode === 'qual'
-                  ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
-                  : selectedClassObj?.isMinisterial
-                    ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70'
-                    : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              <Award
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  entryMode === 'qual' ? 'text-[#E3B946]' : 'text-amber-600 dark:text-amber-400'
-                }`}
-              />
-              <span className="truncate">تأهيل السادس الوزاري</span>
-            </button>
-          )}
         </div>
 
-        {/* Scope Filters (same order & sizing as Teacher view: الصف · الشعبة · المادة · الامتحان) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-          <label className="space-y-1">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
-              الصف
+        {/* Classes as direct buttons (matching Control section — NO dropdown) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              الصف الدراسي
             </span>
-            <select
-              id="grades-class"
-              value={classId}
-              onChange={(e) => setClassId(e.target.value)}
-              className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
-            >
-              {allowedClasses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
+            {selectedClassObj && !isTeacher && (
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                {selectedClassObj.isMinisterial ? (
+                  <>
+                    <Award className="w-3.5 h-3.5 text-[#C59B27]" />
+                    <span>صف وزاري</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>خاضع لضوابط الإعفاء</span>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+          <div
+            className="grid gap-1.5"
+            style={{
+              gridTemplateColumns: `repeat(${Math.min(Math.max(allowedClasses.length, 1), 3)}, minmax(0, 1fr))`,
+            }}
+          >
+            {allowedClasses.map((cls) => {
+              const active = String(cls.id) === classId;
+              return (
+                <button
+                  key={cls.id}
+                  type="button"
+                  data-active={active ? 'true' : 'false'}
+                  onClick={() => {
+                    setClassId(String(cls.id));
+                    if (canViewAllSections) setSectionId('all');
+                  }}
+                  className={`h-9 px-2.5 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap truncate ${
+                    active
+                      ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <GraduationCap
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      active ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-blue-400'
+                    }`}
+                  />
+                  <span className="truncate">{cls.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-          <label className="space-y-1">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
-              الشعبة
-            </span>
-            <select
-              id="grades-section"
-              value={effectiveSectionId}
-              onChange={(e) => setSectionId(e.target.value)}
-              className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
-            >
-              {canViewAllSections && <option value="all">جميع الشعب</option>}
-              {filteredSections.map((s) => (
-                <option key={s.id} value={s.id}>
+        {/* Sections as direct buttons (NO dropdown) */}
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+            الشعبة
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canViewAllSections && (
+              <button
+                type="button"
+                data-active={effectiveSectionId === 'all' ? 'true' : 'false'}
+                onClick={() => setSectionId('all')}
+                className={`h-8 px-3 rounded-lg border text-[11.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  effectiveSectionId === 'all'
+                    ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
+                    : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                جميع الشعب
+              </button>
+            )}
+            {filteredSections.map((s) => {
+              const active = effectiveSectionId === String(s.id);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  data-active={active ? 'true' : 'false'}
+                  onClick={() => setSectionId(String(s.id))}
+                  className={`h-8 px-3 rounded-lg border text-[11.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
                   شعبة {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
+        {/* Subject & Exam row */}
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-2">
           <label className="space-y-1">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
-              المادة
+            <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              المادة الدراسية
             </span>
             <select
               id="grades-subject"
               value={subjectId}
               onChange={(e) => setSubjectId(e.target.value)}
-              className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
             >
               {allowedSubjects.map((sub) => (
                 <option key={sub.id} value={sub.id}>
@@ -2276,14 +2507,14 @@ export function GradesTab({
           </label>
 
           <label className="space-y-1">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
-              الامتحان
+            <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              الامتحان / السعي
             </span>
             <select
               id="grades-exam"
               value={examId}
               onChange={(e) => setExamId(e.target.value)}
-              className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
             >
               {allowedExams.map((ex) => (
                 <option key={ex.id} value={ex.id}>
@@ -2294,68 +2525,33 @@ export function GradesTab({
           </label>
         </div>
 
-        {(entryMode === 'qual' || entryMode === 'exemptions') && (
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            {entryMode === 'qual' ? (
-              <>
-                <span className="text-slate-600 dark:text-slate-300">
-                  ضوابط السادس:{' '}
-                  <strong className="text-[#0B1F3A] dark:text-white tabular-nums">
-                    {qualRuleInfo.maxFail} دروس · {qualRuleInfo.bonus} درجات قرار
-                  </strong>
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-md font-bold border ${
-                    qualAutoState === 'saving' || qualDirty
-                      ? 'bg-amber-50 border-amber-200 text-amber-900'
-                      : qualAutoState === 'saved'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : qualAutoState === 'error'
-                          ? 'bg-rose-50 border-rose-200 text-rose-700'
-                          : 'bg-slate-50 border-slate-200 text-slate-600'
-                  }`}
-                >
-                  {qualAutoState === 'saving' || qualDirty
-                    ? 'جاري حفظ التعديلات...'
-                    : qualAutoState === 'saved'
-                      ? 'تم الحفظ تلقائياً'
-                      : 'الحفظ التلقائي للمسودة مفعّل'}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="text-slate-600 dark:text-slate-300">
-                  ضوابط الإعفاء:{' '}
-                  <strong className="text-[#0B1F3A] dark:text-white tabular-nums">
-                    العام ≥{exemptRules.generalMinAvg} (أدنى {exemptRules.minSubject}) · الفردي ≥{exemptRules.individualMin}
-                  </strong>
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-md font-bold border ${
-                    exemptAutoState === 'saving' || exemptDirty
-                      ? 'bg-amber-50 border-amber-200 text-amber-900'
-                      : exemptAutoState === 'saved'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : exemptAutoState === 'error'
-                          ? 'bg-rose-50 border-rose-200 text-rose-700'
-                          : 'bg-slate-50 border-slate-200 text-slate-600'
-                  }`}
-                >
-                  {exemptAutoState === 'saving' || exemptDirty
-                    ? 'جاري حفظ التعديلات...'
-                    : exemptAutoState === 'saved'
-                      ? 'تم الحفظ تلقائياً'
-                      : 'الحفظ التلقائي للمسودة مفعّل'}
-                </span>
-              </>
-            )}
+        {/* Quiet inline rule hint when Annual Effort is selected */}
+        {activeEffortKind === 'annual' && !isTeacher && (
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#1E4E8C] dark:text-blue-400 shrink-0" />
+              {selectedClassObj?.isMinisterial
+                ? `ضوابط التأهل الوزاري للسادس: ${activeGrade6Rules.maxFailSubjects} دروس · ${activeGrade6Rules.decisionBonus} درجات قرار`
+                : `ضوابط الإعفاء: العام ≥${activeExemptionRules.generalMinAvg} (أدنى مادة ${activeExemptionRules.minSubject}) · الفردي ≥${activeExemptionRules.individualMin}`}
+            </span>
+            <span className="font-semibold text-slate-500 dark:text-slate-400">
+              السعي السنوي = (سعي1 + نصف السنة + سعي2) ÷ 3
+            </span>
           </div>
         )}
       </section>
 
-      {/* Summary Strip (matches Teacher view: الطلبة | محفوظ | منشورة) */}
+      {/* Summary Strip */}
       {entryMode === 'manual' && (
-        <div className="grid grid-cols-3 gap-2">
+        <div
+          className={`grid gap-2 ${
+            activeEffortKind === 'annual'
+              ? selectedClassObj?.isMinisterial
+                ? 'grid-cols-3 sm:grid-cols-5'
+                : 'grid-cols-2 sm:grid-cols-4'
+              : 'grid-cols-3'
+          }`}
+        >
           <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-2 py-2 text-center">
             <p className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
               الطلبة
@@ -2380,6 +2576,36 @@ export function GradesTab({
               {manualCounts.published}
             </p>
           </div>
+          {activeEffortKind === 'annual' && !selectedClassObj?.isMinisterial && (
+            <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-2 text-center">
+              <p className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                معفو
+              </p>
+              <p className="text-sm sm:text-base font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">
+                {manualCounts.exemptCount}
+              </p>
+            </div>
+          )}
+          {activeEffortKind === 'annual' && selectedClassObj?.isMinisterial && (
+            <>
+              <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-2 text-center">
+                <p className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                  مؤهل
+                </p>
+                <p className="text-sm sm:text-base font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">
+                  {manualCounts.qualifiedCount}
+                </p>
+              </div>
+              <div className="bg-white dark:bg-[#0D1E35] border border-rose-200/80 dark:border-rose-800/60 rounded-xl px-2 py-2 text-center">
+                <p className="text-[10.5px] font-bold text-rose-700 dark:text-rose-300 truncate">
+                  غير مؤهل
+                </p>
+                <p className="text-sm sm:text-base font-extrabold text-rose-800 dark:text-rose-200 tabular-nums">
+                  {manualCounts.notQualifiedCount}
+                </p>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -2387,16 +2613,16 @@ export function GradesTab({
       {entryMode === 'manual' && manualCounts.warnings > 0 && (
         <div
           role="status"
-          className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/35 px-3 py-2 flex items-start gap-2 text-xs font-bold text-amber-900 dark:text-amber-200"
+          className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 px-3 py-2 flex items-start gap-2 text-xs font-bold text-amber-900 dark:text-amber-200"
         >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
           <span>
-            تنبيه إرشادي: يوجد {manualCounts.warnings} طالب لديهم اختلاف حسابي مقارنة بالدرجات المرتبطة — يمكنك المراجعة أو المتابعة والحفظ بحرية.
+            تنبيه إرشادي: يوجد {manualCounts.warnings} طالب لديهم نقص في الدرجات المصدرية أو اختلاف حسابي مقارنة بالمحسوب — يمكنك المراجعة أو المتابعة والحفظ بحرية.
           </span>
         </div>
       )}
 
-      {/* Unified Manual Toolbar: Search + Live Auto-Save Status + Refresh + Action Buttons */}
+      {/* Unified Manual Toolbar: Search + Auto-Save Status + Refresh + Action Buttons */}
       {entryMode === 'manual' && (
         <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2441,7 +2667,7 @@ export function GradesTab({
                 }}
                 disabled={loading || saving}
                 aria-label="تحديث البيانات"
-                className="h-9 w-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[#0B1F3A] dark:text-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-50"
+                className="h-9 w-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
@@ -2450,25 +2676,23 @@ export function GradesTab({
 
           <div
             className={`grid gap-1.5 ${
-              canEdit && canPublish
+              activeEffortKind && canEdit && canPublish
                 ? 'grid-cols-2 sm:grid-cols-4'
-                : canEdit || canPublish
+                : (activeEffortKind && canEdit) || (canEdit && canPublish)
                   ? 'grid-cols-2 sm:grid-cols-3'
-                  : 'grid-cols-1'
+                  : 'grid-cols-2'
             }`}
           >
-            {canEdit && (
+            {/* Show Calculate Effort button ONLY when an effort exam is selected */}
+            {canEdit && activeEffortKind && (
               <button
                 type="button"
-                onClick={() => setShowEffortCalc((v) => !v)}
-                className={`h-9 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
-                  showEffortCalc
-                    ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
-                    : 'border-[#1E4E8C]/30 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-[#1E4E8C] dark:text-blue-200'
-                }`}
+                disabled={calculating || loading || !classId || !subjectId}
+                onClick={() => void handleCalculateActiveAdminEffort()}
+                className="h-9 px-2 rounded-lg border border-[#1E4E8C] bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
               >
-                <Calculator className="w-3.5 h-3.5 shrink-0" />
-                <span>{showEffortCalc ? 'إخفاء الحساب' : 'حساب السعي'}</span>
+                <Calculator className={`w-3.5 h-3.5 shrink-0 text-[#E3B946] ${calculating ? 'animate-pulse' : ''}`} />
+                <span>{calculating ? 'جاري الحساب...' : 'حساب السعي'}</span>
               </button>
             )}
 
@@ -2483,7 +2707,7 @@ export function GradesTab({
                       : rowsRef.current.map((r) => r.studentId);
                   void saveManualEntries(targetIds, true);
                 }}
-                className="h-9 px-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
+                className="h-9 px-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
               >
                 <Save className="w-3.5 h-3.5 shrink-0 text-[#E3B946]" />
                 <span className="truncate">
@@ -2499,7 +2723,7 @@ export function GradesTab({
                 type="button"
                 disabled={saving || loading || rows.length === 0}
                 onClick={() => void handleBatchStatus('published')}
-                className="h-9 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
+                className="h-9 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
               >
                 <Send className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">نشر للطلبة</span>
@@ -2508,7 +2732,7 @@ export function GradesTab({
 
             <ActionMenu
               label="المزيد"
-              icon={Layers}
+              icon={SlidersHorizontal}
               variant="secondary"
               size="sm"
               className="w-full [&>button]:w-full [&>button]:min-h-[36px] [&>button]:h-9 [&>button]:justify-center [&>button]:text-[11px]"
@@ -2520,6 +2744,31 @@ export function GradesTab({
                   icon: showStudentsTable ? EyeOff : Eye,
                   onClick: () => setShowStudentsTable((v) => !v),
                 },
+                ...(activeEffortKind === 'annual' && !isTeacher
+                  ? selectedClassObj?.isMinisterial
+                    ? [
+                        {
+                          id: 'export-qual-register',
+                          label: 'تصدير سجل التأهيل الوزاري (Excel)',
+                          icon: Award,
+                          tone: 'amber' as const,
+                          disabled: !classId || downloadingTemplate,
+                          dividerBefore: true,
+                          onClick: () => void handleExportQualificationRegister(),
+                        },
+                      ]
+                    : [
+                        {
+                          id: 'export-exempt-register',
+                          label: 'تصدير سجل الإعفاءات (Excel)',
+                          icon: ShieldCheck,
+                          tone: 'emerald' as const,
+                          disabled: !classId || downloadingTemplate,
+                          dividerBefore: true,
+                          onClick: () => void handleExportExemptionsRegister(),
+                        },
+                      ]
+                  : []),
                 ...(canPublish && !isTeacher
                   ? [
                       {
@@ -2568,127 +2817,11 @@ export function GradesTab({
       {/* Second Round Notice */}
       {isSecondRoundSelected && entryMode === 'manual' && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 rounded-xl px-3 py-2.5 flex items-start gap-2 text-xs text-amber-950 dark:text-amber-200">
-          <Sparkles className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <Sparkles className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
           <div>
             <strong>وضع رصد الدور الثاني:</strong> عند حفظ أو نشر درجة الدور الثاني يتم احتساب الدرجة النهائية تلقائياً من السعي السنوي ودرجة الدور الثاني، مع تمييز المادة في بطاقة الطالب.
           </div>
         </div>
-      )}
-
-      {/* Effort & Final Grade Calculation Bar (Teachers: Sem 1 & Sem 2 only) */}
-      {canEdit && showEffortCalc && (
-        <section
-          aria-label="حساب السعي"
-          className="bg-white dark:bg-[#0D1E35] border border-[#1E4E8C]/30 dark:border-blue-800/60 rounded-xl p-3 space-y-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
-            <div className="flex items-center gap-2">
-              <SectionIconBadge icon={Calculator} tone="blue" size="sm" />
-              <h4 className="font-display text-xs sm:text-sm font-extrabold text-[#0B1F3A] dark:text-white">
-                {isTeacher ? 'حساب سعي الفصل الأول والثاني' : 'حساب السعي والدرجة النهائية'}
-              </h4>
-            </div>
-            {selectedSubjectObj && (
-              <span className="px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-[#1E4E8C] dark:text-[#F6E29D]">
-                {selectedSubjectObj.name}
-              </span>
-            )}
-          </div>
-
-          <div className={`grid grid-cols-1 sm:grid-cols-2 ${isTeacher ? (canPublish ? 'lg:grid-cols-3' : 'lg:grid-cols-2') : 'lg:grid-cols-4'} gap-2 items-end`}>
-            <div>
-              <label htmlFor="calc-target" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                المطلوب حسابه
-              </label>
-              <select
-                id="calc-target"
-                value={
-                  isTeacher &&
-                  calcTarget !== 'sem1Average' &&
-                  calcTarget !== 'sem2Average' &&
-                  calcTarget !== 'bothTerms'
-                    ? 'bothTerms'
-                    : calcTarget
-                }
-                onChange={(e) => setCalcTarget(e.target.value as EffortCalculationTarget)}
-                className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
-              >
-                {isTeacher ? (
-                  <>
-                    <option value="bothTerms">سعي الفصل الأول والثاني</option>
-                    <option value="sem1Average">سعي الفصل الأول فقط</option>
-                    <option value="sem2Average">سعي الفصل الثاني فقط</option>
-                  </>
-                ) : (
-                  <>
-                    <option value="all">الكل (الفصلين + السنوي + النهائية)</option>
-                    <option value="bothTerms">سعي الفصل الأول والثاني فقط</option>
-                    <option value="sem1Average">سعي الفصل الأول فقط</option>
-                    <option value="sem2Average">سعي الفصل الثاني فقط</option>
-                    <option value="annualEffort">السعي السنوي فقط</option>
-                    <option value="finalGrade">الدرجة النهائية فقط</option>
-                  </>
-                )}
-              </select>
-            </div>
-
-            {!isTeacher && (
-              <div>
-                <label htmlFor="calc-subject-scope" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                  نطاق المواد
-                </label>
-                <select
-                  id="calc-subject-scope"
-                  value={calcSubjectScope}
-                  onChange={(e) => setCalcSubjectScope(e.target.value === 'selected' ? 'selected' : 'all')}
-                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
-                >
-                  <option value="all">كل المواد للصف المختار</option>
-                  <option value="selected">المادة المختارة فقط</option>
-                </select>
-              </div>
-            )}
-
-            {canPublish && (
-              <div>
-                <label htmlFor="calc-status" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                  حالة النتيجة
-                </label>
-                <select
-                  id="calc-status"
-                  value={calcTargetStatus}
-                  onChange={(e) =>
-                    setCalcTargetStatus(e.target.value === 'published' ? 'published' : 'draft')
-                  }
-                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
-                >
-                  <option value="draft">مسودة للمراجعة</option>
-                  <option value="published">اعتماد ونشر مباشر</option>
-                </select>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-1.5">
-              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={calcRequirePublished}
-                  onChange={(e) => setCalcRequirePublished(e.target.checked)}
-                />
-                <span>الدرجات المنشورة فقط</span>
-              </label>
-              <button
-                type="button"
-                disabled={calculating || !classId || (isTeacher && !subjectId)}
-                onClick={handleCalculateEfforts}
-                className="min-h-[38px] w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
-              >
-                <Calculator className="w-3.5 h-3.5 text-[#C59B27]" />
-                <span>{calculating ? 'جاري الحساب...' : 'حساب السعي'}</span>
-              </button>
-            </div>
-          </div>
-        </section>
       )}
 
       {feedback && (
@@ -3070,44 +3203,75 @@ export function GradesTab({
             </div>
           ) : (
             <>
-              {/* Compact Mobile Table — matches TeacherGradesWorkspace layout cleanly without clipping student names */}
+              {/* Compact Mobile Table — unified with TeacherGradesWorkspace & supports effort/exempt/qualified columns */}
               <div className="sm:hidden overflow-x-auto">
                 <table className="w-full text-right border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-700 text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300">
                       <th className="py-2 px-1 w-6 text-center">#</th>
                       <th className="py-2 px-1.5">اسم الطالب</th>
-                      <th className="py-2 px-1 w-14 text-center">الدرجة</th>
-                      <th className="py-2 px-1 w-[74px] text-center">الحالة</th>
+                      {activeEffortKind === 'sem1' || activeEffortKind === 'sem2' ? (
+                        <>
+                          <th className="py-2 px-0.5 w-8 text-center">ش1</th>
+                          <th className="py-2 px-0.5 w-8 text-center">ش2</th>
+                          <th className="py-2 px-1 w-12 text-center">السعي</th>
+                        </>
+                      ) : activeEffortKind === 'annual' ? (
+                        <>
+                          <th className="py-2 px-0.5 w-8 text-center">س1</th>
+                          <th className="py-2 px-0.5 w-8 text-center">ن.س</th>
+                          <th className="py-2 px-0.5 w-8 text-center">س2</th>
+                          <th className="py-2 px-1 w-12 text-center">السنوي</th>
+                          <th className="py-2 px-1 w-14 text-center">
+                            {selectedClassObj?.isMinisterial ? 'التأهل' : 'المعفو'}
+                          </th>
+                        </>
+                      ) : (
+                        <th className="py-2 px-1 w-14 text-center">الدرجة</th>
+                      )}
+                      <th className="py-2 px-1 w-[68px] text-center">الحالة</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {displayedRows.map((r, idx) => {
                       const check = validateScoreInput(r.score, maxScore);
-                      const cmp = consistencyByStudentId[r.studentId];
-                      const hasMismatch = Boolean(cmp && !cmp.isConsistent);
+                      const effortEval = activeEffortKind ? effortEvalByStudentId[r.studentId] : undefined;
+                      const annualOutcome = activeEffortKind === 'annual' ? annualOutcomeByStudentId[r.studentId] : undefined;
+                      const cmp = !activeEffortKind ? consistencyByStudentId[r.studentId] : undefined;
+                      const hasWarning = Boolean(
+                        effortEval?.warning || (cmp && !cmp.isConsistent)
+                      );
+                      const hasMissingAlert = Boolean(effortEval?.sources.some((s) => s.missingAlert));
                       return (
                         <tr
                           key={r.studentId}
                           className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/30 ${
-                            hasMismatch
+                            hasWarning
                               ? 'bg-amber-50/55 dark:bg-amber-950/20'
-                              : dirtyStudentIds.includes(r.studentId)
-                                ? 'bg-blue-50/40 dark:bg-blue-950/20'
-                                : ''
+                              : hasMissingAlert
+                                ? 'bg-amber-50/30 dark:bg-amber-950/15'
+                                : dirtyStudentIds.includes(r.studentId)
+                                  ? 'bg-blue-50/40 dark:bg-blue-950/20'
+                                  : ''
                           }`}
                         >
                           <td className="py-1.5 px-1 text-center font-mono text-[10.5px] text-slate-400">
                             {idx + 1}
                           </td>
-                          <td className="py-1.5 px-1.5 font-bold text-[11.5px] text-[#0B1F3A] dark:text-slate-100">
+                          <td className="py-1.5 px-1.5 font-bold text-[11px] text-[#0B1F3A] dark:text-slate-100">
                             <span className="line-clamp-1">{r.fullName}</span>
                             {effectiveSectionId === 'all' && (
                               <span className="block text-[9.5px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
                                 شعبة {r.sectionName}
                               </span>
                             )}
-                            {hasMismatch && cmp && (
+                            {effortEval?.warning && (
+                              <p className="text-[9.5px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-0.5 leading-tight mt-0.5">
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                <span>{effortEval.warning.message}</span>
+                              </p>
+                            )}
+                            {!effortEval?.warning && cmp && !cmp.isConsistent && (
                               <p className="text-[9.5px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-0.5 tabular-nums leading-tight mt-0.5">
                                 <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
                                 <span>
@@ -3116,25 +3280,74 @@ export function GradesTab({
                               </p>
                             )}
                           </td>
+                          {effortEval &&
+                            effortEval.sources.map((src) => (
+                              <td
+                                key={src.slot}
+                                className={`py-1.5 px-0.5 text-center text-[10.5px] font-bold tabular-nums ${
+                                  src.missingAlert
+                                    ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
+                                    : src.score === null
+                                      ? 'text-slate-300 dark:text-slate-600'
+                                      : 'text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {src.score !== null ? src.score : src.missingAlert ? 'ناقص' : '—'}
+                              </td>
+                            ))}
                           <td className="py-1.5 px-1 text-center">
                             <input
                               aria-label={`درجة الطالب ${r.fullName}`}
                               type="text"
                               inputMode="decimal"
                               dir="ltr"
-                              placeholder="—"
+                              placeholder={
+                                effortEval?.computedScore !== null && effortEval?.computedScore !== undefined
+                                  ? String(effortEval.computedScore)
+                                  : ''
+                              }
                               disabled={!canEdit}
                               value={r.score}
                               onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                              className={`w-12 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
+                              className={`w-11 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-semibold placeholder:text-slate-400/90 dark:placeholder:text-slate-500 ${
                                 !check.valid
                                   ? 'border-rose-500 text-rose-700'
-                                  : hasMismatch
+                                  : hasWarning
                                     ? 'border-amber-500 text-amber-900 dark:text-amber-200'
                                     : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
                               }`}
                             />
                           </td>
+                          {activeEffortKind === 'annual' && (
+                            <td className="py-1.5 px-1 text-center">
+                              {annualOutcome?.kind === 'exempt_general' || annualOutcome?.kind === 'exempt_individual' ? (
+                                <span
+                                  title={annualOutcome.detail || 'معفو'}
+                                  className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-800 dark:text-emerald-200 text-[10px] font-extrabold whitespace-nowrap"
+                                >
+                                  معفو
+                                </span>
+                              ) : annualOutcome?.kind === 'qualified' ? (
+                                <span
+                                  title={annualOutcome.detail || 'مؤهل'}
+                                  className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-800 dark:text-emerald-200 text-[10px] font-extrabold whitespace-nowrap"
+                                >
+                                  مؤهل
+                                </span>
+                              ) : annualOutcome?.kind === 'not_qualified' ? (
+                                <span
+                                  title={annualOutcome.detail || 'غير مؤهل'}
+                                  className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/45 text-rose-800 dark:text-rose-200 text-[10px] font-extrabold whitespace-nowrap"
+                                >
+                                  غير مؤهل
+                                </span>
+                              ) : (
+                                <span className="text-[10.5px] font-bold tabular-nums text-slate-600 dark:text-slate-300">
+                                  {annualOutcome?.label || '—'}
+                                </span>
+                              )}
+                            </td>
+                          )}
                           <td className="py-1.5 px-1 text-center">
                             <select
                               aria-label={`حالة درجة الطالب ${r.fullName}`}
@@ -3143,7 +3356,7 @@ export function GradesTab({
                               onChange={(e) =>
                                 updateRow(r.studentId, { status: e.target.value as GradeStatus })
                               }
-                              className={`w-[70px] h-7 px-0.5 text-[10px] font-bold rounded-md border ${
+                              className={`w-[64px] h-7 px-0.5 text-[10px] font-bold rounded-md border ${
                                 r.status === 'published'
                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-200 dark:border-emerald-800'
                                   : r.status === 'withdrawn'
@@ -3161,7 +3374,9 @@ export function GradesTab({
                                 >
                                   {stKey === 'draft' && r.score.trim() !== ''
                                     ? 'محفوظ'
-                                    : GRADE_STATUS_LABELS[stKey]}
+                                    : stKey === 'draft'
+                                      ? 'غير محفوظ'
+                                      : GRADE_STATUS_LABELS[stKey]}
                                 </option>
                               ))}
                             </select>
@@ -3180,30 +3395,61 @@ export function GradesTab({
                     <tr className="bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-700 text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
                       <th className="py-2 px-2 w-8 text-center">#</th>
                       <th className="py-2 px-2.5">اسم الطالب</th>
-                      <th className="py-2 px-2 text-center hidden md:table-cell">رقم الهوية</th>
-                      {effectiveSectionId === 'all' && (
-                        <th className="py-2 px-2 text-center">الشعبة</th>
+                      {!activeEffortKind && (
+                        <th className="py-2 px-2 text-center hidden md:table-cell">رقم الهوية</th>
                       )}
-                      <th className="py-2 px-2 w-24 text-center">الدرجة ({maxScore})</th>
+                      {effectiveSectionId === 'all' && (
+                        <th className="py-2 px-2 text-center w-16">الشعبة</th>
+                      )}
+                      {activeEffortKind === 'sem1' || activeEffortKind === 'sem2' ? (
+                        <>
+                          <th className="py-2 px-2 w-20 text-center">الشهر الأول</th>
+                          <th className="py-2 px-2 w-20 text-center">الشهر الثاني</th>
+                          <th className="py-2 px-2 w-24 text-center">درجة السعي</th>
+                        </>
+                      ) : activeEffortKind === 'annual' ? (
+                        <>
+                          <th className="py-2 px-2 w-20 text-center">سعي 1</th>
+                          <th className="py-2 px-2 w-20 text-center">نصف السنة</th>
+                          <th className="py-2 px-2 w-20 text-center">سعي 2</th>
+                          <th className="py-2 px-2 w-24 text-center">السعي السنوي</th>
+                          <th className="py-2 px-2 w-28 text-center">
+                            {selectedClassObj?.isMinisterial ? 'التأهل الوزاري' : 'السعي المعفو'}
+                          </th>
+                        </>
+                      ) : (
+                        <th className="py-2 px-2 w-24 text-center">الدرجة ({maxScore})</th>
+                      )}
                       <th className="py-2 px-2 w-28 text-center">الحالة</th>
-                      <th className="py-2 px-2">ملاحظة</th>
-                      <th className="py-2 px-2 text-center hidden lg:table-cell">آخر تعديل</th>
+                      {!activeEffortKind && (
+                        <>
+                          <th className="py-2 px-2">ملاحظة</th>
+                          <th className="py-2 px-2 text-center hidden lg:table-cell">آخر تعديل</th>
+                        </>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {displayedRows.map((r, idx) => {
                       const check = validateScoreInput(r.score, maxScore);
-                      const cmp = consistencyByStudentId[r.studentId];
-                      const hasMismatch = Boolean(cmp && !cmp.isConsistent);
+                      const effortEval = activeEffortKind ? effortEvalByStudentId[r.studentId] : undefined;
+                      const annualOutcome = activeEffortKind === 'annual' ? annualOutcomeByStudentId[r.studentId] : undefined;
+                      const cmp = !activeEffortKind ? consistencyByStudentId[r.studentId] : undefined;
+                      const hasWarning = Boolean(
+                        effortEval?.warning || (cmp && !cmp.isConsistent)
+                      );
+                      const hasMissingAlert = Boolean(effortEval?.sources.some((s) => s.missingAlert));
                       return (
                         <tr
                           key={r.studentId}
                           className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/30 ${
-                            hasMismatch
+                            hasWarning
                               ? 'bg-amber-50/55 dark:bg-amber-950/20'
-                              : dirtyStudentIds.includes(r.studentId)
-                                ? 'bg-blue-50/40 dark:bg-blue-950/20'
-                                : ''
+                              : hasMissingAlert
+                                ? 'bg-amber-50/30 dark:bg-amber-950/15'
+                                : dirtyStudentIds.includes(r.studentId)
+                                  ? 'bg-blue-50/40 dark:bg-blue-950/20'
+                                  : ''
                           }`}
                         >
                           <td className="py-1.5 px-2 text-center font-mono text-[11px] text-slate-400">
@@ -3211,7 +3457,13 @@ export function GradesTab({
                           </td>
                           <td className="py-1.5 px-2.5 font-bold text-xs text-[#0B1F3A] dark:text-slate-100">
                             <span>{r.fullName}</span>
-                            {hasMismatch && cmp && (
+                            {effortEval?.warning && (
+                              <p className="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5 flex items-center gap-1 leading-tight">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>{effortEval.warning.message}</span>
+                              </p>
+                            )}
+                            {!effortEval?.warning && cmp && !cmp.isConsistent && (
                               <p className="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5 flex items-center gap-1 leading-tight tabular-nums">
                                 <AlertTriangle className="w-3 h-3 shrink-0" />
                                 <span>
@@ -3220,14 +3472,31 @@ export function GradesTab({
                               </p>
                             )}
                           </td>
-                          <td className="py-1.5 px-2 text-center font-mono text-[11px] text-[#1E4E8C] dark:text-blue-300 tabular-nums hidden md:table-cell">
-                            {r.inquiryCode}
-                          </td>
+                          {!activeEffortKind && (
+                            <td className="py-1.5 px-2 text-center font-mono text-[11px] text-[#1E4E8C] dark:text-blue-300 tabular-nums hidden md:table-cell">
+                              {r.inquiryCode}
+                            </td>
+                          )}
                           {effectiveSectionId === 'all' && (
                             <td className="py-1.5 px-2 text-center text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                               {r.sectionName}
                             </td>
                           )}
+                          {effortEval &&
+                            effortEval.sources.map((src) => (
+                              <td
+                                key={src.slot}
+                                className={`py-1.5 px-2 text-center text-xs font-bold tabular-nums ${
+                                  src.missingAlert
+                                    ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
+                                    : src.score === null
+                                      ? 'text-slate-300 dark:text-slate-600'
+                                      : 'text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {src.score !== null ? src.score : src.missingAlert ? 'غير متوفر' : '—'}
+                              </td>
+                            ))}
                           <td className="py-1.5 px-2 text-center">
                             <input
                               ref={(el) => {
@@ -3237,20 +3506,71 @@ export function GradesTab({
                               type="text"
                               inputMode="decimal"
                               dir="ltr"
-                              placeholder="—"
+                              placeholder={
+                                effortEval
+                                  ? effortEval.computedScore !== null
+                                    ? String(effortEval.computedScore)
+                                    : ''
+                                  : '—'
+                              }
                               disabled={!canEdit}
                               value={r.score}
                               onKeyDown={(e) => handleScoreKeyDown(e, idx)}
                               onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                              className={`w-20 h-8 px-1.5 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
+                              className={`w-20 h-8 px-1.5 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-semibold placeholder:text-slate-400/90 dark:placeholder:text-slate-500 ${
                                 !check.valid
                                   ? 'border-rose-500 text-rose-700'
-                                  : hasMismatch
+                                  : hasWarning
                                     ? 'border-amber-500 text-amber-900 dark:text-amber-200'
                                     : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
                               }`}
                             />
                           </td>
+                          {activeEffortKind === 'annual' && (
+                            <td className="py-1.5 px-2 text-center">
+                              {annualOutcome?.kind === 'exempt_general' || annualOutcome?.kind === 'exempt_individual' ? (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-800 dark:text-emerald-200 text-[11px] font-extrabold whitespace-nowrap">
+                                    <ShieldCheck className="w-3 h-3 shrink-0" />
+                                    <span>معفو</span>
+                                  </span>
+                                  {annualOutcome.detail && (
+                                    <span className="text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                      {annualOutcome.detail}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : annualOutcome?.kind === 'qualified' ? (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-800 dark:text-emerald-200 text-[11px] font-extrabold whitespace-nowrap">
+                                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                    <span>مؤهل</span>
+                                  </span>
+                                  {annualOutcome.detail && (
+                                    <span className="text-[9.5px] font-semibold text-slate-500 dark:text-slate-400">
+                                      {annualOutcome.detail}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : annualOutcome?.kind === 'not_qualified' ? (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/45 text-rose-800 dark:text-rose-200 text-[11px] font-extrabold whitespace-nowrap">
+                                    <AlertCircle className="w-3 h-3 shrink-0" />
+                                    <span>غير مؤهل</span>
+                                  </span>
+                                  {annualOutcome.detail && (
+                                    <span className="text-[9.5px] font-semibold text-slate-500 dark:text-slate-400">
+                                      {annualOutcome.detail}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-xs font-extrabold tabular-nums text-[#0B1F3A] dark:text-slate-200">
+                                  {annualOutcome?.label || '—'}
+                                </span>
+                              )}
+                            </td>
+                          )}
                           <td className="py-1.5 px-2 text-center">
                             <select
                               aria-label={`حالة درجة الطالب ${r.fullName}`}
@@ -3277,37 +3597,43 @@ export function GradesTab({
                                 >
                                   {stKey === 'draft' && r.score.trim() !== ''
                                     ? 'محفوظ'
-                                    : GRADE_STATUS_LABELS[stKey]}
+                                    : stKey === 'draft'
+                                      ? 'غير محفوظ'
+                                      : GRADE_STATUS_LABELS[stKey]}
                                 </option>
                               ))}
                             </select>
                           </td>
-                          <td className="py-1.5 px-2">
-                            <input
-                              type="text"
-                              aria-label={`ملاحظات الطالب ${r.fullName}`}
-                              disabled={!canEdit}
-                              value={r.notes}
-                              onChange={(e) => updateRow(r.studentId, { notes: e.target.value })}
-                              placeholder="—"
-                              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
-                            />
-                          </td>
-                          <td className="py-1.5 px-2 text-center text-[10.5px] text-slate-500 dark:text-slate-400 hidden lg:table-cell">
-                            {r.updatedBy ? (
-                              <span>
-                                <span dir="ltr" className="inline-block font-mono">
-                                  {r.updatedBy}
-                                </span>{' '}
-                                ·{' '}
-                                <span dir="ltr" className="inline-block font-mono">
-                                  {r.updatedAt?.slice(0, 16)}
-                                </span>
-                              </span>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
+                          {!activeEffortKind && (
+                            <>
+                              <td className="py-1.5 px-2">
+                                <input
+                                  type="text"
+                                  aria-label={`ملاحظات الطالب ${r.fullName}`}
+                                  disabled={!canEdit}
+                                  value={r.notes}
+                                  onChange={(e) => updateRow(r.studentId, { notes: e.target.value })}
+                                  placeholder="—"
+                                  className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                                />
+                              </td>
+                              <td className="py-1.5 px-2 text-center text-[10.5px] text-slate-500 dark:text-slate-400 hidden lg:table-cell">
+                                {r.updatedBy ? (
+                                  <span>
+                                    <span dir="ltr" className="inline-block font-mono">
+                                      {r.updatedBy}
+                                    </span>{' '}
+                                    ·{' '}
+                                    <span dir="ltr" className="inline-block font-mono">
+                                      {r.updatedAt?.slice(0, 16)}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                            </>
+                          )}
                         </tr>
                       );
                     })}

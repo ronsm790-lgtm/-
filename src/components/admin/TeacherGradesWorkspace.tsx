@@ -54,6 +54,7 @@ import {
   buildEffortCalcNotes,
   buildMonthlyMergedNotes,
   checkMonthlyNeedsReview,
+  computeMergedMonthlyAverage,
   computeTermEffortRow,
   findMatchingMonthlyExam,
   findMatchingTermEffortExam,
@@ -94,6 +95,7 @@ interface BatchGradeRow {
 
 interface EditableRowState {
   rawInput: string;
+  finalInput: string;
   cleanNotes: string;
   dirty: boolean;
   pendingCalculatedScore: number | null;
@@ -384,6 +386,7 @@ export function TeacherGradesWorkspace({
       ): { merged: Record<number, EditableRowState>; restoredCount: number } => {
         const storedDrafts = readLocalDraftMap<{
           rawInput: string;
+          finalInput?: string;
           cleanNotes: string;
           pendingCalculatedScore?: number | null;
           calcAppliedLocally?: boolean;
@@ -395,6 +398,7 @@ export function TeacherGradesWorkspace({
           if (!Number.isFinite(sid)) continue;
           const prevBase = merged[sid] ?? {
             rawInput: '',
+            finalInput: '',
             cleanNotes: '',
             dirty: false,
             pendingCalculatedScore: null,
@@ -402,6 +406,10 @@ export function TeacherGradesWorkspace({
           };
           merged[sid] = {
             rawInput: String(rec.value.rawInput ?? prevBase.rawInput),
+            finalInput:
+              rec.value.finalInput !== undefined
+                ? String(rec.value.finalInput)
+                : prevBase.finalInput,
             cleanNotes: String(rec.value.cleanNotes ?? prevBase.cleanNotes),
             pendingCalculatedScore: rec.value.pendingCalculatedScore ?? null,
             calcAppliedLocally: Boolean(rec.value.calcAppliedLocally),
@@ -426,8 +434,17 @@ export function TeacherGradesWorkspace({
         for (const r of sortedCached) {
           const rawVal =
             workType === 'monthly' ? resolveRawMonthlyExamScore(r.score, r.notes) : r.score;
+          const metaCached = parseGradeCalcMeta(r.notes);
+          const initialFinal =
+            workType === 'monthly' &&
+            metaCached.monthlyMode === 'average_with_daily' &&
+            r.score !== null &&
+            r.score !== undefined
+              ? String(r.score)
+              : '';
           baseCachedEdits[r.studentId] = {
             rawInput: rawVal === null || rawVal === undefined ? '' : String(rawVal),
+            finalInput: initialFinal,
             cleanNotes: stripCalcMetaFromNotes(r.notes),
             dirty: false,
             pendingCalculatedScore: null,
@@ -493,12 +510,20 @@ export function TeacherGradesWorkspace({
           const nextEdits: Record<number, EditableRowState> = {};
           for (const r of sorted) {
             const rawScore = resolveRawMonthlyExamScore(r.score, r.notes);
+            const metaLoaded = parseGradeCalcMeta(r.notes);
+            const initialFinal =
+              metaLoaded.monthlyMode === 'average_with_daily' &&
+              r.score !== null &&
+              r.score !== undefined
+                ? String(r.score)
+                : '';
             const liveEdit = isSameScope ? editsRef.current[r.studentId] : undefined;
             if (liveEdit && liveEdit.dirty) {
               nextEdits[r.studentId] = liveEdit;
             } else {
               nextEdits[r.studentId] = {
                 rawInput: rawScore === null ? '' : String(rawScore),
+                finalInput: initialFinal,
                 cleanNotes: stripCalcMetaFromNotes(r.notes),
                 dirty: false,
                 pendingCalculatedScore: null,
@@ -540,6 +565,7 @@ export function TeacherGradesWorkspace({
             } else {
               nextEdits[r.studentId] = {
                 rawInput: r.score === null ? '' : String(r.score),
+                finalInput: '',
                 cleanNotes: stripCalcMetaFromNotes(r.notes),
                 dirty: false,
                 pendingCalculatedScore: null,
@@ -675,6 +701,13 @@ export function TeacherGradesWorkspace({
     return batchRows.map((row) => {
       const edit = edits[row.studentId] ?? {
         rawInput: row.score === null ? '' : String(row.score),
+        finalInput:
+          workType === 'monthly' &&
+          parseGradeCalcMeta(row.notes).monthlyMode === 'average_with_daily' &&
+          row.score !== null &&
+          row.score !== undefined
+            ? String(row.score)
+            : '',
         cleanNotes: stripCalcMetaFromNotes(row.notes),
         dirty: false,
         pendingCalculatedScore: null,
@@ -685,6 +718,11 @@ export function TeacherGradesWorkspace({
       const parsedRaw =
         edit.rawInput.trim() !== '' && scoreCheck.valid && scoreCheck.score !== null
           ? scoreCheck.score
+          : null;
+      const finalCheck = validateScoreInput(edit.finalInput ?? '', maxScore);
+      const parsedFinal =
+        (edit.finalInput ?? '').trim() !== '' && finalCheck.valid && finalCheck.score !== null
+          ? finalCheck.score
           : null;
       const recorded = hasRecordedScore(row);
       const effectiveStatus = recorded ? row.status : null;
@@ -699,10 +737,7 @@ export function TeacherGradesWorkspace({
           dailyPctByStudent.byCode.get(String(row.inquiryCode || '').trim()) ??
           null;
         const dailyScaled = scaleDailyPercentageToMax(dailyPct, maxScore);
-        const computedAvg =
-          parsedRaw !== null && dailyScaled !== null
-            ? Math.min(maxScore, Math.max(0, roundIraqiHalfUp((parsedRaw + dailyScaled) / 2)))
-            : null;
+        const computedAvg = computeMergedMonthlyAverage(parsedRaw, dailyScaled, maxScore);
         const needsReview = checkMonthlyNeedsReview({
           storedScore: row.score,
           storedStatus: effectiveStatus,
@@ -722,6 +757,8 @@ export function TeacherGradesWorkspace({
           dailyScaled !== null &&
           Math.abs(meta.rawExamScore - parsedRaw) < 0.01 &&
           Math.abs(meta.dailyScoreUsed - dailyScaled) < 0.01 &&
+          parsedFinal !== null &&
+          roundIraqiHalfUp(parsedFinal) === computedAvg &&
           roundIraqiHalfUp(row.score!) === computedAvg;
 
         const advisoryWarning: AdvisoryGradeWarning | null = buildAdvisoryGradeWarning({
@@ -730,6 +767,7 @@ export function TeacherGradesWorkspace({
           semester,
           month,
           enteredScore: parsedRaw,
+          finalScoreEntered: parsedFinal,
           storedScore: recorded ? row.score : null,
           m1Score: hasRecordedScore(m1Row) ? m1Row!.score : null,
           m2Score: hasRecordedScore(m2Row) ? m2Row!.score : null,
@@ -743,7 +781,9 @@ export function TeacherGradesWorkspace({
           edit,
           meta,
           scoreCheck,
+          finalCheck,
           parsedRaw,
+          parsedFinal,
           recorded,
           effectiveStatus,
           dailyPct,
@@ -788,7 +828,9 @@ export function TeacherGradesWorkspace({
         edit,
         meta,
         scoreCheck,
+        finalCheck,
         parsedRaw,
+        parsedFinal,
         recorded,
         effectiveStatus,
         dailyPct: null as number | null,
@@ -852,7 +894,21 @@ export function TeacherGradesWorkspace({
 
   // Core persist function (mutex-guarded — NEVER duplicates saves, updates batchRows in-place)
   const persistDirtyEntries = useCallback(
-    async (options: { isManual?: boolean; includeModeConversions?: boolean } = {}) => {
+    async (
+      options: {
+        isManual?: boolean;
+        includeModeConversions?: boolean;
+        forcedOverrides?: Map<
+          number,
+          {
+            rawInput: string;
+            finalInput: string;
+            pendingCalculatedScore: number | null;
+            calcAppliedLocally: boolean;
+          }
+        >;
+      } = {}
+    ) => {
       if (!canEdit || !activeExamId || !selectedSubjectName) return;
       if (isSavingRef.current) {
         pendingResaveRef.current = true;
@@ -866,13 +922,20 @@ export function TeacherGradesWorkspace({
         inquiryCode: string;
         score: number | null;
         rawInputSaved: string;
+        finalInputSaved: string;
         cleanNotesSaved: string;
         status: GradeStatus;
         notes: string;
       }> = [];
 
       for (const v of currentRows) {
-        if (!v.scoreCheck.valid) {
+        const forced = options.forcedOverrides?.get(v.row.studentId);
+        const effRawInput = forced ? forced.rawInput : v.edit.rawInput;
+        const effFinalInput = forced ? forced.finalInput : v.edit.finalInput;
+        const effCalcApplied = forced ? forced.calcAppliedLocally : v.edit.calcAppliedLocally;
+
+        const rawCheck = forced ? validateScoreInput(effRawInput, maxScore) : v.scoreCheck;
+        if (!rawCheck.valid) {
           if (options.isManual) {
             setFeedback({
               type: 'error',
@@ -883,6 +946,28 @@ export function TeacherGradesWorkspace({
           setAutoSaveMessage(`درجة غير صالحة (${v.row.fullName})`);
           return;
         }
+        const effParsedRaw =
+          effRawInput.trim() !== '' && rawCheck.score !== null ? rawCheck.score : null;
+
+        const finCheck =
+          workType === 'monthly' && monthlyMode === 'average_with_daily'
+            ? forced
+              ? validateScoreInput(effFinalInput, maxScore)
+              : v.finalCheck
+            : { valid: true, score: null };
+        if (!finCheck.valid) {
+          if (options.isManual) {
+            setFeedback({
+              type: 'error',
+              message: `الدرجة النهائية غير صالحة للطالب ${v.row.fullName}.`,
+            });
+          }
+          setAutoSaveState('error');
+          setAutoSaveMessage(`درجة نهائية غير صالحة (${v.row.fullName})`);
+          return;
+        }
+        const effParsedFinal =
+          effFinalInput.trim() !== '' && finCheck.score !== null ? finCheck.score : null;
 
         const isModeConversion =
           Boolean(options.includeModeConversions) &&
@@ -890,12 +975,13 @@ export function TeacherGradesWorkspace({
           ((monthlyMode === 'average_with_daily' &&
             v.computedAvg !== null &&
             !v.alreadySynced &&
-            v.edit.calcAppliedLocally) ||
+            effCalcApplied) ||
             (monthlyMode === 'exam_only' &&
               v.meta.monthlyMode === 'average_with_daily' &&
-              v.parsedRaw !== null));
+              effParsedRaw !== null));
 
-        const shouldInclude = v.edit.dirty || v.edit.calcAppliedLocally || isModeConversion;
+        const shouldInclude =
+          Boolean(forced) || v.edit.dirty || effCalcApplied || isModeConversion;
         if (!shouldInclude) continue;
 
         // Auto-save & unified Save ALWAYS keep 'draft' (never auto-approve or auto-publish!)
@@ -903,24 +989,66 @@ export function TeacherGradesWorkspace({
 
         if (workType === 'monthly') {
           if (monthlyMode === 'average_with_daily') {
-            if (v.parsedRaw !== null && v.dailyScaled !== null && v.computedAvg !== null) {
+            const effComputed = computeMergedMonthlyAverage(effParsedRaw, v.dailyScaled, maxScore);
+            if (effParsedRaw !== null && v.dailyScaled !== null && effComputed !== null) {
+              if (effCalcApplied) {
+                entriesToSave.push({
+                  studentId: v.row.studentId,
+                  fullName: v.row.fullName,
+                  inquiryCode: v.row.inquiryCode,
+                  score: effComputed,
+                  rawInputSaved: effRawInput,
+                  finalInputSaved: String(effComputed),
+                  cleanNotesSaved: v.edit.cleanNotes,
+                  status: targetStatus,
+                  notes: buildMonthlyMergedNotes(v.edit.cleanNotes, effParsedRaw, v.dailyScaled),
+                });
+              } else if (effParsedFinal !== null) {
+                entriesToSave.push({
+                  studentId: v.row.studentId,
+                  fullName: v.row.fullName,
+                  inquiryCode: v.row.inquiryCode,
+                  score: effParsedFinal,
+                  rawInputSaved: effRawInput,
+                  finalInputSaved: effFinalInput,
+                  cleanNotesSaved: v.edit.cleanNotes,
+                  status: targetStatus,
+                  notes: buildMonthlyMergedNotes(v.edit.cleanNotes, effParsedRaw, v.dailyScaled),
+                });
+              } else {
+                // Only raw exam entered — keep suggested final muted, do NOT save merged final yet
+                entriesToSave.push({
+                  studentId: v.row.studentId,
+                  fullName: v.row.fullName,
+                  inquiryCode: v.row.inquiryCode,
+                  score: effParsedRaw,
+                  rawInputSaved: effRawInput,
+                  finalInputSaved: '',
+                  cleanNotesSaved: v.edit.cleanNotes,
+                  status: targetStatus,
+                  notes: v.edit.cleanNotes,
+                });
+              }
+            } else if (effParsedFinal !== null) {
               entriesToSave.push({
                 studentId: v.row.studentId,
                 fullName: v.row.fullName,
                 inquiryCode: v.row.inquiryCode,
-                score: v.computedAvg,
-                rawInputSaved: v.edit.rawInput,
+                score: effParsedFinal,
+                rawInputSaved: effRawInput,
+                finalInputSaved: effFinalInput,
                 cleanNotesSaved: v.edit.cleanNotes,
                 status: targetStatus,
-                notes: buildMonthlyMergedNotes(v.edit.cleanNotes, v.parsedRaw, v.dailyScaled),
+                notes: v.edit.cleanNotes,
               });
             } else {
               entriesToSave.push({
                 studentId: v.row.studentId,
                 fullName: v.row.fullName,
                 inquiryCode: v.row.inquiryCode,
-                score: v.parsedRaw,
-                rawInputSaved: v.edit.rawInput,
+                score: effParsedRaw,
+                rawInputSaved: effRawInput,
+                finalInputSaved: '',
                 cleanNotesSaved: v.edit.cleanNotes,
                 status: targetStatus,
                 notes: v.edit.cleanNotes,
@@ -931,21 +1059,23 @@ export function TeacherGradesWorkspace({
               studentId: v.row.studentId,
               fullName: v.row.fullName,
               inquiryCode: v.row.inquiryCode,
-              score: v.parsedRaw,
-              rawInputSaved: v.edit.rawInput,
+              score: effParsedRaw,
+              rawInputSaved: effRawInput,
+              finalInputSaved: '',
               cleanNotesSaved: v.edit.cleanNotes,
               status: targetStatus,
               notes: v.edit.cleanNotes,
             });
           }
         } else {
-          if (v.edit.calcAppliedLocally && v.effortCalc?.canCalculate && v.effortCalc.computedScore !== null) {
+          if (effCalcApplied && v.effortCalc?.canCalculate && v.effortCalc.computedScore !== null) {
             entriesToSave.push({
               studentId: v.row.studentId,
               fullName: v.row.fullName,
               inquiryCode: v.row.inquiryCode,
               score: v.effortCalc.computedScore,
               rawInputSaved: String(v.effortCalc.computedScore),
+              finalInputSaved: '',
               cleanNotesSaved: v.edit.cleanNotes,
               status: targetStatus,
               notes: buildEffortCalcNotes(
@@ -959,8 +1089,9 @@ export function TeacherGradesWorkspace({
               studentId: v.row.studentId,
               fullName: v.row.fullName,
               inquiryCode: v.row.inquiryCode,
-              score: v.parsedRaw,
-              rawInputSaved: v.edit.rawInput,
+              score: effParsedRaw,
+              rawInputSaved: effRawInput,
+              finalInputSaved: '',
               cleanNotesSaved: v.edit.cleanNotes,
               status: targetStatus,
               notes: v.edit.cleanNotes,
@@ -1075,11 +1206,16 @@ export function TeacherGradesWorkspace({
             const next = { ...prev };
             for (const saved of entriesToSave) {
               if (currentDraftKey) {
-                clearLocalDraftEntryIfMatches<{ rawInput: string; cleanNotes: string }>(
+                clearLocalDraftEntryIfMatches<{
+                  rawInput: string;
+                  finalInput?: string;
+                  cleanNotes: string;
+                }>(
                   currentDraftKey,
                   saved.studentId,
                   (d) =>
                     String(d.rawInput ?? '') === saved.rawInputSaved &&
+                    String(d.finalInput ?? '') === saved.finalInputSaved &&
                     String(d.cleanNotes ?? '') === saved.cleanNotesSaved
                 );
               }
@@ -1087,6 +1223,7 @@ export function TeacherGradesWorkspace({
               if (!curr) continue;
               if (
                 curr.rawInput === saved.rawInputSaved &&
+                curr.finalInput === saved.finalInputSaved &&
                 curr.cleanNotes === saved.cleanNotesSaved
               ) {
                 next[saved.studentId] = {
@@ -1208,6 +1345,7 @@ export function TeacherGradesWorkspace({
   const patchEdit = (studentId: number, patch: Partial<EditableRowState>) => {
     const prevCurr = editsRef.current[studentId] ?? {
       rawInput: '',
+      finalInput: '',
       cleanNotes: '',
       dirty: false,
       pendingCalculatedScore: null,
@@ -1218,6 +1356,7 @@ export function TeacherGradesWorkspace({
     if (draftStorageKeyRef.current) {
       writeLocalDraftEntry(draftStorageKeyRef.current, studentId, {
         rawInput: nextEntry.rawInput,
+        finalInput: nextEntry.finalInput,
         cleanNotes: nextEntry.cleanNotes,
         pendingCalculatedScore: nextEntry.pendingCalculatedScore,
         calcAppliedLocally: nextEntry.calcAppliedLocally,
@@ -1229,7 +1368,7 @@ export function TeacherGradesWorkspace({
     }));
   };
 
-  const handleCalculatePreview = () => {
+  const handleCalculatePreview = async () => {
     if (!canEdit) return;
     let readyCount = 0;
     let skippedSynced = 0;
@@ -1239,11 +1378,21 @@ export function TeacherGradesWorkspace({
       string,
       {
         rawInput: string;
+        finalInput: string;
         cleanNotes: string;
         pendingCalculatedScore: number | null;
         calcAppliedLocally: boolean;
       }
     > = {};
+    const forcedOverrides = new Map<
+      number,
+      {
+        rawInput: string;
+        finalInput: string;
+        pendingCalculatedScore: number | null;
+        calcAppliedLocally: boolean;
+      }
+    >();
 
     setEdits((prev) => {
       const next = { ...prev };
@@ -1259,15 +1408,24 @@ export function TeacherGradesWorkspace({
           }
           if (v.recorded && v.effectiveStatus === 'published') reviewPublished += 1;
           readyCount += 1;
+          const computedStr = String(v.computedAvg);
           const updated: EditableRowState = {
             ...v.edit,
+            finalInput: computedStr,
             pendingCalculatedScore: v.computedAvg,
             calcAppliedLocally: true,
             dirty: true,
           };
           next[v.row.studentId] = updated;
+          forcedOverrides.set(v.row.studentId, {
+            rawInput: updated.rawInput,
+            finalInput: computedStr,
+            pendingCalculatedScore: v.computedAvg,
+            calcAppliedLocally: true,
+          });
           draftBatch[String(v.row.studentId)] = {
             rawInput: updated.rawInput,
+            finalInput: updated.finalInput,
             cleanNotes: updated.cleanNotes,
             pendingCalculatedScore: updated.pendingCalculatedScore,
             calcAppliedLocally: updated.calcAppliedLocally,
@@ -1283,16 +1441,24 @@ export function TeacherGradesWorkspace({
           }
           if (v.recorded && v.effectiveStatus === 'published') reviewPublished += 1;
           readyCount += 1;
+          const computedStr = String(v.effortCalc.computedScore);
           const updated: EditableRowState = {
             ...v.edit,
-            rawInput: String(v.effortCalc.computedScore),
+            rawInput: computedStr,
             pendingCalculatedScore: v.effortCalc.computedScore,
             calcAppliedLocally: true,
             dirty: true,
           };
           next[v.row.studentId] = updated;
+          forcedOverrides.set(v.row.studentId, {
+            rawInput: computedStr,
+            finalInput: updated.finalInput,
+            pendingCalculatedScore: v.effortCalc.computedScore,
+            calcAppliedLocally: true,
+          });
           draftBatch[String(v.row.studentId)] = {
             rawInput: updated.rawInput,
+            finalInput: updated.finalInput,
             cleanNotes: updated.cleanNotes,
             pendingCalculatedScore: updated.pendingCalculatedScore,
             calcAppliedLocally: updated.calcAppliedLocally,
@@ -1310,7 +1476,9 @@ export function TeacherGradesWorkspace({
         type: 'info',
         message: `الدرجات محسوبة ومطابقة مسبقاً (${skippedSynced} طالب) — لا حاجة لتكرار الحساب.`,
       });
-    } else if (readyCount === 0) {
+      return;
+    }
+    if (readyCount === 0) {
       setFeedback({
         type: 'info',
         message:
@@ -1318,16 +1486,27 @@ export function TeacherGradesWorkspace({
             ? 'لا توجد درجات مكتملة (درجة امتحان + تقييم يومي) جاهزة للدمج.'
             : 'لا توجد درجتا شهر أول وثانٍ محفوظتان جاهزتان لاحتساب السعي.',
       });
-    } else {
-      const pubNote =
-        reviewPublished > 0
-          ? ` (${reviewPublished} نتيجة منشورة ستعود لمسودة للمراجعة ثم إعادة النشر).`
-          : '';
-      setFeedback({
-        type: 'success',
-        message: `تم احتساب ${readyCount} نتيجة وسيتم حفظها تلقائياً${skippedMissing > 0 ? ` وتخطي ${skippedMissing} غير مكتمل` : ''}${pubNote}`,
-      });
+      return;
     }
+
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    await persistDirtyEntries({
+      isManual: true,
+      includeModeConversions: true,
+      forcedOverrides,
+    });
+
+    const pubNote =
+      reviewPublished > 0
+        ? ` (${reviewPublished} نتيجة منشورة عادت لمسودة للمراجعة ثم إعادة النشر).`
+        : '';
+    setFeedback({
+      type: 'success',
+      message: `تم احتساب وحفظ ${readyCount} نتيجة بنجاح${skippedMissing > 0 ? ` وتخطي ${skippedMissing} غير مكتمل` : ''}${pubNote}`,
+    });
   };
 
   // Independent Publish / Withdraw Action
@@ -1727,7 +1906,7 @@ export function TeacherGradesWorkspace({
               !activeExam ||
               (workType === 'monthly' && monthlyMode === 'exam_only')
             }
-            onClick={handleCalculatePreview}
+            onClick={() => void handleCalculatePreview()}
             className="h-9 px-2 rounded-lg border border-[#1E4E8C]/30 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-[#1E4E8C] dark:text-blue-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
           >
             <Calculator className="w-3.5 h-3.5 shrink-0" />
@@ -1959,15 +2138,32 @@ export function TeacherGradesWorkspace({
                             )}
                           </td>
                           <td className="py-1.5 px-1 sm:px-2 text-center">
-                            {v.computedAvg === null ? (
-                              <span className="font-mono text-slate-400">
-                                {v.parsedRaw !== null ? fmtNum(v.parsedRaw) : '—'}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center justify-center min-w-[34px] sm:min-w-[42px] h-7 px-1.5 sm:px-2 rounded-lg bg-[#0B1F3A] text-[#E3B946] font-mono text-[11px] sm:text-xs font-extrabold">
-                                {fmtNum(v.computedAvg)}
-                              </span>
-                            )}
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              dir="ltr"
+                              aria-label={`الدرجة النهائية للطالب ${v.row.fullName}`}
+                              placeholder={
+                                v.computedAvg !== null ? String(v.computedAvg) : ''
+                              }
+                              disabled={!canEdit}
+                              value={v.edit.finalInput}
+                              onChange={(e) =>
+                                patchEdit(v.row.studentId, {
+                                  finalInput: e.target.value,
+                                  calcAppliedLocally: false,
+                                })
+                              }
+                              className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-semibold placeholder:text-slate-400/90 dark:placeholder:text-slate-500 ${
+                                !v.finalCheck.valid
+                                  ? 'border-rose-500 text-rose-700'
+                                  : v.advisoryWarning?.kind === 'monthly_merge_mismatch'
+                                    ? 'border-amber-500 text-amber-900 dark:text-amber-200'
+                                    : v.edit.calcAppliedLocally
+                                      ? 'border-[#1E4E8C] bg-blue-50/50 text-[#0B1F3A] dark:bg-blue-950/40 dark:text-blue-100'
+                                      : 'border-slate-300 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C]'
+                              }`}
+                            />
                           </td>
                           <td className="py-1.5 px-1 sm:px-2 text-center">
                             <span
