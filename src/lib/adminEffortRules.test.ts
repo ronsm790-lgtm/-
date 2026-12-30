@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildExemptionRegisterRows,
   computeAdminEffortEvaluation,
   getAdminEffortTargetKey,
   resolveAdminAnnualOutcome,
@@ -220,4 +221,80 @@ test('resolveAdminAnnualOutcome renders مؤهل / غير مؤهل for 6th minis
   });
   assert.equal(partialQualified.kind, 'qualified');
   assert.equal(partialQualified.label, 'مؤهل');
+});
+
+test('buildExemptionRegisterRows filters to exempt students only and keeps non-exempt cells blank', () => {
+  const subjects = [makeSubject(1, 'رياضيات'), makeSubject(2, 'فيزياء'), makeSubject(3, 'كيمياء')];
+  const rules = { generalMinAvg: 75, minSubject: 75, individualMin: 90 };
+  const students = [
+    { id: 1, fullName: 'طالب إعفاء عام', sectionName: 'أ' },
+    { id: 2, fullName: 'طالب إعفاء فردي', sectionName: 'أ' },
+    { id: 3, fullName: 'طالب غير معفي', sectionName: 'ب' },
+  ];
+  const efforts = new Map<number, Map<number, number>>([
+    // General exempt (avg 83.3, all >= 75)
+    [
+      1,
+      new Map([
+        [1, 80],
+        [2, 85],
+        [3, 85],
+      ]),
+    ],
+    // Individual exempt in subject 1 only (94 >= 90); subject 2 (65) blocks general exemption
+    [
+      2,
+      new Map([
+        [1, 94],
+        [2, 65],
+        [3, 72],
+      ]),
+    ],
+    // No exemptions at all
+    [
+      3,
+      new Map([
+        [1, 70],
+        [2, 60],
+        [3, 68],
+      ]),
+    ],
+  ]);
+
+  const register = buildExemptionRegisterRows({
+    isMinisterial: false,
+    students,
+    subjects,
+    annualEffortByStudentId: efforts,
+    rules,
+  });
+
+  assert.equal(register.totalExemptStudents, 2);
+  assert.equal(register.generalExemptCount, 1);
+  assert.equal(register.individualOnlyCount, 1);
+  assert.equal(register.rows.length, 2);
+
+  // Student 1: general exempt -> "معفى" in all subjects + "إعفاء عام" in general column
+  assert.equal(register.rows[0].studentId, 1);
+  assert.equal(register.rows[0].generalExemptionLabel, 'إعفاء عام');
+  assert.equal(register.rows[0].subjectCellById[1], 'معفى');
+  assert.equal(register.rows[0].subjectCellById[2], 'معفى');
+  assert.equal(register.rows[0].subjectCellById[3], 'معفى');
+
+  // Student 2: individual exempt only -> "معفى" in subject 1, EMPTY "" in subjects 2 & 3, EMPTY "" in general column
+  assert.equal(register.rows[1].studentId, 2);
+  assert.equal(register.rows[1].generalExemptionLabel, '');
+  assert.equal(register.rows[1].subjectCellById[1], 'معفى');
+  assert.equal(register.rows[1].subjectCellById[2], '');
+  assert.equal(register.rows[1].subjectCellById[3], '');
+
+  // Ministerial classes produce empty register
+  const ministerial = buildExemptionRegisterRows({
+    isMinisterial: true,
+    students,
+    subjects,
+    annualEffortByStudentId: efforts,
+    rules,
+  });
+  assert.equal(ministerial.rows.length, 0);
 });

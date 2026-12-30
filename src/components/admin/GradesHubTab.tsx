@@ -164,6 +164,7 @@ export function GradesHubTab({
         ariaLabel="أقسام الدرجات"
         activeId={subTab}
         onChange={handleSelectSubTab}
+        compact
         items={visibleTabs.map((tab) => ({
           id: tab.id,
           label: tab.label,

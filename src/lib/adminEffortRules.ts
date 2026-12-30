@@ -281,3 +281,95 @@ export function resolveAdminAnnualOutcome(params: {
     detail: null,
   };
 }
+
+export interface ExemptionRegisterRow {
+  studentId: number;
+  fullName: string;
+  sectionName: string;
+  subjectCellById: Record<number, 'معفى' | ''>;
+  generalExemptionLabel: 'إعفاء عام' | '';
+  isGeneralExempt: boolean;
+  exemptSubjectsCount: number;
+}
+
+export interface ExemptionRegisterSummary {
+  rows: ExemptionRegisterRow[];
+  totalExemptStudents: number;
+  generalExemptCount: number;
+  individualOnlyCount: number;
+}
+
+/**
+ * Builds the read-only exemption register rows for the Principal's inspection view:
+ * - Only includes students who earned general exemption OR at least one individual subject exemption.
+ * - Exempt subject cells contain "معفى"; non-exempt subject cells stay strictly empty "".
+ * - The "الإعفاء العام" column contains "إعفاء عام" ONLY for students with general exemption; otherwise "".
+ */
+export function buildExemptionRegisterRows(params: {
+  isMinisterial: boolean;
+  students: Array<{ id: number; fullName: string; sectionName: string }>;
+  subjects: Subject[];
+  annualEffortByStudentId: Map<number, Map<number, number>>;
+  rules: IraqiExemptionRuleConfig;
+}): ExemptionRegisterSummary {
+  const { isMinisterial, students, subjects, annualEffortByStudentId, rules } = params;
+  if (isMinisterial || students.length === 0 || subjects.length === 0) {
+    return {
+      rows: [],
+      totalExemptStudents: 0,
+      generalExemptCount: 0,
+      individualOnlyCount: 0,
+    };
+  }
+
+  const rows: ExemptionRegisterRow[] = [];
+  let generalExemptCount = 0;
+  let individualOnlyCount = 0;
+
+  for (const stu of students) {
+    const effortsMap = annualEffortByStudentId.get(stu.id) ?? new Map<number, number>();
+    const evalRes = evaluateIraqiExemptions({
+      isMinisterial: false,
+      subjects,
+      annualEffortBySubjectId: effortsMap,
+      rules,
+    });
+    const isGeneralExempt = evalRes.overallDecision === 'exempt';
+    const subjectCellById: Record<number, 'معفى' | ''> = {};
+    let exemptSubjectsCount = 0;
+
+    for (const sub of subjects) {
+      const subEval = evalRes.subjectDecisions.find((d) => d.subjectId === sub.id);
+      if (isGeneralExempt || subEval?.decision === 'exempt') {
+        subjectCellById[sub.id] = 'معفى';
+        exemptSubjectsCount += 1;
+      } else {
+        subjectCellById[sub.id] = '';
+      }
+    }
+
+    if (!isGeneralExempt && exemptSubjectsCount === 0) {
+      continue;
+    }
+
+    if (isGeneralExempt) generalExemptCount += 1;
+    else individualOnlyCount += 1;
+
+    rows.push({
+      studentId: stu.id,
+      fullName: stu.fullName,
+      sectionName: stu.sectionName,
+      subjectCellById,
+      generalExemptionLabel: isGeneralExempt ? 'إعفاء عام' : '',
+      isGeneralExempt,
+      exemptSubjectsCount,
+    });
+  }
+
+  return {
+    rows,
+    totalExemptStudents: rows.length,
+    generalExemptCount,
+    individualOnlyCount,
+  };
+}

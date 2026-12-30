@@ -16,6 +16,7 @@ interface UnifiedSubTabsProps<T extends string> {
   metaText?: string;
   className?: string;
   embedded?: boolean;
+  compact?: boolean;
 }
 
 function getResponsiveGridClass(count: number): string {
@@ -42,6 +43,7 @@ export function UnifiedSubTabs<T extends string>({
   metaText,
   className = '',
   embedded = false,
+  compact = false,
 }: UnifiedSubTabsProps<T>) {
   const gridClass = getResponsiveGridClass(items.length);
 
@@ -49,7 +51,7 @@ export function UnifiedSubTabs<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel || title || 'الأقسام الفرعية'}
-      className={`grid ${gridClass} gap-1.5 w-full`}
+      className={`grid ${gridClass} ${compact ? 'gap-1' : 'gap-1.5'} w-full`}
     >
       {items.map((item) => {
         const Icon = item.icon;
@@ -62,12 +64,18 @@ export function UnifiedSubTabs<T extends string>({
             aria-selected={active}
             data-active={active ? 'true' : 'false'}
             onClick={() => onChange(item.id)}
-            className="ui-subtab-btn"
+            className={`ui-subtab-btn ${
+              compact ? '!h-[32px] !min-h-[32px] !max-h-[32px] !px-2 !gap-1 !text-[11px]' : ''
+            }`}
           >
-            {Icon && <Icon className="ui-subtab-icon" />}
+            {Icon && (
+              <Icon
+                className={`ui-subtab-icon ${compact ? '!w-3 !h-3' : ''}`}
+              />
+            )}
             <span className="ui-subtab-label">{item.label}</span>
             {item.badge !== undefined && item.badge > 0 && (
-              <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 leading-none">
+              <span className="min-w-[15px] h-[15px] px-1 rounded-full bg-rose-600 text-white text-[9.5px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 leading-none">
                 {item.badge}
               </span>
             )}
@@ -82,7 +90,7 @@ export function UnifiedSubTabs<T extends string>({
   }
 
   return (
-    <div className={`no-print ui-subtab-bar space-y-2 ${className}`}>
+    <div className={`no-print ui-subtab-bar ${compact ? '!p-1 space-y-1' : 'space-y-2'} ${className}`}>
       {(title || metaText) && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           {title && (

@@ -23,6 +23,7 @@ import {
   Layers,
   Loader2,
   PenLine,
+  Printer,
   RefreshCw,
   Save,
   Search,
@@ -31,6 +32,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import { apiDownload, apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
@@ -60,6 +62,7 @@ import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
 import { useUndo } from '../../lib/undoManager.tsx';
 import {
+  buildExemptionRegisterRows,
   buildStudentSlotScoresMap,
   computeAdminEffortEvaluation,
   getAdminEffortTargetKey,
@@ -315,6 +318,7 @@ export function GradesTab({
   const [yearSnapshotGrades, setYearSnapshotGrades] = useState<GradeRecord[]>([]);
   const [manualOverrideReason, setManualOverrideReason] = useState('');
   const [showAuditModal, setShowAuditModal] = useState(false);
+  const [showExemptionRegisterModal, setShowExemptionRegisterModal] = useState(false);
 
   // Unified Batch Excel state
   const [batchSubjectScope, setBatchSubjectScope] = useState<'selected' | 'all'>('selected');
@@ -826,6 +830,103 @@ export function GradesTab({
     maxScore,
     rows,
     selectedClassObj,
+    subjectId,
+    yearSnapshotGrades,
+  ]);
+
+  const exemptionRegister = useMemo(() => {
+    if (isTeacher || !selectedClassObj || selectedClassObj.isMinisterial) {
+      return {
+        rows: [],
+        totalExemptStudents: 0,
+        generalExemptCount: 0,
+        individualOnlyCount: 0,
+      };
+    }
+
+    const sectionNameById = new Map<number, string>();
+    for (const sec of sections) sectionNameById.set(sec.id, sec.name);
+
+    const targetClassId = selectedClassObj.id;
+    const targetSecId = effectiveSectionId !== 'all' ? Number(effectiveSectionId) : null;
+
+    const scopedFromProp = students
+      .filter(
+        (stu) =>
+          stu.isActive &&
+          stu.classId === targetClassId &&
+          (!targetSecId || stu.sectionId === targetSecId) &&
+          (!selectedYearId || stu.academicYearId === selectedYearId)
+      )
+      .map((stu) => ({
+        id: stu.id,
+        fullName: stu.fullName,
+        sectionName: sectionNameById.get(stu.sectionId) || '',
+      }));
+
+    const studentList = sortStudentsAlphabetically(
+      scopedFromProp.length > 0
+        ? scopedFromProp
+        : rows.map((r) => ({
+            id: r.studentId,
+            fullName: r.fullName,
+            sectionName: r.sectionName,
+          }))
+    );
+
+    const annualExamIds = new Set(
+      exams.filter((e) => matchIraqiExamSlot(e.name) === 'annualEffort').map((e) => e.id)
+    );
+    const effortByStudentId = new Map<number, Map<number, number>>();
+    for (const g of yearSnapshotGrades) {
+      if (!annualExamIds.has(g.examId)) continue;
+      if (g.score === null || g.score === undefined || !Number.isFinite(g.score)) continue;
+      let inner = effortByStudentId.get(g.studentId);
+      if (!inner) {
+        inner = new Map<number, number>();
+        effortByStudentId.set(g.studentId, inner);
+      }
+      inner.set(g.subjectId, g.score);
+    }
+
+    // Merge live unsaved edits when currently on Annual Effort
+    if (activeEffortKind === 'annual' && subjectId) {
+      const targetSubjectId = Number(subjectId);
+      for (const r of rows) {
+        const check = validateScoreInput(r.score, maxScore);
+        if (check.valid && check.score !== null) {
+          let inner = effortByStudentId.get(r.studentId);
+          if (!inner) {
+            inner = new Map<number, number>();
+            effortByStudentId.set(r.studentId, inner);
+          }
+          inner.set(targetSubjectId, check.score);
+        } else if (r.score.trim() === '') {
+          effortByStudentId.get(r.studentId)?.delete(targetSubjectId);
+        }
+      }
+    }
+
+    return buildExemptionRegisterRows({
+      isMinisterial: false,
+      students: studentList,
+      subjects: classSubjectsForEval,
+      annualEffortByStudentId: effortByStudentId,
+      rules: activeExemptionRules,
+    });
+  }, [
+    activeEffortKind,
+    activeExemptionRules,
+    classSubjectsForEval,
+    effectiveSectionId,
+    exams,
+    isTeacher,
+    maxScore,
+    rows,
+    sections,
+    selectedClassObj,
+    selectedYearId,
+    students,
     subjectId,
     yearSnapshotGrades,
   ]);
@@ -2349,21 +2450,21 @@ export function GradesTab({
         </div>
       )}
 
-      {/* STEP 1: Unified Mode Toggle + Button-based Class & Section Selectors */}
-      <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-3 sm:p-3.5 space-y-3">
-        {/* Clean 2-mode toggle: Manual Entry vs Excel (standalone Exemption & Qual buttons removed while keeping their full logic) */}
-        <div className="grid grid-cols-2 gap-2">
+      {/* STEP 1: Compact Mode Toggle + Class Buttons + Dropdown Filters */}
+      <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2 sm:p-2.5 space-y-2">
+        {/* Clean compact 2-mode toggle */}
+        <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={() => setEntryMode('manual')}
-            className={`h-9 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               entryMode === 'manual'
                 ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
                 : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
             <PenLine
-              className={`w-3.5 h-3.5 shrink-0 ${
+              className={`w-3 h-3 shrink-0 ${
                 entryMode === 'manual' ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-blue-400'
               }`}
             />
@@ -2373,14 +2474,14 @@ export function GradesTab({
           <button
             type="button"
             onClick={() => setEntryMode('batch')}
-            className={`h-9 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               entryMode === 'batch'
                 ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
                 : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
             <FileSpreadsheet
-              className={`w-3.5 h-3.5 shrink-0 ${
+              className={`w-3 h-3 shrink-0 ${
                 entryMode === 'batch' ? 'text-[#E3B946]' : 'text-emerald-700 dark:text-emerald-400'
               }`}
             />
@@ -2388,22 +2489,22 @@ export function GradesTab({
           </button>
         </div>
 
-        {/* Classes as direct buttons (matching Control section — NO dropdown) */}
-        <div className="space-y-1.5">
+        {/* Classes as compact direct buttons */}
+        <div className="space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+            <span className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
               الصف الدراسي
             </span>
             {selectedClassObj && !isTeacher && (
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
                 {selectedClassObj.isMinisterial ? (
                   <>
-                    <Award className="w-3.5 h-3.5 text-[#C59B27]" />
+                    <Award className="w-3 h-3 text-[#C59B27]" />
                     <span>صف وزاري</span>
                   </>
                 ) : (
                   <>
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                     <span>خاضع لضوابط الإعفاء</span>
                   </>
                 )}
@@ -2411,7 +2512,7 @@ export function GradesTab({
             )}
           </div>
           <div
-            className="grid gap-1.5"
+            className="grid gap-1"
             style={{
               gridTemplateColumns: `repeat(${Math.min(Math.max(allowedClasses.length, 1), 3)}, minmax(0, 1fr))`,
             }}
@@ -2427,14 +2528,14 @@ export function GradesTab({
                     setClassId(String(cls.id));
                     if (canViewAllSections) setSectionId('all');
                   }}
-                  className={`h-9 px-2.5 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap truncate ${
+                  className={`h-8 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap truncate ${
                     active
                       ? 'bg-[#0B1F3A] border-[#0B1F3A] text-white'
                       : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   <GraduationCap
-                    className={`w-3.5 h-3.5 shrink-0 ${
+                    className={`w-3 h-3 shrink-0 ${
                       active ? 'text-[#E3B946]' : 'text-[#1E4E8C] dark:text-blue-400'
                     }`}
                   />
@@ -2445,58 +2546,36 @@ export function GradesTab({
           </div>
         </div>
 
-        {/* Sections as direct buttons (NO dropdown) */}
-        <div className="space-y-1.5">
-          <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
-            الشعبة
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {canViewAllSections && (
-              <button
-                type="button"
-                data-active={effectiveSectionId === 'all' ? 'true' : 'false'}
-                onClick={() => setSectionId('all')}
-                className={`h-8 px-3 rounded-lg border text-[11.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                  effectiveSectionId === 'all'
-                    ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
-                    : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                جميع الشعب
-              </button>
-            )}
-            {filteredSections.map((s) => {
-              const active = effectiveSectionId === String(s.id);
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  data-active={active ? 'true' : 'false'}
-                  onClick={() => setSectionId(String(s.id))}
-                  className={`h-8 px-3 rounded-lg border text-[11.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-[#1E4E8C] border-[#1E4E8C] text-white'
-                      : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
+        {/* Compact Dropdown Row: Section · Subject · Exam */}
+        <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+          <label className="space-y-0.5">
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+              الشعبة
+            </span>
+            <select
+              id="grades-section"
+              value={effectiveSectionId}
+              onChange={(e) => setSectionId(e.target.value)}
+              className="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11.5px] font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+            >
+              {canViewAllSections && <option value="all">جميع الشعب</option>}
+              {filteredSections.map((s) => (
+                <option key={s.id} value={s.id}>
                   شعبة {s.name}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+                </option>
+              ))}
+            </select>
+          </label>
 
-        {/* Subject & Exam row */}
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <label className="space-y-1">
-            <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+          <label className="space-y-0.5">
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
               المادة الدراسية
             </span>
             <select
               id="grades-subject"
               value={subjectId}
               onChange={(e) => setSubjectId(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+              className="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11.5px] font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
             >
               {allowedSubjects.map((sub) => (
                 <option key={sub.id} value={sub.id}>
@@ -2506,15 +2585,15 @@ export function GradesTab({
             </select>
           </label>
 
-          <label className="space-y-1">
-            <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-400">
+          <label className="space-y-0.5">
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
               الامتحان / السعي
             </span>
             <select
               id="grades-exam"
               value={examId}
               onChange={(e) => setExamId(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+              className="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11.5px] font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
             >
               {allowedExams.map((ex) => (
                 <option key={ex.id} value={ex.id}>
@@ -2527,9 +2606,9 @@ export function GradesTab({
 
         {/* Quiet inline rule hint when Annual Effort is selected */}
         {activeEffortKind === 'annual' && !isTeacher && (
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-            <span className="inline-flex items-center gap-1.5 font-semibold">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#1E4E8C] dark:text-blue-400 shrink-0" />
+          <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-600 dark:text-slate-300">
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <SlidersHorizontal className="w-3 h-3 text-[#1E4E8C] dark:text-blue-400 shrink-0" />
               {selectedClassObj?.isMinisterial
                 ? `ضوابط التأهل الوزاري للسادس: ${activeGrade6Rules.maxFailSubjects} دروس · ${activeGrade6Rules.decisionBonus} درجات قرار`
                 : `ضوابط الإعفاء: العام ≥${activeExemptionRules.generalMinAvg} (أدنى مادة ${activeExemptionRules.minSubject}) · الفردي ≥${activeExemptionRules.individualMin}`}
@@ -2541,10 +2620,10 @@ export function GradesTab({
         )}
       </section>
 
-      {/* Summary Strip */}
+      {/* Compact Summary Strip */}
       {entryMode === 'manual' && (
         <div
-          className={`grid gap-2 ${
+          className={`grid gap-1.5 ${
             activeEffortKind === 'annual'
               ? selectedClassObj?.isMinisterial
                 ? 'grid-cols-3 sm:grid-cols-5'
@@ -2552,55 +2631,55 @@ export function GradesTab({
               : 'grid-cols-3'
           }`}
         >
-          <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-2 py-2 text-center">
-            <p className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
+          <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl px-2 py-1.5 text-center">
+            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 truncate">
               الطلبة
             </p>
-            <p className="text-sm sm:text-base font-extrabold text-[#0B1F3A] dark:text-white tabular-nums">
+            <p className="text-sm font-extrabold text-[#0B1F3A] dark:text-white tabular-nums leading-tight">
               {manualCounts.total}
             </p>
           </div>
-          <div className="bg-white dark:bg-[#0D1E35] border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-2 py-2 text-center">
-            <p className="text-[10.5px] font-bold text-amber-700 dark:text-amber-300 truncate">
+          <div className="bg-white dark:bg-[#0D1E35] border border-amber-200/80 dark:border-amber-800/60 rounded-xl px-2 py-1.5 text-center">
+            <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 truncate">
               محفوظ
             </p>
-            <p className="text-sm sm:text-base font-extrabold text-amber-800 dark:text-amber-200 tabular-nums">
+            <p className="text-sm font-extrabold text-amber-800 dark:text-amber-200 tabular-nums leading-tight">
               {manualCounts.saved}
             </p>
           </div>
-          <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-2 text-center">
-            <p className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+          <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-1.5 text-center">
+            <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
               منشورة
             </p>
-            <p className="text-sm sm:text-base font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">
+            <p className="text-sm font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums leading-tight">
               {manualCounts.published}
             </p>
           </div>
           {activeEffortKind === 'annual' && !selectedClassObj?.isMinisterial && (
-            <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-2 text-center">
-              <p className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+            <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-1.5 text-center">
+              <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
                 معفو
               </p>
-              <p className="text-sm sm:text-base font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">
+              <p className="text-sm font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums leading-tight">
                 {manualCounts.exemptCount}
               </p>
             </div>
           )}
           {activeEffortKind === 'annual' && selectedClassObj?.isMinisterial && (
             <>
-              <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-2 text-center">
-                <p className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+              <div className="bg-white dark:bg-[#0D1E35] border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl px-2 py-1.5 text-center">
+                <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
                   مؤهل
                 </p>
-                <p className="text-sm sm:text-base font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">
+                <p className="text-sm font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums leading-tight">
                   {manualCounts.qualifiedCount}
                 </p>
               </div>
-              <div className="bg-white dark:bg-[#0D1E35] border border-rose-200/80 dark:border-rose-800/60 rounded-xl px-2 py-2 text-center">
-                <p className="text-[10.5px] font-bold text-rose-700 dark:text-rose-300 truncate">
+              <div className="bg-white dark:bg-[#0D1E35] border border-rose-200/80 dark:border-rose-800/60 rounded-xl px-2 py-1.5 text-center">
+                <p className="text-[10px] font-bold text-rose-700 dark:text-rose-300 truncate">
                   غير مؤهل
                 </p>
-                <p className="text-sm sm:text-base font-extrabold text-rose-800 dark:text-rose-200 tabular-nums">
+                <p className="text-sm font-extrabold text-rose-800 dark:text-rose-200 tabular-nums leading-tight">
                   {manualCounts.notQualifiedCount}
                 </p>
               </div>
@@ -2609,39 +2688,39 @@ export function GradesTab({
         </div>
       )}
 
-      {/* Non-blocking Advisory Consistency Alert (matches Teacher view) */}
+      {/* Non-blocking Advisory Consistency Alert */}
       {entryMode === 'manual' && manualCounts.warnings > 0 && (
         <div
           role="status"
-          className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 px-3 py-2 flex items-start gap-2 text-xs font-bold text-amber-900 dark:text-amber-200"
+          className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 px-2.5 py-1.5 flex items-start gap-2 text-[11px] font-bold text-amber-900 dark:text-amber-200"
         >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
           <span>
             تنبيه إرشادي: يوجد {manualCounts.warnings} طالب لديهم نقص في الدرجات المصدرية أو اختلاف حسابي مقارنة بالمحسوب — يمكنك المراجعة أو المتابعة والحفظ بحرية.
           </span>
         </div>
       )}
 
-      {/* Unified Manual Toolbar: Search + Auto-Save Status + Refresh + Action Buttons */}
+      {/* Compact Unified Manual Toolbar */}
       {entryMode === 'manual' && (
-        <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="relative flex-1 min-w-[160px]">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="relative flex-1 min-w-[150px]">
+              <Search className="w-3 h-3 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="بحث باسم الطالب أو الهوية..."
-                className="w-full h-9 pr-8 pl-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-medium text-[#0B1F3A] dark:text-slate-100"
+                className="w-full h-8 pr-7 pl-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11.5px] font-medium text-[#0B1F3A] dark:text-slate-100"
               />
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               {autoSaveStatus !== 'idle' && autoSaveNote && (
                 <span
                   role="status"
-                  className={`h-9 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 ${
+                  className={`h-8 px-2 rounded-lg border text-[10.5px] font-bold inline-flex items-center gap-1 ${
                     autoSaveStatus === 'saving'
                       ? 'bg-blue-50 border-blue-200 text-[#1E4E8C] dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-200'
                       : autoSaveStatus === 'saved'
@@ -2651,10 +2730,10 @@ export function GradesTab({
                           : 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200'
                   }`}
                 >
-                  {autoSaveStatus === 'saving' && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-                  {autoSaveStatus === 'saved' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
-                  {autoSaveStatus === 'offline' && <CloudOff className="w-3.5 h-3.5 shrink-0" />}
-                  {autoSaveStatus === 'error' && <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+                  {autoSaveStatus === 'saving' && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                  {autoSaveStatus === 'saved' && <CheckCircle2 className="w-3 h-3 shrink-0" />}
+                  {autoSaveStatus === 'offline' && <CloudOff className="w-3 h-3 shrink-0" />}
+                  {autoSaveStatus === 'error' && <AlertCircle className="w-3 h-3 shrink-0" />}
                   <span>{autoSaveNote}</span>
                 </span>
               )}
@@ -2667,9 +2746,9 @@ export function GradesTab({
                 }}
                 disabled={loading || saving}
                 aria-label="تحديث البيانات"
-                className="h-9 w-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-50"
+                className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-200 flex items-center justify-center cursor-pointer disabled:opacity-50"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
               </button>
             </div>
           </div>
@@ -2689,9 +2768,9 @@ export function GradesTab({
                 type="button"
                 disabled={calculating || loading || !classId || !subjectId}
                 onClick={() => void handleCalculateActiveAdminEffort()}
-                className="h-9 px-2 rounded-lg border border-[#1E4E8C] bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                className="h-8 px-2 rounded-lg border border-[#1E4E8C] bg-[#1E4E8C] hover:bg-[#0B1F3A] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
               >
-                <Calculator className={`w-3.5 h-3.5 shrink-0 text-[#E3B946] ${calculating ? 'animate-pulse' : ''}`} />
+                <Calculator className={`w-3 h-3 shrink-0 text-[#E3B946] ${calculating ? 'animate-pulse' : ''}`} />
                 <span>{calculating ? 'جاري الحساب...' : 'حساب السعي'}</span>
               </button>
             )}
@@ -2707,9 +2786,9 @@ export function GradesTab({
                       : rowsRef.current.map((r) => r.studentId);
                   void saveManualEntries(targetIds, true);
                 }}
-                className="h-9 px-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
+                className="h-8 px-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
               >
-                <Save className="w-3.5 h-3.5 shrink-0 text-[#E3B946]" />
+                <Save className="w-3 h-3 shrink-0 text-[#E3B946]" />
                 <span className="truncate">
                   {dirtyStudentIds.length > 0
                     ? `حفظ الدرجات (${dirtyStudentIds.length})`
@@ -2723,9 +2802,9 @@ export function GradesTab({
                 type="button"
                 disabled={saving || loading || rows.length === 0}
                 onClick={() => void handleBatchStatus('published')}
-                className="h-9 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
+                className="h-8 px-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
               >
-                <Send className="w-3.5 h-3.5 shrink-0" />
+                <Send className="w-3 h-3 shrink-0" />
                 <span className="truncate">نشر للطلبة</span>
               </button>
             )}
@@ -2735,7 +2814,7 @@ export function GradesTab({
               icon={SlidersHorizontal}
               variant="secondary"
               size="sm"
-              className="w-full [&>button]:w-full [&>button]:min-h-[36px] [&>button]:h-9 [&>button]:justify-center [&>button]:text-[11px]"
+              className="w-full [&>button]:w-full [&>button]:min-h-[32px] [&>button]:h-8 [&>button]:justify-center [&>button]:text-[11px] [&>button>svg]:w-3 [&>button>svg]:h-3"
               disabled={saving}
               items={[
                 {
@@ -2744,6 +2823,23 @@ export function GradesTab({
                   icon: showStudentsTable ? EyeOff : Eye,
                   onClick: () => setShowStudentsTable((v) => !v),
                 },
+                ...(!isTeacher && !selectedClassObj?.isMinisterial
+                  ? [
+                      {
+                        id: 'view-exemption-register',
+                        label: `كشف المعفيين (فردي / عام)${exemptionRegister.totalExemptStudents > 0 ? ` (${exemptionRegister.totalExemptStudents})` : ''}`,
+                        description: 'استبيان الأسماء والمواد المعفاة والإعفاء العام',
+                        icon: ShieldCheck,
+                        tone: 'emerald' as const,
+                        disabled: !classId,
+                        dividerBefore: true,
+                        onClick: () => {
+                          setShowExemptionRegisterModal(true);
+                          void loadYearSnapshot();
+                        },
+                      },
+                    ]
+                  : []),
                 ...(activeEffortKind === 'annual' && !isTeacher
                   ? selectedClassObj?.isMinisterial
                     ? [
@@ -2764,7 +2860,6 @@ export function GradesTab({
                           icon: ShieldCheck,
                           tone: 'emerald' as const,
                           disabled: !classId || downloadingTemplate,
-                          dividerBefore: true,
                           onClick: () => void handleExportExemptionsRegister(),
                         },
                       ]
@@ -4442,6 +4537,204 @@ export function GradesTab({
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Read-only Principal Exemption Register Modal (Individual & General) */}
+      {showExemptionRegisterModal && !isTeacher && !selectedClassObj?.isMinisterial && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="كشف الطلبة المعفيين (فردي وعام)"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4"
+          onClick={() => setShowExemptionRegisterModal(false)}
+        >
+          <div
+            className="w-full max-w-6xl max-h-[90vh] bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="bg-[#0B1F3A] text-white px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-lg bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4 text-emerald-300" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="font-display text-xs sm:text-sm font-extrabold truncate m-0">
+                    كشف الطلبة المعفيين (إعفاء فردي وعام)
+                  </h3>
+                  <p className="text-[10.5px] text-slate-300 truncate m-0">
+                    {selectedClassObj?.name || 'الصف'}
+                    {' · '}
+                    {effectiveSectionId === 'all'
+                      ? 'جميع الشعب'
+                      : `شعبة ${filteredSections.find((s) => String(s.id) === effectiveSectionId)?.name || ''}`}
+                    {' · '}
+                    العام ≥{activeExemptionRules.generalMinAvg} (أدنى مادة {activeExemptionRules.minSubject})
+                    {' · '}
+                    الفردي ≥{activeExemptionRules.individualMin}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق الكشف"
+                onClick={() => setShowExemptionRegisterModal(false)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Summary & Actions Bar */}
+            <div className="no-print px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-[#0B1F3A] dark:text-slate-100 tabular-nums">
+                  إجمالي المعفيين: {exemptionRegister.totalExemptStudents}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 font-bold text-emerald-800 dark:text-emerald-200 tabular-nums">
+                  إعفاء عام: {exemptionRegister.generalExemptCount}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 font-bold text-[#1E4E8C] dark:text-blue-200 tabular-nums">
+                  إعفاء فردي فقط: {exemptionRegister.individualOnlyCount}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void loadYearSnapshot()}
+                  className="h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-[#0B1F3A] dark:text-slate-200 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>تحديث</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportExemptionsRegister()}
+                  disabled={downloadingTemplate}
+                  className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>تصدير Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="h-7 px-2.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Printer className="w-3 h-3 text-[#E3B946]" />
+                  <span>طباعة</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Table Content */}
+            <div className="flex-1 overflow-auto p-3">
+              {exemptionRegister.rows.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <ShieldCheck className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                  <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    لا يوجد طلبة حاصلون على إعفاء فردي أو عام في هذا الصف والشعبة حتى الآن.
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    يعتمد هذا الكشف للعرض والاستبيان على درجات «السعي السنوي» المرصودة وفق الضوابط المعتمدة.
+                  </p>
+                </div>
+              ) : (
+                <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-x-auto">
+                  <table className="w-full text-right border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 text-[11px] font-extrabold text-[#0B1F3A] dark:text-slate-200">
+                        <th className="py-2 px-2 w-9 text-center border-l border-slate-200/80 dark:border-slate-700/80">
+                          #
+                        </th>
+                        <th className="py-2 px-2.5 min-w-[170px] sticky right-0 z-10 bg-slate-100 dark:bg-slate-900 border-l border-slate-200/80 dark:border-slate-700/80">
+                          اسم الطالب
+                        </th>
+                        {classSubjectsForEval.map((sub) => (
+                          <th
+                            key={sub.id}
+                            className="py-2 px-2 text-center whitespace-nowrap border-l border-slate-200/80 dark:border-slate-700/80"
+                          >
+                            {sub.name}
+                          </th>
+                        ))}
+                        <th className="py-2 px-2.5 text-center whitespace-nowrap bg-emerald-50/90 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 min-w-[96px]">
+                          الإعفاء العام
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {exemptionRegister.rows.map((row, idx) => (
+                        <tr
+                          key={row.studentId}
+                          className={
+                            row.isGeneralExempt
+                              ? 'bg-emerald-50/35 dark:bg-emerald-950/15 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/25'
+                              : 'bg-white dark:bg-[#0D1E35] hover:bg-slate-50/80 dark:hover:bg-slate-800/30'
+                          }
+                        >
+                          <td className="py-1.5 px-2 text-center font-mono text-[10.5px] text-slate-400 border-l border-slate-100 dark:border-slate-800">
+                            {idx + 1}
+                          </td>
+                          <td
+                            className={`py-1.5 px-2.5 font-bold text-xs text-[#0B1F3A] dark:text-slate-100 sticky right-0 z-10 border-l border-slate-100 dark:border-slate-800 ${
+                              row.isGeneralExempt
+                                ? 'bg-emerald-50/90 dark:bg-[#0f2629]'
+                                : 'bg-white dark:bg-[#0D1E35]'
+                            }`}
+                          >
+                            <span className="block whitespace-nowrap">{row.fullName}</span>
+                            {effectiveSectionId === 'all' && row.sectionName && (
+                              <span className="block text-[9.5px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
+                                شعبة {row.sectionName}
+                              </span>
+                            )}
+                          </td>
+                          {classSubjectsForEval.map((sub) => {
+                            const cellVal = row.subjectCellById[sub.id];
+                            return (
+                              <td
+                                key={sub.id}
+                                className="py-1.5 px-2 text-center border-l border-slate-100 dark:border-slate-800"
+                              >
+                                {cellVal === 'معفى' ? (
+                                  <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 text-[10.5px] font-extrabold whitespace-nowrap">
+                                    معفى
+                                  </span>
+                                ) : null}
+                              </td>
+                            );
+                          })}
+                          <td className="py-1.5 px-2 text-center bg-emerald-50/25 dark:bg-emerald-950/10">
+                            {row.generalExemptionLabel === 'إعفاء عام' ? (
+                              <span className="inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-md border border-emerald-300 dark:border-emerald-700 bg-emerald-100/90 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-100 text-[10.5px] font-extrabold whitespace-nowrap">
+                                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                <span>إعفاء عام</span>
+                              </span>
+                            ) : null}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="no-print px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 flex items-center justify-between gap-2 text-[10.5px] text-slate-500 dark:text-slate-400 shrink-0">
+              <span>كشف للعرض والاستبيان فقط — لا يعدّل أي درجة أو قرار محفوظ.</span>
+              <button
+                type="button"
+                onClick={() => setShowExemptionRegisterModal(false)}
+                className="h-7 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-[#0B1F3A] dark:text-slate-100 text-[11px] font-bold cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
           </div>
         </div>
       )}
