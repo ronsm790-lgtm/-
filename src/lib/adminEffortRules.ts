@@ -384,6 +384,8 @@ export interface FinalExamExemptionEval {
   reason: 'general' | 'individual' | null;
   label: 'معفو' | '';
   detail: string | null;
+  /** True when the entered score on the final exam equals the student's annual effort (valid, no warning). */
+  matchesAnnualEffort: boolean;
   /** Annual effort automatically repeated in the Final Grade column when exempt. */
   autoFinalGrade: number | null;
   warning: {
@@ -426,6 +428,7 @@ export function resolveFinalExamExemptionEval(params: {
       reason: null,
       label: '',
       detail: null,
+      matchesAnnualEffort: false,
       autoFinalGrade: null,
       warning: null,
     };
@@ -456,15 +459,24 @@ export function resolveFinalExamExemptionEval(params: {
 
   const hasEnteredScore =
     typeof enteredExamScore === 'number' && Number.isFinite(enteredExamScore);
+  const cleanEntered = hasEnteredScore ? roundIraqiHalfUp(enteredExamScore) : null;
+  const matchesAnnualEffort =
+    isExempt &&
+    annualEffort !== null &&
+    cleanEntered !== null &&
+    cleanEntered === annualEffort;
 
   let warning: FinalExamExemptionEval['warning'] = null;
-  if (isExempt && hasEnteredScore) {
-    warning = {
-      kind: 'score_on_exempt',
-      message: isGeneralExempt
-        ? `تنبيه: الطالب حاصل على إعفاء عام — تم إدخال درجة (${roundIraqiHalfUp(enteredExamScore)}) يدوياً.`
-        : `تنبيه: الطالب معفو فردياً (سعي ${annualEffort} ≥ ${rules.individualMin}) — تم إدخال درجة (${roundIraqiHalfUp(enteredExamScore)}) يدوياً.`,
-    };
+  if (isExempt && cleanEntered !== null) {
+    if (annualEffort !== null && cleanEntered !== annualEffort) {
+      warning = {
+        kind: 'score_on_exempt',
+        message: isGeneralExempt
+          ? `تنبيه: الطالب حاصل على إعفاء عام — الدرجة المفترضة هي ${annualEffort} (مطابقة للسعي السنوي) وليست ${cleanEntered}.`
+          : `تنبيه: الطالب معفو فردياً — الدرجة المفترضة هي ${annualEffort} (مطابقة للسعي السنوي) وليست ${cleanEntered}.`,
+      };
+    }
+    // When cleanEntered === annualEffort, (annual + exam) / 2 === annual -> mathematically identical to "معفو", no warning!
   } else if (annualEffort === null) {
     warning = {
       kind: 'missing_annual',
@@ -486,6 +498,7 @@ export function resolveFinalExamExemptionEval(params: {
       : isIndividualExempt
         ? `إعفاء فردي (${annualEffort} ≥ ${rules.individualMin})`
         : null,
+    matchesAnnualEffort,
     autoFinalGrade: isExempt && annualEffort !== null ? annualEffort : null,
     warning,
   };
@@ -627,6 +640,8 @@ export interface FinalGradeRowEvaluation {
   isIndividualExempt: boolean;
   /** Computed Final Grade: annualEffort if exempt, else roundIraqiHalfUp((annualEffort + finalExam) / 2), else null. */
   computedFinalGrade: number | null;
+  /** True when the final grade is fixed/read-only (exempt student with known annual effort). */
+  isLocked: boolean;
   missingAnnual: boolean;
   missingFinalExam: boolean;
 }
@@ -665,6 +680,7 @@ export function computeFinalGradeRowEvaluation(params: {
       isGeneralExempt,
       isIndividualExempt,
       computedFinalGrade: cleanAnnual,
+      isLocked: cleanAnnual !== null,
       missingAnnual: cleanAnnual === null,
       missingFinalExam: false,
     };
@@ -683,6 +699,7 @@ export function computeFinalGradeRowEvaluation(params: {
     isGeneralExempt: false,
     isIndividualExempt: false,
     computedFinalGrade: computed,
+    isLocked: false,
     missingAnnual: cleanAnnual === null,
     missingFinalExam: cleanExam === null,
   };

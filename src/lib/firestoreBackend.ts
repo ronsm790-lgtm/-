@@ -3135,6 +3135,43 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       notes: string;
     }> = [];
 
+    const isFinalGradeSave = matchIraqiExamSlot(exam.name) === 'finalGrade';
+    const annualEffortExamIds = new Set(
+      yearExams.filter((e) => matchIraqiExamSlot(e.name) === 'annualEffort').map((e) => e.id)
+    );
+    const exemptByClassId = new Map<
+      number,
+      { overallIds: Set<number>; subjectIds: Set<number> }
+    >();
+    if (isFinalGradeSave) {
+      const targetClassIds: number[] = Array.from(
+        new Set<number>(
+          entries
+            .map((e: any) => studentById.get(Number(e.studentId))?.classId)
+            .filter((cid: number | undefined): cid is number => {
+              if (!cid) return false;
+              const cls = structure.classes.find((c) => c.id === cid);
+              return Boolean(cls && !cls.isMinisterial);
+            })
+        )
+      );
+      await Promise.all(
+        targetClassIds.map(async (cid) => {
+          const exs = await listExemptionsFromFirestore(yearObj.id, cid);
+          exemptByClassId.set(cid, {
+            overallIds: new Set(
+              exs.overallExemptions.filter((o) => o.decision === 'exempt').map((o) => o.studentId)
+            ),
+            subjectIds: new Set(
+              exs.subjectExemptions
+                .filter((s) => s.subjectId === subjectId && s.decision === 'exempt')
+                .map((s) => s.studentId)
+            ),
+          });
+        })
+      );
+    }
+
     for (const item of entries) {
       const st = studentById.get(Number(item.studentId));
       if (!st) continue;
@@ -3155,6 +3192,23 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       }
       allGradeIssues.push(...valResult.issues);
 
+      let effectiveScore = valResult.parsedScore;
+      let nextNotes = String(item.notes || '').trim();
+      if (isFinalGradeSave) {
+        const clsEx = exemptByClassId.get(st.classId);
+        const isExemptStudent =
+          Boolean(clsEx && (clsEx.overallIds.has(st.id) || clsEx.subjectIds.has(st.id)));
+        if (isExemptStudent) {
+          const annRecord = (studentSubjGradesMap.get(st.id) ?? []).find(
+            (g) => annualEffortExamIds.has(g.examId) && g.score !== null && Number.isFinite(g.score)
+          );
+          if (annRecord && annRecord.score !== null) {
+            effectiveScore = roundIraqiHalfUp(annRecord.score);
+            nextNotes = 'معفو';
+          }
+        }
+      }
+
       const prev = existingMap.get(st.id);
       const requestedStatus: GradeStatus =
         item.status === 'published' && !canPublish
@@ -3163,13 +3217,12 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
       const prevScore = prev?.score ?? null;
       const prevNotes = (prev?.notes || '').trim();
-      const nextNotes = String(item.notes || '').trim();
 
       const editResult = resolveStatusOnGradeEdit(
         prev?.status ?? null,
         prevScore,
         prevNotes,
-        valResult.parsedScore,
+        effectiveScore,
         nextNotes,
         requestedStatus
       );
@@ -3181,7 +3234,7 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
 
       toSave.push({
         student: st,
-        score: valResult.parsedScore,
+        score: effectiveScore,
         status: resolvedStatus,
         notes: nextNotes,
       });
@@ -3682,9 +3735,12 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     }> = [];
 
     for (const st of students) {
+      const studentSubjects = subjects.filter(
+        (sub) => sub.sectionId === null || sub.sectionId === st.sectionId
+      );
       const annualMap = effortsByStudent.get(st.id) ?? new Map<number, number>();
       const ev = evaluateIraqiGrade6Qualification({
-        subjects,
+        subjects: studentSubjects,
         annualEffortBySubjectId: annualMap,
         maxFailSubjects: yearObj.grade6MaxFailSubjects,
         decisionBonus: yearObj.grade6DecisionBonus,
@@ -4029,9 +4085,12 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     let individualSubjectCount = 0;
 
     const records = students.map((st) => {
+      const studentSubjects = subjects.filter(
+        (sub) => sub.sectionId === null || sub.sectionId === st.sectionId
+      );
       const ev = evaluateIraqiExemptions({
         isMinisterial: Boolean(clsObj?.isMinisterial),
-        subjects,
+        subjects: studentSubjects,
         annualEffortBySubjectId: effortsByStudent.get(st.id) ?? new Map(),
         rules: {
           generalMinAvg: yearObj.exemptionGeneralMinAvg ?? 85,

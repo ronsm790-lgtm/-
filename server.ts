@@ -3293,10 +3293,38 @@ async function startServer() {
         errors.push('لا تملك صلاحية نشر الدرجات مباشرة.');
         continue;
       }
+      let effectiveScore = valRes.parsedScore;
+      let effectiveNotes = String(item.notes ?? '').trim();
+      const targetExamSlot = matchIraqiExamSlot(exam.name);
+      if (targetExamSlot === 'finalGrade') {
+        const clsObj = listClasses().find((c) => c.id === student.classId);
+        if (clsObj && !clsObj.isMinisterial) {
+          const overallEx = db
+            .prepare('SELECT decision FROM exemptions_overall WHERE academic_year_id = ? AND student_id = ?')
+            .get(yearId, studentId) as { decision: string | null } | undefined;
+          const subjEx = db
+            .prepare('SELECT decision FROM exemptions_subject WHERE academic_year_id = ? AND student_id = ? AND subject_id = ?')
+            .get(yearId, studentId, subjectId) as { decision: string | null } | undefined;
+          const isExemptStudent = overallEx?.decision === 'exempt' || subjEx?.decision === 'exempt';
+          if (isExemptStudent) {
+            const annualExam = yearExams.find((e) => matchIraqiExamSlot(e.name) === 'annualEffort');
+            const annualRow = annualExam
+              ? (db
+                  .prepare('SELECT score FROM grades WHERE student_id = ? AND subject_id = ? AND exam_id = ?')
+                  .get(studentId, subjectId, annualExam.id) as { score: number | null } | undefined)
+              : undefined;
+            if (annualRow && annualRow.score !== null && Number.isFinite(annualRow.score)) {
+              effectiveScore = roundIraqiHalfUp(annualRow.score);
+              effectiveNotes = 'معفو';
+            }
+          }
+        }
+      }
+
       validated.push({
         studentId,
-        score: valRes.parsedScore,
-        notes: String(item.notes ?? '').trim(),
+        score: effectiveScore,
+        notes: effectiveNotes,
         requestedStatus: reqStatus,
       });
     }
@@ -4068,7 +4096,7 @@ async function startServer() {
         (sectionId === null || sub.sectionId === null || sub.sectionId === sectionId) &&
         !isSubjectExcludedForClass(sub.name, classInfo?.name, classInfo?.isMinisterial ?? true)
     );
-    const annualEffortExam = listExams(yearId).find((e) => e.name.trim() === 'السعي السنوي') ?? null;
+    const annualEffortExam = listExams(yearId).find((e) => matchIraqiExamSlot(e.name) === 'annualEffort') ?? null;
     if (!annualEffortExam) {
       res.status(400).json({ error: 'امتحان «السعي السنوي» غير معرف في هذا العام الدراسي.' });
       return;
@@ -4675,7 +4703,12 @@ async function startServer() {
       (st) => st.isActive && st.classId === classId && (!sectionId || st.sectionId === sectionId)
     );
     const subjects = listSubjects(yearId)
-      .filter((sub) => sub.isActive && (sub.classId === null || sub.classId === classId))
+      .filter(
+        (sub) =>
+          sub.isActive &&
+          (sub.classId === null || sub.classId === classId) &&
+          !isSubjectExcludedForClass(sub.name, schoolClass.name, schoolClass.isMinisterial)
+      )
       .sort((a, b) => a.displayOrder - b.displayOrder || a.id - b.id);
 
     const exams = listExams(yearId);
@@ -4721,6 +4754,9 @@ async function startServer() {
 
     db.transaction(() => {
       for (const st of students) {
+        const studentSubjects = subjects.filter(
+          (sub) => sub.sectionId === null || sub.sectionId === st.sectionId
+        );
         const effMap = new Map<number, number>();
         for (const g of annualGrades) {
           if (g.studentId === st.id && g.score !== null) {
@@ -4729,7 +4765,7 @@ async function startServer() {
         }
         const evalRes = evaluateIraqiExemptions({
           isMinisterial: false,
-          subjects,
+          subjects: studentSubjects,
           annualEffortBySubjectId: effMap,
           rules: {
             generalMinAvg: yearObj.exemptionGeneralMinAvg,

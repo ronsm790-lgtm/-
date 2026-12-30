@@ -325,22 +325,42 @@ test('resolveFinalExamExemptionEval marks >=90 as معفو, warns on manual scor
   assert.equal(indiv.autoFinalGrade, 90);
   assert.equal(indiv.warning, null);
 
-  // Exempt student with manual score entered -> warns clearly
+  // Exempt student with manual score EQUAL to annual effort (92 === 92) -> valid, NO warning!
+  const equalOnExempt = resolveFinalExamExemptionEval({
+    isMinisterial: false,
+    subjectId: 1,
+    classSubjects: subjects,
+    annualEffortBySubjectId: new Map([
+      [1, 92],
+      [2, 60],
+    ]),
+    rules,
+    enteredExamScore: 92,
+  });
+  assert.equal(equalOnExempt.isExempt, true);
+  assert.equal(equalOnExempt.matchesAnnualEffort, true);
+  assert.equal(equalOnExempt.autoFinalGrade, 92);
+  assert.equal(equalOnExempt.warning, null);
+
+  // Exempt student with manual score DIFFERENT from annual effort (80 !== 92) -> warns with expected 92 vs entered 80
   const manualOnExempt = resolveFinalExamExemptionEval({
     isMinisterial: false,
     subjectId: 1,
     classSubjects: subjects,
     annualEffortBySubjectId: new Map([
-      [1, 94],
+      [1, 92],
       [2, 60],
     ]),
     rules,
-    enteredExamScore: 88,
+    enteredExamScore: 80,
   });
   assert.equal(manualOnExempt.isExempt, true);
-  assert.equal(manualOnExempt.autoFinalGrade, 94);
+  assert.equal(manualOnExempt.matchesAnnualEffort, false);
+  assert.equal(manualOnExempt.autoFinalGrade, 92);
   assert.ok(manualOnExempt.warning);
   assert.equal(manualOnExempt.warning.kind, 'score_on_exempt');
+  assert.match(manualOnExempt.warning.message, /92/);
+  assert.match(manualOnExempt.warning.message, /80/);
 
   // General exempt (avg 85 >= 85, all >=75) -> autoFinalGrade repeats annualEffort (78)
   const general = resolveFinalExamExemptionEval({
@@ -358,6 +378,39 @@ test('resolveFinalExamExemptionEval marks >=90 as معفو, warns on manual scor
   assert.equal(general.isGeneralExempt, true);
   assert.equal(general.label, 'معفو');
   assert.equal(general.autoFinalGrade, 78);
+
+  // General exempt entering exact annualEffort (78) -> NO warning
+  const generalEqual = resolveFinalExamExemptionEval({
+    isMinisterial: false,
+    subjectId: 2,
+    classSubjects: subjects,
+    annualEffortBySubjectId: new Map([
+      [1, 92],
+      [2, 78],
+    ]),
+    rules,
+    enteredExamScore: 78,
+  });
+  assert.equal(generalEqual.matchesAnnualEffort, true);
+  assert.equal(generalEqual.warning, null);
+
+  // General exempt entering mismatched score (65 !== 78) -> warns
+  const generalMismatch = resolveFinalExamExemptionEval({
+    isMinisterial: false,
+    subjectId: 2,
+    classSubjects: subjects,
+    annualEffortBySubjectId: new Map([
+      [1, 92],
+      [2, 78],
+    ]),
+    rules,
+    enteredExamScore: 65,
+  });
+  assert.equal(generalMismatch.matchesAnnualEffort, false);
+  assert.ok(generalMismatch.warning);
+  assert.equal(generalMismatch.warning.kind, 'score_on_exempt');
+  assert.match(generalMismatch.warning.message, /78/);
+  assert.match(generalMismatch.warning.message, /65/);
 
   // Avg >= 85 (85) but one subject < 75 (72) -> NOT general exempt; subject 2 autoFinalGrade is null
   const blocked = resolveFinalExamExemptionEval({
@@ -477,6 +530,7 @@ test('computeFinalGradeRowEvaluation handles exempt, non-exempt, and missing sco
   assert.equal(exempt.finalExamDisplay, 'معفو');
   assert.equal(exempt.finalExamScore, null);
   assert.equal(exempt.computedFinalGrade, 92);
+  assert.equal(exempt.isLocked, true);
   assert.equal(exempt.missingAnnual, false);
   assert.equal(exempt.missingFinalExam, false);
 
@@ -490,6 +544,7 @@ test('computeFinalGradeRowEvaluation handles exempt, non-exempt, and missing sco
   });
   assert.equal(exemptNoAnnual.finalExamDisplay, 'معفو');
   assert.equal(exemptNoAnnual.computedFinalGrade, null);
+  assert.equal(exemptNoAnnual.isLocked, false);
   assert.equal(exemptNoAnnual.missingAnnual, true);
 
   // Non-exempt with both scores -> Iraqi half-up average (75 + 80) / 2 = 77.5 -> 78
@@ -502,6 +557,7 @@ test('computeFinalGradeRowEvaluation handles exempt, non-exempt, and missing sco
   });
   assert.equal(nonExemptComplete.finalExamDisplay, '80');
   assert.equal(nonExemptComplete.computedFinalGrade, 78);
+  assert.equal(nonExemptComplete.isLocked, false);
   assert.equal(nonExemptComplete.missingAnnual, false);
   assert.equal(nonExemptComplete.missingFinalExam, false);
 
@@ -530,5 +586,39 @@ test('computeFinalGradeRowEvaluation handles exempt, non-exempt, and missing sco
   assert.equal(nonExemptMissingAnnual.computedFinalGrade, null);
   assert.equal(nonExemptMissingAnnual.missingAnnual, true);
   assert.equal(nonExemptMissingAnnual.missingFinalExam, false);
+});
+
+test('buildQualificationRegisterRows honors manual overrides and decision bonus boundaries', () => {
+  const subjects = [
+    makeSubject(1, 'رياضيات'),
+    makeSubject(2, 'فيزياء'),
+    makeSubject(3, 'كيمياء'),
+    makeSubject(4, 'أحياء'),
+  ];
+  const students = [
+    { id: 1, fullName: 'طالب حد القرار', sectionName: 'أ' },
+    { id: 2, fullName: 'طالب يتجاوز القرار', sectionName: 'أ' },
+  ];
+  const efforts = new Map<number, Map<number, number>>([
+    // 2 failing subjects (45 + 45 = deficit 10 exactly == bonus 10) -> remaining 0 <= 0 -> مؤهل
+    [1, new Map([[1, 45], [2, 45], [3, 60], [4, 70]])],
+    // 2 failing subjects (44 + 45 = deficit 11 > bonus 10) -> lifts 45 (5 left), remaining 1 > 0 -> غير مؤهل
+    [2, new Map([[1, 44], [2, 45], [3, 60], [4, 70]])],
+  ]);
+
+  const register = buildQualificationRegisterRows({
+    isMinisterial: true,
+    students,
+    subjects,
+    annualEffortByStudentId: efforts,
+    maxFailSubjects: 0,
+    decisionBonus: 10,
+  });
+  assert.equal(register.rows[0].overallLabel, 'مؤهل');
+  assert.equal(register.rows[0].bonusUsed, 10);
+  assert.equal(register.rows[0].remainingFailingCount, 0);
+  assert.equal(register.rows[1].overallLabel, 'غير مؤهل');
+  assert.equal(register.rows[1].bonusUsed, 5);
+  assert.equal(register.rows[1].remainingFailingCount, 1);
 });
 

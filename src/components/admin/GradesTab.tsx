@@ -22,6 +22,7 @@ import {
   History,
   Layers,
   Loader2,
+  Lock,
   PenLine,
   RefreshCw,
   Save,
@@ -859,24 +860,37 @@ export function GradesTab({
       const hasOverride = Object.prototype.hasOwnProperty.call(manualExemptOverrides, overrideKey);
       if (hasOverride) {
         const forcedExempt = manualExemptOverrides[overrideKey];
+        const cleanEntered = enteredScore !== null ? Math.round(enteredScore) : null;
+        const matchesAnnual =
+          forcedExempt &&
+          baseEval.annualEffort !== null &&
+          cleanEntered !== null &&
+          cleanEntered === baseEval.annualEffort;
         map[r.studentId] = {
           ...baseEval,
           isExempt: forcedExempt,
           label: forcedExempt ? 'معفو' : '',
           detail: forcedExempt ? baseEval.detail || 'إعفاء يدوي' : 'ملغى يدوياً',
+          matchesAnnualEffort: matchesAnnual,
           autoFinalGrade: forcedExempt && baseEval.annualEffort !== null ? baseEval.annualEffort : null,
           warning:
-            isFinalExamSelected && forcedExempt && enteredScore !== null
+            isFinalExamSelected &&
+            forcedExempt &&
+            cleanEntered !== null &&
+            baseEval.annualEffort !== null &&
+            cleanEntered !== baseEval.annualEffort
               ? {
                   kind: 'score_on_exempt',
-                  message: `تنبيه: الطالب معفو — تم إدخال درجة (${enteredScore}) يدوياً.`,
+                  message: `تنبيه: الطالب معفو — الدرجة المفترضة هي ${baseEval.annualEffort} (مطابقة للسعي السنوي) وليست ${cleanEntered}.`,
                 }
               : !forcedExempt && baseEval.isExempt
                 ? {
                     kind: 'score_on_exempt',
                     message: `تنبيه: يستحق الإعفاء (${baseEval.detail || 'سعي ≥ ' + activeExemptionRules.individualMin}) — تم إلغاء الإعفاء يدوياً.`,
                   }
-                : baseEval.warning,
+                : baseEval.warning && baseEval.warning.kind !== 'score_on_exempt'
+                  ? baseEval.warning
+                  : null,
         };
       } else {
         map[r.studentId] = baseEval;
@@ -1123,7 +1137,27 @@ export function GradesTab({
         ),
         allExams: exams,
       });
-      if (isFinalGradeSelected && finalExamExemptionByStudentId[r.studentId]?.isExempt) {
+      const exEval = finalExamExemptionByStudentId[r.studentId];
+      // For exempt students on final grade, compare directly against their fixed annual effort
+      if (isFinalGradeSelected && exEval?.isExempt && exEval.annualEffort !== null) {
+        const calc = exEval.annualEffort;
+        const diff = Math.round((check.score - calc) * 100) / 100;
+        if (diff !== 0) {
+          map[r.studentId] = {
+            targetSlot: 'finalGrade',
+            targetExamName: selectedExamObj.name,
+            direction: 'derived_check',
+            formulaLabel: 'الطالب معفو — الدرجة النهائية الثابتة = السعي السنوي',
+            components: [
+              { label: 'السعي السنوي', slot: 'annualEffort', score: calc },
+            ],
+            calculatedScore: calc,
+            enteredScore: check.score,
+            difference: diff,
+            absDifference: Math.abs(diff),
+            isConsistent: false,
+          };
+        }
         continue;
       }
       if (cmp) map[r.studentId] = cmp;
@@ -1190,6 +1224,24 @@ export function GradesTab({
         });
         continue;
       }
+      if (isFinalExamSelected) {
+        const exEval = finalExamExemptionByStudentId[r.studentId];
+        if (exEval?.isExempt && exEval.warning?.kind === 'score_on_exempt') {
+          issues.push({
+            id: `manual_exempt_mismatch_${r.studentId}`,
+            code: 'GRADE_CONSISTENCY_MISMATCH',
+            severity: 'warning',
+            entityType: 'grade',
+            field: 'score',
+            recordId: r.studentId,
+            recordLabel: r.fullName,
+            message: exEval.warning.message,
+            originalValue: exEval.annualEffort !== null ? String(exEval.annualEffort) : undefined,
+            enteredValue: r.score,
+            canAdminOverride: true,
+          });
+        }
+      }
       const cmp = consistencyByStudentId[r.studentId];
       if (cmp && !cmp.isConsistent) {
         comparisons.push(cmp);
@@ -1214,7 +1266,7 @@ export function GradesTab({
     }
     const gate = evaluateValidationGate(issues, admin.role, manualOverrideReason);
     return { issues, comparisons, gate };
-  }, [admin.role, consistencyByStudentId, dirtyStudentIds, manualOverrideReason, maxScore, rows]);
+  }, [admin.role, consistencyByStudentId, dirtyStudentIds, finalExamExemptionByStudentId, isFinalExamSelected, manualOverrideReason, maxScore, rows]);
 
   const batchGate = useMemo(
     () =>
@@ -1227,9 +1279,15 @@ export function GradesTab({
   );
 
   const updateRow = (studentId: number, patch: Partial<BatchRow>) => {
+    // Prevent manual score edits on exempt students' Final Grade rows (locked to annual effort)
+    const fgEval = isFinalGradeSelected ? finalGradeEvalByStudentId[studentId] : undefined;
+    const safePatch =
+      fgEval?.isLocked && patch.score !== undefined
+        ? { ...patch, score: String(fgEval.computedFinalGrade) }
+        : patch;
     setDirtyStudentIds((prev) => (prev.includes(studentId) ? prev : [...prev, studentId]));
     setRows((prev) => {
-      const next = prev.map((r) => (r.studentId === studentId ? { ...r, ...patch } : r));
+      const next = prev.map((r) => (r.studentId === studentId ? { ...r, ...safePatch } : r));
       const updated = next.find((r) => r.studentId === studentId);
       if (updated && classId && effectiveSectionId && subjectId && examId) {
         const draftKey = buildLocalDraftKey({
@@ -1374,12 +1432,23 @@ export function GradesTab({
         };
       });
 
-      const entriesToSave = dirtyRows.map((r) => ({
-        studentId: r.studentId,
-        score: parsedScores.get(r.studentId) ?? null,
-        status: r.status,
-        notes: r.notes,
-      }));
+      const entriesToSave = dirtyRows.map((r) => {
+        const fgEval = isFinalGradeSelected ? finalGradeEvalByStudentId[r.studentId] : undefined;
+        if (fgEval?.isLocked && fgEval.computedFinalGrade !== null) {
+          return {
+            studentId: r.studentId,
+            score: fgEval.computedFinalGrade,
+            status: r.status,
+            notes: 'معفو',
+          };
+        }
+        return {
+          studentId: r.studentId,
+          score: parsedScores.get(r.studentId) ?? null,
+          status: r.status,
+          notes: r.notes,
+        };
+      });
 
       setAutoSaveStatus('saving');
       setAutoSaveNote(isManualButton ? 'جاري الحفظ في السحابة...' : 'جاري الحفظ...');
@@ -1574,6 +1643,8 @@ export function GradesTab({
       canPublish,
       examId,
       exams,
+      finalGradeEvalByStudentId,
+      isFinalGradeSelected,
       loadBatch,
       loadYearSnapshot,
       manualOverrideReason,
@@ -2881,7 +2952,7 @@ export function GradesTab({
             <span className="inline-flex items-center gap-1 font-semibold">
               <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>
-                ضوابط الإعفاء: العام ≥{activeExemptionRules.generalMinAvg} (كل مادة ≥{activeExemptionRules.minSubject}) · الفردي ≥{activeExemptionRules.individualMin} — يُعتمد فقط عند الضغط على «حساب الإعفاء»
+                ضوابط الإعفاء: العام ≥{activeExemptionRules.generalMinAvg} (كل مادة ≥{activeExemptionRules.minSubject}) · الفردي ≥{activeExemptionRules.individualMin} — للمعفو يُعرض «معفو» ويُقبل إدخال نفس درجة السعي دون خطأ
               </span>
             </span>
           </div>
@@ -2891,7 +2962,7 @@ export function GradesTab({
             <span className="inline-flex items-center gap-1 font-semibold">
               <Calculator className="w-3 h-3 text-[#1E4E8C] dark:text-blue-400 shrink-0" />
               <span>
-                الدرجة النهائية = (السعي السنوي + الامتحان النهائي) ÷ 2 · وللمعفو (عام ≥{activeExemptionRules.generalMinAvg} / كل مادة ≥{activeExemptionRules.minSubject}، أو فردي ≥{activeExemptionRules.individualMin}) تُكرَّر درجة السعي عند الضغط على «حساب الدرجة النهائية»
+                الدرجة النهائية = (السعي السنوي + الامتحان النهائي) ÷ 2 · وللمعفو (عام ≥{activeExemptionRules.generalMinAvg} / كل مادة ≥{activeExemptionRules.minSubject}، أو فردي ≥{activeExemptionRules.individualMin}) تُثبَّت درجة السعي تلقائياً ولا تُعدَّل يدوياً
               </span>
             </span>
           </div>
@@ -3992,7 +4063,25 @@ export function GradesTab({
                                 <span>{exEval.warning.message}</span>
                               </p>
                             )}
-                            {!effortEval?.warning && !(isFinalExamSelected && exEval?.warning) && cmp && !cmp.isConsistent && (
+                            {isFinalGradeSelected && fgEval?.isLocked && r.score.trim() !== '' && cmp && !cmp.isConsistent && (
+                              <p className="text-[9.5px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-0.5 leading-tight mt-0.5">
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                <span>
+                                  قيمة سابقة ({r.score}) مخالفة — اضغط «حساب الدرجة النهائية» لتثبيتها على {fgEval.computedFinalGrade}
+                                </span>
+                              </p>
+                            )}
+                            {isFinalExamSelected && exEval?.isExempt && exEval.matchesAnnualEffort && !exEval.warning && (
+                              <p className="text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-0.5 leading-tight mt-0.5">
+                                <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                                <span>معفو (مطابق للسعي السنوي)</span>
+                              </p>
+                            )}
+                            {!effortEval?.warning &&
+                              !(isFinalExamSelected && exEval?.warning) &&
+                              !(isFinalGradeSelected && fgEval?.isLocked) &&
+                              cmp &&
+                              !cmp.isConsistent && (
                               <p className="text-[9.5px] font-bold text-amber-800 dark:text-amber-300 flex items-center gap-0.5 tabular-nums leading-tight mt-0.5">
                                 <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
                                 <span>
@@ -4049,34 +4138,43 @@ export function GradesTab({
                             </>
                           )}
                           <td className="py-1.5 px-1 text-center">
-                            <input
-                              aria-label={`درجة الطالب ${r.fullName}`}
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              placeholder={
-                                isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
-                                  ? 'معفو'
-                                  : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
-                                    ? String(fgEval.computedFinalGrade)
-                                    : effortEval?.computedScore !== null && effortEval?.computedScore !== undefined
-                                      ? String(effortEval.computedScore)
-                                      : ''
-                              }
-                              disabled={!canEdit}
-                              value={r.score}
-                              onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                              className={`w-12 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
-                                (isFinalExamSelected && exEval?.isExempt && r.score.trim() === '') ||
-                                (isFinalGradeSelected && fgEval?.isExempt)
-                                  ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900 dark:text-emerald-200 placeholder:text-emerald-700'
-                                  : !check.valid
-                                    ? 'border-rose-500 text-rose-700 placeholder:text-slate-400/90'
-                                    : hasWarning
-                                      ? 'border-amber-500 text-amber-900 dark:text-amber-200 placeholder:text-slate-400/90'
-                                      : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
-                              }`}
-                            />
+                            {isFinalGradeSelected && fgEval?.isLocked && fgEval.computedFinalGrade !== null ? (
+                              <div
+                                title="الدرجة النهائية ثابتة للطالب المعفو (مطابقة للسعي السنوي ولا يمكن تعديلها يدوياً)"
+                                className="inline-flex items-center justify-center gap-0.5 w-12 h-8 rounded-lg border border-emerald-400 bg-emerald-50/85 dark:bg-emerald-950/45 text-emerald-900 dark:text-emerald-200 text-xs font-extrabold tabular-nums select-none"
+                              >
+                                <Lock className="w-2.5 h-2.5 shrink-0 text-emerald-700 dark:text-emerald-300" />
+                                <span>{fgEval.computedFinalGrade}</span>
+                              </div>
+                            ) : (
+                              <input
+                                aria-label={`درجة الطالب ${r.fullName}`}
+                                type="text"
+                                inputMode="decimal"
+                                dir="ltr"
+                                placeholder={
+                                  isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
+                                    ? 'معفو'
+                                    : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
+                                      ? String(fgEval.computedFinalGrade)
+                                      : effortEval?.computedScore !== null && effortEval?.computedScore !== undefined
+                                        ? String(effortEval.computedScore)
+                                        : ''
+                                }
+                                disabled={!canEdit}
+                                value={r.score}
+                                onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
+                                className={`w-12 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
+                                  isFinalExamSelected && exEval?.isExempt && !exEval.warning
+                                    ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900 dark:text-emerald-200 placeholder:text-emerald-700'
+                                    : !check.valid
+                                      ? 'border-rose-500 text-rose-700 placeholder:text-slate-400/90'
+                                      : hasWarning
+                                        ? 'border-amber-500 text-amber-900 dark:text-amber-200 placeholder:text-slate-400/90'
+                                        : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
+                                }`}
+                              />
+                            )}
                           </td>
                           <td className="py-1.5 px-1 text-center">
                             <select
@@ -4208,7 +4306,25 @@ export function GradesTab({
                                 <span>{exEval.warning.message}</span>
                               </p>
                             )}
-                            {!effortEval?.warning && !(isFinalExamSelected && exEval?.warning) && cmp && !cmp.isConsistent && (
+                            {isFinalGradeSelected && fgEval?.isLocked && r.score.trim() !== '' && cmp && !cmp.isConsistent && (
+                              <p className="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5 flex items-center gap-1 leading-tight">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>
+                                  قيمة سابقة ({r.score}) مخالفة — اضغط «حساب الدرجة النهائية» لتثبيتها على {fgEval.computedFinalGrade}
+                                </span>
+                              </p>
+                            )}
+                            {isFinalExamSelected && exEval?.isExempt && exEval.matchesAnnualEffort && !exEval.warning && (
+                              <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 flex items-center gap-1 leading-tight">
+                                <ShieldCheck className="w-3 h-3 shrink-0" />
+                                <span>معفو (مطابق للسعي السنوي)</span>
+                              </p>
+                            )}
+                            {!effortEval?.warning &&
+                              !(isFinalExamSelected && exEval?.warning) &&
+                              !(isFinalGradeSelected && fgEval?.isLocked) &&
+                              cmp &&
+                              !cmp.isConsistent && (
                               <p className="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5 flex items-center gap-1 leading-tight tabular-nums">
                                 <AlertTriangle className="w-3 h-3 shrink-0" />
                                 <span>
@@ -4279,44 +4395,60 @@ export function GradesTab({
                             </>
                           )}
                           <td className="py-1.5 px-2 text-center">
-                            <input
-                              ref={(el) => {
-                                scoreInputRefs.current[idx] = el;
-                              }}
-                              aria-label={`درجة الطالب ${r.fullName}`}
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              placeholder={
-                                isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
-                                  ? 'معفو'
-                                  : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
-                                    ? String(fgEval.computedFinalGrade)
-                                    : effortEval
-                                      ? effortEval.computedScore !== null
-                                        ? String(effortEval.computedScore)
-                                        : ''
-                                      : '—'
-                              }
-                              disabled={!canEdit}
-                              value={r.score}
-                              onKeyDown={(e) => handleScoreKeyDown(e, idx)}
-                              onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                              className={`w-20 h-8 px-1.5 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
-                                (isFinalExamSelected && exEval?.isExempt && r.score.trim() === '') ||
-                                (isFinalGradeSelected && fgEval?.isExempt)
-                                  ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900 dark:text-emerald-200 placeholder:text-emerald-700'
-                                  : !check.valid
-                                    ? 'border-rose-500 text-rose-700 placeholder:text-slate-400/90'
-                                    : hasWarning
-                                      ? 'border-amber-500 text-amber-900 dark:text-amber-200 placeholder:text-slate-400/90'
-                                      : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
-                              }`}
-                            />
-                            {isFinalGradeSelected && fgEval?.isExempt && fgEval.computedFinalGrade !== null && (
-                              <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 leading-none whitespace-nowrap">
-                                من السعي السنوي
-                              </span>
+                            {isFinalGradeSelected && fgEval?.isLocked && fgEval.computedFinalGrade !== null ? (
+                              <div className="inline-flex flex-col items-center">
+                                <div
+                                  title="الدرجة النهائية ثابتة للطالب المعفو (مطابقة للسعي السنوي ولا يمكن تعديلها يدوياً)"
+                                  className="inline-flex items-center justify-center gap-1 w-20 h-8 rounded-lg border border-emerald-400 bg-emerald-50/85 dark:bg-emerald-950/45 text-emerald-900 dark:text-emerald-200 text-xs font-extrabold tabular-nums select-none"
+                                >
+                                  <Lock className="w-3 h-3 shrink-0 text-emerald-700 dark:text-emerald-300" />
+                                  <span>{fgEval.computedFinalGrade}</span>
+                                </div>
+                                <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 leading-none whitespace-nowrap">
+                                  ثابتة (معفو)
+                                </span>
+                              </div>
+                            ) : (
+                              <>
+                                <input
+                                  ref={(el) => {
+                                    scoreInputRefs.current[idx] = el;
+                                  }}
+                                  aria-label={`درجة الطالب ${r.fullName}`}
+                                  type="text"
+                                  inputMode="decimal"
+                                  dir="ltr"
+                                  placeholder={
+                                    isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
+                                      ? 'معفو'
+                                      : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
+                                        ? String(fgEval.computedFinalGrade)
+                                        : effortEval
+                                          ? effortEval.computedScore !== null
+                                            ? String(effortEval.computedScore)
+                                            : ''
+                                          : '—'
+                                  }
+                                  disabled={!canEdit}
+                                  value={r.score}
+                                  onKeyDown={(e) => handleScoreKeyDown(e, idx)}
+                                  onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
+                                  className={`w-20 h-8 px-1.5 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
+                                    isFinalExamSelected && exEval?.isExempt && !exEval.warning
+                                      ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900 dark:text-emerald-200 placeholder:text-emerald-700'
+                                      : !check.valid
+                                        ? 'border-rose-500 text-rose-700 placeholder:text-slate-400/90'
+                                        : hasWarning
+                                          ? 'border-amber-500 text-amber-900 dark:text-amber-200 placeholder:text-slate-400/90'
+                                          : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
+                                  }`}
+                                />
+                                {isFinalExamSelected && exEval?.isExempt && r.score.trim() === '' && (
+                                  <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 leading-none whitespace-nowrap">
+                                    معفو
+                                  </span>
+                                )}
+                              </>
                             )}
                           </td>
                           <td className="py-1.5 px-2 text-center">
