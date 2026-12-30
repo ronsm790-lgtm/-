@@ -19,16 +19,16 @@ function formatScoreCell(
   if (score === null) {
     return blankWhenNull ? null : <span className="text-neutral-400 font-normal print-number">—</span>;
   }
-  const isFailing = score < 50;
   return (
-    <span
-      className={`tabular-nums leading-none ${sizeClass} ${
-        isFailing ? 'font-extrabold text-[#DC2626]' : 'font-extrabold text-black'
-      }`}
-    >
+    <span className={`tabular-nums leading-none font-extrabold text-black ${sizeClass}`}>
       {score}
     </span>
   );
+}
+
+function getScoreCellBg(score: number | null, defaultBg = ''): string {
+  if (score !== null && score < 50) return 'bg-[#FEE2E2]';
+  return defaultBg;
 }
 
 export function PrincipalSignature({
@@ -334,7 +334,9 @@ export function SingleReportSheet({ report }: { report: PublicReportCard }) {
                   <td className="print-text-lg border border-black px-4 py-3 text-center font-extrabold text-black">
                     {row.subjectName}
                   </td>
-                  <td className="border border-black px-3 py-3 text-center">
+                  <td
+                    className={`border border-black px-3 py-3 text-center ${getScoreCellBg(row.score)}`}
+                  >
                     {formatScoreCell(row.score, true, 'print-number-lg text-xl sm:text-2xl')}
                   </td>
                   {report.hasNotesColumn && (
@@ -538,28 +540,63 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                     <td className="card-subject border border-black px-2 py-[3px] text-center font-extrabold text-black">
                       {row.subjectName}
                     </td>
-                    <td className="border border-black px-0.5 py-[3px] text-center">
+                    <td
+                      className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                        row.sem1Month1
+                      )}`}
+                    >
                       {formatScoreCell(row.sem1Month1, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-0.5 py-[3px] text-center">
+                    <td
+                      className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                        row.sem1Month2
+                      )}`}
+                    >
                       {formatScoreCell(row.sem1Month2, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-0.5 py-[3px] text-center bg-[#F3F4F6]">
+                    <td
+                      className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                        row.sem1Average,
+                        'bg-[#F3F4F6]'
+                      )}`}
+                    >
                       {formatScoreCell(row.sem1Average, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-0.5 py-[3px] text-center">
+                    <td
+                      className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                        row.midyear
+                      )}`}
+                    >
                       {formatScoreCell(row.midyear, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-0.5 py-[3px] text-center">
+                    <td
+                      className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                        row.sem2Month1
+                      )}`}
+                    >
                       {formatScoreCell(row.sem2Month1, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-0.5 py-[3px] text-center">
+                    <td
+                      className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                        row.sem2Month2
+                      )}`}
+                    >
                       {formatScoreCell(row.sem2Month2, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-0.5 py-[3px] text-center bg-[#F3F4F6]">
+                    <td
+                      className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                        row.sem2Average,
+                        'bg-[#F3F4F6]'
+                      )}`}
+                    >
                       {formatScoreCell(row.sem2Average, true, 'card-num')}
                     </td>
-                    <td className="border border-black px-0.5 py-[3px] text-center bg-[#F3F4F6]">
+                    <td
+                      className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                        row.annualEffort,
+                        'bg-[#F3F4F6]'
+                      )}`}
+                    >
                       {formatScoreCell(row.annualEffort, true, 'card-num-lg')}
                     </td>
                     {isMinisterial ? (
@@ -574,7 +611,11 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                       </td>
                     ) : (
                       <>
-                        <td className="border border-black px-0.5 py-[3px] text-center">
+                        <td
+                          className={`border border-black px-0.5 py-[3px] text-center ${
+                            isExempt ? '' : getScoreCellBg(row.finalExam)
+                          }`}
+                        >
                           {isExempt ? (
                             <span className="card-note font-extrabold text-emerald-800">معفو</span>
                           ) : (
@@ -582,9 +623,10 @@ export function AllResultsReportSheet({ allReport }: { allReport: AllPublishedRe
                           )}
                         </td>
                         <td
-                          className={`border border-black px-0.5 py-[3px] text-center ${
+                          className={`border border-black px-0.5 py-[3px] text-center ${getScoreCellBg(
+                            row.finalGrade,
                             isSecondRoundUpdated ? 'bg-amber-100/80' : 'bg-[#E5E7EB]'
-                          }`}
+                          )}`}
                         >
                           {formatScoreCell(row.finalGrade, true, 'card-num-lg')}
                         </td>

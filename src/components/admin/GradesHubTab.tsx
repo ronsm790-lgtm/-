@@ -153,7 +153,7 @@ export function GradesHubTab({
     : initialSubTab || 'grades';
 
   const [subTab, setSubTab] = useState<GradesHubSubTab>(defaultTab);
-  const [internalFocused, setInternalFocused] = useState<boolean>(true);
+  const [internalFocused, setInternalFocused] = useState<boolean>(false);
   const isFocused = focused !== undefined ? focused : internalFocused;
 
   const setFocused = (next: boolean) => {

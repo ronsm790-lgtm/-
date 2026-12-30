@@ -1163,16 +1163,16 @@ export function DailyEvaluationTab({
           ) : (
             <>
               {/* Compact Filter Bar (Unified order: الصف · المادة · الشعبة · الفصل · الشهر) */}
-              <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5">
-                <div className="space-y-1">
-                  <label htmlFor="de-class-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+              <div className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2 grid grid-cols-6 lg:grid-cols-5 gap-1.5 sm:gap-2 items-end">
+                <div className="space-y-1 col-span-2 lg:col-span-1 min-w-0">
+                  <label htmlFor="de-class-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
                     الصف
                   </label>
                   <select
                     id="de-class-select"
                     value={selectedClassId}
                     onChange={(e) => setSelectedClassId(Number(e.target.value))}
-                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer truncate"
                   >
                     {availableClassesForSubject.map((cls) => (
                       <option key={cls.id} value={cls.id}>
@@ -1182,15 +1182,15 @@ export function DailyEvaluationTab({
                   </select>
                 </div>
 
-                <div className="space-y-1">
-                  <label htmlFor="de-subject-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                <div className="space-y-1 col-span-2 lg:col-span-1 min-w-0">
+                  <label htmlFor="de-subject-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
                     المادة
                   </label>
                   <select
                     id="de-subject-select"
                     value={selectedSubjectId}
                     onChange={(e) => setSelectedSubjectId(Number(e.target.value))}
-                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer truncate"
                   >
                     {availableSubjects.map((sub) => (
                       <option key={sub.id} value={sub.id}>
@@ -1200,15 +1200,15 @@ export function DailyEvaluationTab({
                   </select>
                 </div>
 
-                <div className="space-y-1">
-                  <label htmlFor="de-section-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                <div className="space-y-1 col-span-2 lg:col-span-1 min-w-0">
+                  <label htmlFor="de-section-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
                     الشعبة
                   </label>
                   <select
                     id="de-section-select"
                     value={selectedSectionId}
                     onChange={(e) => setSelectedSectionId(Number(e.target.value))}
-                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer truncate"
                   >
                     {availableSectionsForScope.map((sec) => (
                       <option key={sec.id} value={sec.id}>
@@ -1218,30 +1218,30 @@ export function DailyEvaluationTab({
                   </select>
                 </div>
 
-                <div className="space-y-1">
-                  <label htmlFor="de-semester-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                <div className="space-y-1 col-span-3 lg:col-span-1 min-w-0">
+                  <label htmlFor="de-semester-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
                     الفصل
                   </label>
                   <select
                     id="de-semester-select"
                     value={selectedSemester}
                     onChange={(e) => setSelectedSemester(e.target.value as DailyEvalSemester)}
-                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer truncate"
                   >
                     <option value="sem1">{DAILY_EVAL_SEMESTER_LABELS.sem1}</option>
                     <option value="sem2">{DAILY_EVAL_SEMESTER_LABELS.sem2}</option>
                   </select>
                 </div>
 
-                <div className="space-y-1 col-span-2 sm:col-span-1">
-                  <label htmlFor="de-month-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+                <div className="space-y-1 col-span-3 lg:col-span-1 min-w-0">
+                  <label htmlFor="de-month-select" className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
                     الشهر
                   </label>
                   <select
                     id="de-month-select"
                     value={selectedMonth}
                     onChange={(e) => setSelectedMonth(e.target.value as DailyEvalMonth)}
-                    className="w-full h-9 px-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white cursor-pointer truncate"
                   >
                     <option value="m1">{DAILY_EVAL_MONTH_LABELS.m1}</option>
                     <option value="m2">{DAILY_EVAL_MONTH_LABELS.m2}</option>
@@ -1333,16 +1333,16 @@ export function DailyEvaluationTab({
       {isAdminViewer && (
         <div className="space-y-4">
           {/* Oversight Filters */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">الصف</label>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 sm:p-4 grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2 sm:gap-2.5 items-end">
+            <div className="space-y-1 min-w-0">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">الصف</label>
               <select
                 value={selectedClassId}
                 onChange={(e) => {
                   setSelectedClassId(Number(e.target.value));
                   setSelectedSectionId(0);
                 }}
-                className="w-full min-h-[38px] px-2.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white truncate"
               >
                 <option value={0}>جميع الصفوف</option>
                 {yearClasses.map((cls) => (
@@ -1353,12 +1353,12 @@ export function DailyEvaluationTab({
               </select>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">الشعبة</label>
+            <div className="space-y-1 min-w-0">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">الشعبة</label>
               <select
                 value={selectedSectionId}
                 onChange={(e) => setSelectedSectionId(Number(e.target.value))}
-                className="w-full min-h-[38px] px-2.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white truncate"
               >
                 <option value={0}>جميع الشعب</option>
                 {yearSections
@@ -1371,12 +1371,12 @@ export function DailyEvaluationTab({
               </select>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">المادة</label>
+            <div className="space-y-1 min-w-0">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">المادة</label>
               <select
                 value={selectedSubjectId}
                 onChange={(e) => setSelectedSubjectId(Number(e.target.value))}
-                className="w-full min-h-[38px] px-2.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white truncate"
               >
                 <option value={0}>جميع المواد</option>
                 {yearSubjects.map((sub) => (
@@ -1387,12 +1387,12 @@ export function DailyEvaluationTab({
               </select>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">المدرس</label>
+            <div className="space-y-1 min-w-0">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">المدرس</label>
               <select
                 value={adminTeacherFilter}
                 onChange={(e) => setAdminTeacherFilter(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white truncate"
               >
                 <option value="all">جميع المدرسين</option>
                 {uniqueTeachersInSheets.map((t) => (
@@ -1403,12 +1403,12 @@ export function DailyEvaluationTab({
               </select>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">الفصل الدراسي</label>
+            <div className="space-y-1 min-w-0">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">الفصل الدراسي</label>
               <select
                 value={adminSemesterFilter}
                 onChange={(e) => setAdminSemesterFilter(e.target.value as DailyEvalSemester | 'all')}
-                className="w-full min-h-[38px] px-2.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white truncate"
               >
                 <option value="all">الفصلان</option>
                 <option value="sem1">{DAILY_EVAL_SEMESTER_LABELS.sem1}</option>
@@ -1416,12 +1416,12 @@ export function DailyEvaluationTab({
               </select>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">الشهر</label>
+            <div className="space-y-1 min-w-0">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">الشهر</label>
               <select
                 value={adminMonthFilter}
                 onChange={(e) => setAdminMonthFilter(e.target.value as DailyEvalMonth | 'all')}
-                className="w-full min-h-[38px] px-2.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white truncate"
               >
                 <option value="all">الشهران</option>
                 <option value="m1">{DAILY_EVAL_MONTH_LABELS.m1}</option>
@@ -1429,12 +1429,12 @@ export function DailyEvaluationTab({
               </select>
             </div>
 
-            <div className="space-y-1">
-              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">الحالة</label>
+            <div className="space-y-1 col-span-2 sm:col-span-2 xl:col-span-1 min-w-0">
+              <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">الحالة</label>
               <select
                 value={adminStatusFilter}
                 onChange={(e) => setAdminStatusFilter(e.target.value)}
-                className="w-full min-h-[38px] px-2.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white"
+                className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-white truncate"
               >
                 <option value="all">كل الحالات</option>
                 <option value="draft">مسودة</option>

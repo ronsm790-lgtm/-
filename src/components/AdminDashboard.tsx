@@ -167,7 +167,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 	const [adminFocused, setAdminFocused] = (0, useState)(false);
 	const [staffAvatarUrl, setStaffAvatarUrl] = (0, useState)(admin.avatarUrl ?? null);
 	const [gradesSubTab, setGradesSubTab] = (0, useState)("grades");
-	const [gradesFocused, setGradesFocused] = (0, useState)(true);
+	const [gradesFocused, setGradesFocused] = (0, useState)(false);
 	const isFocusedFullScreen = activeSection === "grades" && gradesFocused || activeSection === "administration" && adminFocused && visibleAdminSubsections.length > 1;
 	(0, useEffect)(() => {
 		onFocusModeChange?.(isFocusedFullScreen);
@@ -698,7 +698,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			if (enteringNewSection) {
 				setGradesSubTab("grades");
 			}
-			setGradesFocused(true);
+			setGradesFocused(false);
 		}
 		window.scrollTo({ top: 0, behavior: "instant" });
 	}, [admin, activeSection]);
@@ -719,7 +719,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 		}
 		if (resolved.section === "grades") {
 			setGradesSubTab(resolved.gradesSub ?? "grades");
-			setGradesFocused(true);
+			setGradesFocused(target !== "grades" && target !== "grades_hub");
 		}
 		window.scrollTo({ top: 0, behavior: "instant" });
 	}, [admin, visibleAdminSubsections.length]);

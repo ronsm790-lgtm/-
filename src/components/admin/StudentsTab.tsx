@@ -792,12 +792,12 @@ export function StudentsTab({
         </div>
 
         {/* Section Dropdown + Google Link Status + Search */}
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center">
           <select
             aria-label="تصفية حسب الشعبة"
             value={filterSectionId}
             onChange={(e) => setFilterSectionId(e.target.value)}
-            className="min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 sm:min-w-[135px] focus:border-[#1E4E8C] focus:outline-none"
+            className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C] focus:outline-none truncate"
           >
             <option value="">كل الشعب</option>
             {selectedClassSections.map((s) => (
@@ -811,21 +811,21 @@ export function StudentsTab({
             aria-label="حالة ربط Google"
             value={googleFilter}
             onChange={(e) => setGoogleFilter(e.target.value as 'all' | 'linked' | 'unlinked')}
-            className="min-h-[38px] px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 sm:min-w-[130px] focus:border-[#1E4E8C] focus:outline-none"
+            className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C] focus:outline-none truncate"
           >
             <option value="all">كل حالات الربط</option>
             <option value="linked">مرتبط بحساب Google</option>
             <option value="unlinked">غير مرتبط</option>
           </select>
 
-          <div className="relative col-span-2 sm:flex-1 sm:min-w-[200px]">
+          <div className="relative col-span-2 min-w-0">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="بحث بالاسم، الهوية الوطنية، أو واتساب..."
-              className="min-h-[38px] w-full pr-8 pl-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C] focus:outline-none"
+              className="!h-9 !min-h-[36px] w-full pr-8 pl-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C] focus:outline-none"
             />
           </div>
         </div>
@@ -945,43 +945,45 @@ export function StudentsTab({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">
-                الصف الافتراضي (إذا خلا في الملف)
-              </label>
-              <select
-                value={importDefaultClassId}
-                onChange={(e) => {
-                  setImportDefaultClassId(e.target.value);
-                  setImportDefaultSectionId('');
-                }}
-                className="min-h-[44px] w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
-              >
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-end">
+            <div className="lg:col-span-2 grid grid-cols-2 gap-2 sm:gap-3 items-end">
+              <div className="min-w-0">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
+                  الصف الافتراضي (إذا خلا في الملف)
+                </label>
+                <select
+                  value={importDefaultClassId}
+                  onChange={(e) => {
+                    setImportDefaultClassId(e.target.value);
+                    setImportDefaultSectionId('');
+                  }}
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 bg-white truncate"
+                >
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">
-                الشعبة الافتراضية
-              </label>
-              <select
-                value={importDefaultSectionId}
-                onChange={(e) => setImportDefaultSectionId(e.target.value)}
-                className="min-h-[44px] w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white"
-              >
-                <option value="">تلقائي من الملف أو أول شعبة</option>
-                {importDefaultSections.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    شعبة {s.name}
-                  </option>
-                ))}
-              </select>
+              <div className="min-w-0">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
+                  الشعبة الافتراضية
+                </label>
+                <select
+                  value={importDefaultSectionId}
+                  onChange={(e) => setImportDefaultSectionId(e.target.value)}
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 bg-white truncate"
+                >
+                  <option value="">تلقائي من الملف أو أول شعبة</option>
+                  {importDefaultSections.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      شعبة {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1566,7 +1568,13 @@ export function StudentsTab({
                     <tr key={r.id}>
                       <td className="px-3 py-2 text-center font-semibold">{r.examName}</td>
                       <td className="px-3 py-2 text-center">{r.subjectName}</td>
-                      <td className="px-3 py-2 text-center text-base font-extrabold tabular-nums">{r.score ?? '—'}</td>
+                      <td
+                        className={`px-3 py-2 text-center text-base font-extrabold tabular-nums text-black ${
+                          r.score !== null && r.score < 50 ? 'bg-red-50' : ''
+                        }`}
+                      >
+                        {r.score ?? '—'}
+                      </td>
                       <td className="px-3 py-2 text-center tabular-nums">{r.maxScore}</td>
                       <td className="px-3 py-2 text-center">{GRADE_STATUS_LABELS[r.status]}</td>
                     </tr>

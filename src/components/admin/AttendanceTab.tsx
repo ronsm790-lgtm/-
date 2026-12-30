@@ -1296,9 +1296,9 @@ export function AttendanceTab({
       {subTab === 'daily' && (
         <div className="space-y-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div>
-                <label htmlFor="att-date" className="block text-xs font-bold text-slate-600 mb-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-2.5 items-end">
+              <div className="min-w-0">
+                <label htmlFor="att-date" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   التاريخ ({dayName || 'اختر تاريخاً'})
                 </label>
                 <input
@@ -1306,12 +1306,12 @@ export function AttendanceTab({
                   type="date"
                   value={selectedDate}
                   onChange={(e) => setSelectedDate(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white tabular-nums"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 text-xs font-bold rounded-lg border border-slate-300 bg-white tabular-nums"
                 />
               </div>
 
-              <div>
-                <label htmlFor="att-class" className="block text-xs font-bold text-slate-600 mb-1">
+              <div className="min-w-0">
+                <label htmlFor="att-class" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   الصف الدراسي
                 </label>
                 <select
@@ -1319,7 +1319,7 @@ export function AttendanceTab({
                   value={classId}
                   onChange={(e) => setClassId(e.target.value)}
                   disabled={classes.length === 0}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60 truncate"
                 >
                   {classes.length === 0 ? (
                     <option value="">لا توجد صفوف</option>
@@ -1333,8 +1333,8 @@ export function AttendanceTab({
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="att-section" className="block text-xs font-bold text-slate-600 mb-1">
+              <div className="min-w-0">
+                <label htmlFor="att-section" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   الشعبة
                 </label>
                 <select
@@ -1342,7 +1342,7 @@ export function AttendanceTab({
                   value={sectionId}
                   onChange={(e) => setSectionId(e.target.value)}
                   disabled={availableSections.length === 0}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60 truncate"
                 >
                   {availableSections.length === 0 ? (
                     <option value="">لا توجد شعب لهذا الصف</option>
@@ -1356,18 +1356,18 @@ export function AttendanceTab({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label
                   htmlFor="att-quick-reason"
-                  className="block text-xs font-bold text-slate-600 mb-1"
+                  className="block text-[11px] font-bold text-slate-600 mb-1 truncate"
                 >
-                  السبب الافتراضي عند النقر (اختياري)
+                  السبب الافتراضي (اختياري)
                 </label>
                 <select
                   id="att-quick-reason"
                   value={quickReason}
                   onChange={(e) => setQuickReason(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                 >
                   <option value="">بدون سبب محدد</option>
                   {ATTENDANCE_REASON_PRESETS.map((r) => (
@@ -1378,8 +1378,8 @@ export function AttendanceTab({
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="att-search" className="block text-xs font-bold text-slate-600 mb-1">
+              <div className="col-span-2 sm:col-span-2 lg:col-span-1 min-w-0">
+                <label htmlFor="att-search" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   بحث بالاسم أو الهوية
                 </label>
                 <input
@@ -1388,7 +1388,7 @@ export function AttendanceTab({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="ابحث عن طالب..."
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2.5 text-xs rounded-lg border border-slate-300 bg-white"
                 />
               </div>
             </div>
@@ -1848,9 +1848,9 @@ export function AttendanceTab({
       {subTab === 'direct' && (
         <div className="space-y-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label htmlFor="dir-class" className="block text-xs font-bold text-slate-600 mb-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3 items-end">
+              <div className="min-w-0">
+                <label htmlFor="dir-class" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   الصف الدراسي
                 </label>
                 <select
@@ -1858,7 +1858,7 @@ export function AttendanceTab({
                   value={classId}
                   onChange={(e) => setClassId(e.target.value)}
                   disabled={classes.length === 0}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60 truncate"
                 >
                   {classes.length === 0 ? (
                     <option value="">لا توجد صفوف</option>
@@ -1871,8 +1871,8 @@ export function AttendanceTab({
                   )}
                 </select>
               </div>
-              <div>
-                <label htmlFor="dir-section" className="block text-xs font-bold text-slate-600 mb-1">
+              <div className="min-w-0">
+                <label htmlFor="dir-section" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   الشعبة
                 </label>
                 <select
@@ -1880,7 +1880,7 @@ export function AttendanceTab({
                   value={sectionId}
                   onChange={(e) => setSectionId(e.target.value)}
                   disabled={availableSections.length === 0}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-6 text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer disabled:opacity-60 truncate"
                 >
                   {availableSections.length === 0 ? (
                     <option value="">لا توجد شعب لهذا الصف</option>
@@ -1893,8 +1893,8 @@ export function AttendanceTab({
                   )}
                 </select>
               </div>
-              <div>
-                <label htmlFor="dir-search" className="block text-xs font-bold text-slate-600 mb-1">
+              <div className="col-span-2 sm:col-span-1 min-w-0">
+                <label htmlFor="dir-search" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   بحث بالاسم أو الهوية
                 </label>
                 <input
@@ -1903,7 +1903,7 @@ export function AttendanceTab({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="ابحث عن طالب..."
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2.5 text-xs rounded-lg border border-slate-300 bg-white"
                 />
               </div>
             </div>

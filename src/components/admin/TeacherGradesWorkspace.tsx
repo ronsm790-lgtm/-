@@ -1629,20 +1629,20 @@ export function TeacherGradesWorkspace({
 
         {/* Scope Filters */}
         <div
-          className={`grid gap-2 ${
+          className={`grid gap-1.5 sm:gap-2 items-end ${
             workType === 'monthly'
-              ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+              ? 'grid-cols-6 lg:grid-cols-5'
               : 'grid-cols-2 sm:grid-cols-4'
           }`}
         >
-          <label className="space-y-1">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+          <label className={`space-y-1 min-w-0 ${workType === 'monthly' ? 'col-span-2 lg:col-span-1' : ''}`}>
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
               الصف
             </span>
             <select
               value={classId}
               onChange={(e) => setClassId(Number(e.target.value))}
-              className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100"
+              className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
             >
               {allowedClasses.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -1652,14 +1652,14 @@ export function TeacherGradesWorkspace({
             </select>
           </label>
 
-          <label className="space-y-1">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+          <label className={`space-y-1 min-w-0 ${workType === 'monthly' ? 'col-span-2 lg:col-span-1' : ''}`}>
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
               الشعبة
             </span>
             <select
               value={sectionId}
               onChange={(e) => setSectionId(Number(e.target.value))}
-              className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100"
+              className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
             >
               {allowedSections.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -1669,14 +1669,14 @@ export function TeacherGradesWorkspace({
             </select>
           </label>
 
-          <label className="space-y-1">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+          <label className={`space-y-1 min-w-0 ${workType === 'monthly' ? 'col-span-2 lg:col-span-1' : ''}`}>
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
               المادة
             </span>
             <select
               value={subjectId}
               onChange={(e) => setSubjectId(Number(e.target.value))}
-              className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100"
+              className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
             >
               {allowedSubjects.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -1686,14 +1686,14 @@ export function TeacherGradesWorkspace({
             </select>
           </label>
 
-          <label className="space-y-1">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+          <label className={`space-y-1 min-w-0 ${workType === 'monthly' ? 'col-span-3 lg:col-span-1' : ''}`}>
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
               الفصل
             </span>
             <select
               value={semester}
               onChange={(e) => setSemester(e.target.value as DailyEvalSemester)}
-              className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100"
+              className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
             >
               <option value="sem1">{DAILY_EVAL_SEMESTER_LABELS.sem1}</option>
               <option value="sem2">{DAILY_EVAL_SEMESTER_LABELS.sem2}</option>
@@ -1701,14 +1701,14 @@ export function TeacherGradesWorkspace({
           </label>
 
           {workType === 'monthly' && (
-            <label className="space-y-1 col-span-2 sm:col-span-1">
-              <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+            <label className="space-y-1 col-span-3 lg:col-span-1 min-w-0">
+              <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
                 الشهر
               </span>
               <select
                 value={month}
                 onChange={(e) => setMonth(e.target.value as DailyEvalMonth)}
-                className="w-full h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100"
+                className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
               >
                 <option value="m1">{DAILY_EVAL_MONTH_LABELS.m1}</option>
                 <option value="m2">{DAILY_EVAL_MONTH_LABELS.m2}</option>
@@ -2062,29 +2062,41 @@ export function TeacherGradesWorkspace({
                       {/* Monthly: Exam Only */}
                       {workType === 'monthly' && monthlyMode === 'exam_only' && (
                         <>
-                          <td className="py-1.5 px-2 text-center">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              placeholder="—"
-                              disabled={!canEdit}
-                              value={v.edit.rawInput}
-                              onChange={(e) =>
-                                patchEdit(v.row.studentId, {
-                                  rawInput: e.target.value,
-                                  calcAppliedLocally: false,
-                                })
-                              }
-                              className={`w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
-                                !v.scoreCheck.valid
-                                  ? 'border-rose-500 text-rose-700'
-                                  : v.advisoryWarning
-                                    ? 'border-amber-500 text-amber-900 dark:text-amber-200'
-                                    : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
-                              }`}
-                            />
-                          </td>
+                          {(() => {
+                            const isRawFail =
+                              v.scoreCheck.valid && v.parsedRaw !== null && v.parsedRaw < 50;
+                            return (
+                              <td
+                                className={`py-1.5 px-2 text-center ${
+                                  isRawFail ? 'bg-red-50/75 dark:bg-red-950/25' : ''
+                                }`}
+                              >
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  dir="ltr"
+                                  placeholder="—"
+                                  disabled={!canEdit}
+                                  value={v.edit.rawInput}
+                                  onChange={(e) =>
+                                    patchEdit(v.row.studentId, {
+                                      rawInput: e.target.value,
+                                      calcAppliedLocally: false,
+                                    })
+                                  }
+                                  className={`w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums ${
+                                    !v.scoreCheck.valid
+                                      ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
+                                      : isRawFail
+                                        ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100'
+                                        : v.advisoryWarning
+                                          ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
+                                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C]'
+                                  }`}
+                                />
+                              </td>
+                            );
+                          })()}
                           <td className="py-1.5 px-2 text-center">
                             <span
                               className={`inline-flex items-center justify-center min-w-[66px] px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${getStatusPillClass(
@@ -2112,64 +2124,91 @@ export function TeacherGradesWorkspace({
                       {/* Monthly: Exam + Daily Evaluation */}
                       {workType === 'monthly' && monthlyMode === 'average_with_daily' && (
                         <>
-                          <td className="py-1.5 px-1 sm:px-2 text-center">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              placeholder="—"
-                              disabled={!canEdit}
-                              value={v.edit.rawInput}
-                              onChange={(e) =>
-                                patchEdit(v.row.studentId, {
-                                  rawInput: e.target.value,
-                                  calcAppliedLocally: false,
-                                })
-                              }
-                              className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 ${
-                                !v.scoreCheck.valid
-                                  ? 'border-rose-500 text-rose-700'
-                                  : v.advisoryWarning
-                                    ? 'border-amber-500 text-amber-900 dark:text-amber-200'
-                                    : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
-                              }`}
-                            />
-                          </td>
-                          <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px] font-bold text-slate-700 dark:text-slate-200">
-                            {v.dailyScaled === null ? (
-                              <span className="text-slate-400">—</span>
-                            ) : (
-                              fmtNum(v.dailyScaled)
-                            )}
-                          </td>
-                          <td className="py-1.5 px-1 sm:px-2 text-center">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              aria-label={`الدرجة النهائية للطالب ${v.row.fullName}`}
-                              placeholder={
-                                v.computedAvg !== null ? String(v.computedAvg) : ''
-                              }
-                              disabled={!canEdit}
-                              value={v.edit.finalInput}
-                              onChange={(e) =>
-                                patchEdit(v.row.studentId, {
-                                  finalInput: e.target.value,
-                                  calcAppliedLocally: false,
-                                })
-                              }
-                              className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-semibold placeholder:text-slate-400/90 dark:placeholder:text-slate-500 ${
-                                !v.finalCheck.valid
-                                  ? 'border-rose-500 text-rose-700'
-                                  : v.advisoryWarning?.kind === 'monthly_merge_mismatch'
-                                    ? 'border-amber-500 text-amber-900 dark:text-amber-200'
-                                    : v.edit.calcAppliedLocally
-                                      ? 'border-[#1E4E8C] bg-blue-50/50 text-[#0B1F3A] dark:bg-blue-950/40 dark:text-blue-100'
-                                      : 'border-slate-300 dark:border-slate-700 text-[#0B1F3A] dark:text-slate-100 focus:border-[#1E4E8C]'
-                              }`}
-                            />
-                          </td>
+                          {(() => {
+                            const isRawFail =
+                              v.scoreCheck.valid && v.parsedRaw !== null && v.parsedRaw < 50;
+                            const isDailyFail = v.dailyScaled !== null && v.dailyScaled < 50;
+                            const isFinalFail =
+                              v.finalCheck.valid && v.parsedFinal !== null && v.parsedFinal < 50;
+                            return (
+                              <>
+                                <td
+                                  className={`py-1.5 px-1 sm:px-2 text-center ${
+                                    isRawFail ? 'bg-red-50/75 dark:bg-red-950/25' : ''
+                                  }`}
+                                >
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    dir="ltr"
+                                    placeholder="—"
+                                    disabled={!canEdit}
+                                    value={v.edit.rawInput}
+                                    onChange={(e) =>
+                                      patchEdit(v.row.studentId, {
+                                        rawInput: e.target.value,
+                                        calcAppliedLocally: false,
+                                      })
+                                    }
+                                    className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums ${
+                                      !v.scoreCheck.valid
+                                        ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
+                                        : isRawFail
+                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100'
+                                          : v.advisoryWarning
+                                            ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
+                                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C]'
+                                    }`}
+                                  />
+                                </td>
+                                <td
+                                  className={`py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px] font-bold text-black dark:text-slate-100 ${
+                                    isDailyFail ? 'bg-red-50 dark:bg-red-950/35' : ''
+                                  }`}
+                                >
+                                  {v.dailyScaled === null ? (
+                                    <span className="text-slate-400">—</span>
+                                  ) : (
+                                    fmtNum(v.dailyScaled)
+                                  )}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-1 sm:px-2 text-center ${
+                                    isFinalFail ? 'bg-red-50/75 dark:bg-red-950/25' : ''
+                                  }`}
+                                >
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    dir="ltr"
+                                    aria-label={`الدرجة النهائية للطالب ${v.row.fullName}`}
+                                    placeholder={
+                                      v.computedAvg !== null ? String(v.computedAvg) : ''
+                                    }
+                                    disabled={!canEdit}
+                                    value={v.edit.finalInput}
+                                    onChange={(e) =>
+                                      patchEdit(v.row.studentId, {
+                                        finalInput: e.target.value,
+                                        calcAppliedLocally: false,
+                                      })
+                                    }
+                                    className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums placeholder:font-semibold placeholder:text-slate-400/90 dark:placeholder:text-slate-500 ${
+                                      !v.finalCheck.valid
+                                        ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
+                                        : isFinalFail
+                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100'
+                                          : v.advisoryWarning?.kind === 'monthly_merge_mismatch'
+                                            ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
+                                            : v.edit.calcAppliedLocally
+                                              ? 'border-[#1E4E8C] bg-blue-50/50 text-black dark:bg-blue-950/40 dark:text-slate-100'
+                                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C]'
+                                    }`}
+                                  />
+                                </td>
+                              </>
+                            );
+                          })()}
                           <td className="py-1.5 px-1 sm:px-2 text-center">
                             <span
                               className={`inline-flex items-center justify-center min-w-[52px] sm:min-w-[66px] px-1 sm:px-1.5 py-0.5 rounded-md border text-[9.5px] sm:text-[10px] font-bold whitespace-nowrap ${getStatusPillClass(
@@ -2185,69 +2224,95 @@ export function TeacherGradesWorkspace({
                       {/* Term Effort: Unified Manual + Auto (highlights missing month without blocking) */}
                       {workType === 'term_effort' && (
                         <>
-                          <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px]">
-                            {hasM1 ? (
-                              <span className="font-bold text-slate-800 dark:text-slate-100">
-                                {fmtNum(v.m1Row!.score)}
-                              </span>
-                            ) : m1MissingAlert ? (
-                              <span
-                                title="درجة الشهر الأول غير متوفرة"
-                                className="inline-flex items-center justify-center min-w-[26px] h-6 px-1 rounded-md border border-amber-400 bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:border-amber-600 dark:text-amber-200 font-bold"
-                              >
-                                —
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px]">
-                            {hasM2 ? (
-                              <span className="font-bold text-slate-800 dark:text-slate-100">
-                                {fmtNum(v.m2Row!.score)}
-                              </span>
-                            ) : m2MissingAlert ? (
-                              <span
-                                title="درجة الشهر الثاني غير متوفرة"
-                                className="inline-flex items-center justify-center min-w-[26px] h-6 px-1 rounded-md border border-amber-400 bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:border-amber-600 dark:text-amber-200 font-bold"
-                              >
-                                —
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="py-1.5 px-1 sm:px-2 text-center">
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              dir="ltr"
-                              aria-label={`سعي الطالب ${v.row.fullName}`}
-                              placeholder={
-                                v.effortCalc?.computedScore !== null &&
-                                v.effortCalc?.computedScore !== undefined
-                                  ? String(v.effortCalc.computedScore)
-                                  : '—'
-                              }
-                              disabled={!canEdit}
-                              value={v.edit.rawInput}
-                              onChange={(e) =>
-                                patchEdit(v.row.studentId, {
-                                  rawInput: e.target.value,
-                                  calcAppliedLocally: false,
-                                })
-                              }
-                              className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:text-[#1E4E8C]/60 dark:placeholder:text-blue-300/60 ${
-                                !v.scoreCheck.valid
-                                  ? 'border-rose-500 text-rose-700'
-                                  : v.advisoryWarning
-                                    ? 'border-amber-500 text-amber-900 dark:text-amber-200'
-                                    : v.edit.calcAppliedLocally
-                                      ? 'border-[#1E4E8C] bg-blue-50/50 text-[#0B1F3A] dark:bg-blue-950/40 dark:text-blue-100'
-                                      : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C]'
-                              }`}
-                            />
-                          </td>
+                          {(() => {
+                            const isM1Fail =
+                              hasM1 && v.m1Row!.score !== null && v.m1Row!.score < 50;
+                            const isM2Fail =
+                              hasM2 && v.m2Row!.score !== null && v.m2Row!.score < 50;
+                            const isEffortFail =
+                              v.scoreCheck.valid && v.parsedRaw !== null && v.parsedRaw < 50;
+                            return (
+                              <>
+                                <td
+                                  className={`py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px] ${
+                                    isM1Fail ? 'bg-red-50 dark:bg-red-950/35' : ''
+                                  }`}
+                                >
+                                  {hasM1 ? (
+                                    <span className="font-bold text-black dark:text-slate-100">
+                                      {fmtNum(v.m1Row!.score)}
+                                    </span>
+                                  ) : m1MissingAlert ? (
+                                    <span
+                                      title="درجة الشهر الأول غير متوفرة"
+                                      className="inline-flex items-center justify-center min-w-[26px] h-6 px-1 rounded-md border border-amber-400 bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:border-amber-600 dark:text-amber-200 font-bold"
+                                    >
+                                      —
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px] ${
+                                    isM2Fail ? 'bg-red-50 dark:bg-red-950/35' : ''
+                                  }`}
+                                >
+                                  {hasM2 ? (
+                                    <span className="font-bold text-black dark:text-slate-100">
+                                      {fmtNum(v.m2Row!.score)}
+                                    </span>
+                                  ) : m2MissingAlert ? (
+                                    <span
+                                      title="درجة الشهر الثاني غير متوفرة"
+                                      className="inline-flex items-center justify-center min-w-[26px] h-6 px-1 rounded-md border border-amber-400 bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:border-amber-600 dark:text-amber-200 font-bold"
+                                    >
+                                      —
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">—</span>
+                                  )}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-1 sm:px-2 text-center ${
+                                    isEffortFail ? 'bg-red-50/75 dark:bg-red-950/25' : ''
+                                  }`}
+                                >
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    dir="ltr"
+                                    aria-label={`سعي الطالب ${v.row.fullName}`}
+                                    placeholder={
+                                      v.effortCalc?.computedScore !== null &&
+                                      v.effortCalc?.computedScore !== undefined
+                                        ? String(v.effortCalc.computedScore)
+                                        : '—'
+                                    }
+                                    disabled={!canEdit}
+                                    value={v.edit.rawInput}
+                                    onChange={(e) =>
+                                      patchEdit(v.row.studentId, {
+                                        rawInput: e.target.value,
+                                        calcAppliedLocally: false,
+                                      })
+                                    }
+                                    className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums placeholder:text-[#1E4E8C]/60 dark:placeholder:text-blue-300/60 ${
+                                      !v.scoreCheck.valid
+                                        ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
+                                        : isEffortFail
+                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100'
+                                          : v.advisoryWarning
+                                            ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
+                                            : v.edit.calcAppliedLocally
+                                              ? 'border-[#1E4E8C] bg-blue-50/50 text-black dark:bg-blue-950/40 dark:text-slate-100'
+                                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C]'
+                                    }`}
+                                  />
+                                </td>
+                              </>
+                            );
+                          })()}
                           <td className="py-1.5 px-1 sm:px-2 text-center">
                             <span
                               className={`inline-flex items-center justify-center min-w-[52px] sm:min-w-[66px] px-1 sm:px-1.5 py-0.5 rounded-md border text-[9.5px] sm:text-[10px] font-bold whitespace-nowrap ${getStatusPillClass(

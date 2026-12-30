@@ -1051,17 +1051,17 @@ export function ControlTab({
           </div>
 
           {/* Filter & Publish Panel */}
-          <div className="ui-panel space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
-              <div>
-                <label htmlFor="ctrl-rec-exam" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  الامتحان (نصف السنة / النهائي)
+          <div className="ui-panel space-y-2.5">
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5 items-end">
+              <div className="min-w-0">
+                <label htmlFor="ctrl-rec-exam" className="block text-[10.5px] sm:text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 truncate">
+                  الامتحان
                 </label>
                 <select
                   id="ctrl-rec-exam"
                   value={examId}
                   onChange={(e) => setExamId(e.target.value)}
-                  className="w-full"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2.5 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
                 >
                   {controlExams.map((ex) => (
                     <option key={ex.id} value={ex.id}>
@@ -1071,15 +1071,15 @@ export function ControlTab({
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="ctrl-rec-subject" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+              <div className="min-w-0">
+                <label htmlFor="ctrl-rec-subject" className="block text-[10.5px] sm:text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 truncate">
                   المادة الدراسية
                 </label>
                 <select
                   id="ctrl-rec-subject"
                   value={recordedSubjectId}
                   onChange={(e) => setRecordedSubjectId(e.target.value)}
-                  className="w-full"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2.5 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
                 >
                   <option value="all">كل المواد</option>
                   {recordedClassSubjects.map((sub) => (
@@ -1090,15 +1090,15 @@ export function ControlTab({
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="ctrl-rec-section" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+              <div className="min-w-0">
+                <label htmlFor="ctrl-rec-section" className="block text-[10.5px] sm:text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1 truncate">
                   الشعبة
                 </label>
                 <select
                   id="ctrl-rec-section"
                   value={recordedSectionId}
                   onChange={(e) => setRecordedSectionId(e.target.value)}
-                  className="w-full"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2.5 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
                 >
                   <option value="all">جميع الشعب</option>
                   {recordedClassSections.map((sec) => (
@@ -1108,7 +1108,9 @@ export function ControlTab({
                   ))}
                 </select>
               </div>
+            </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
               <div>
                 <label htmlFor="ctrl-rec-search" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                   بحث بالاسم أو الهوية
@@ -1121,7 +1123,7 @@ export function ControlTab({
                     value={recordedSearch}
                     onChange={(e) => setRecordedSearch(e.target.value)}
                     placeholder="ابحث عن طالب..."
-                    className="h-[38px] w-full pr-8 pl-3 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    className="!h-9 w-full pr-8 pl-3 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
                 </div>
               </div>
@@ -1301,12 +1303,12 @@ export function ControlTab({
                             {row.student.sectionName}
                           </td>
                           <td
-                            className={`px-2.5 py-2 tabular-nums font-extrabold text-sm border-l border-slate-100 dark:border-slate-800 ${
+                            className={`px-2.5 py-2 tabular-nums font-extrabold text-sm border-l border-slate-100 dark:border-slate-800 text-black dark:text-slate-100 ${
                               missing
                                 ? 'bg-red-100/70 dark:bg-red-950/50'
                                 : cell.score < 50
-                                  ? 'text-red-700 dark:text-red-300'
-                                  : 'text-[#0B1F3A] dark:text-slate-100'
+                                  ? 'bg-red-50 dark:bg-red-950/35'
+                                  : ''
                             }`}
                           >
                             {cell ? cell.score : ''}
@@ -1383,8 +1385,9 @@ export function ControlTab({
                             );
                           }
                           const isFail = cell.score < 50;
-                          const cellTone =
-                            cell.status === 'published'
+                          const cellTone = isFail
+                            ? 'bg-red-50 dark:bg-red-950/35'
+                            : cell.status === 'published'
                               ? 'bg-emerald-50/55 dark:bg-emerald-950/25'
                               : cell.status === 'ready'
                                 ? 'bg-sky-50/65 dark:bg-sky-950/25'
@@ -1393,11 +1396,7 @@ export function ControlTab({
                             <td
                               key={sub.id}
                               title={`${sub.name}: ${cell.score} (${getStatusBadgeInfo(cell.status).label})`}
-                              className={`px-1.5 py-2 border-l border-slate-200 dark:border-slate-800 tabular-nums font-extrabold text-[13px] ${cellTone} ${
-                                isFail
-                                  ? 'text-red-700 dark:text-red-300'
-                                  : 'text-[#0B1F3A] dark:text-slate-100'
-                              }`}
+                              className={`px-1.5 py-2 border-l border-slate-200 dark:border-slate-800 tabular-nums font-extrabold text-[13px] text-black dark:text-slate-100 ${cellTone}`}
                             >
                               {cell.score}
                             </td>
@@ -1621,11 +1620,11 @@ export function ControlTab({
         <div className="max-w-2xl mx-auto space-y-4">
           <div className="ui-panel space-y-4">
             {/* Step 1: Exam & Subject selection only */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-2 gap-2 sm:gap-3 items-end">
+              <div className="min-w-0">
                 <label
                   htmlFor="scan-exam"
-                  className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200 mb-1"
+                  className="block text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-200 mb-1 truncate"
                 >
                   الامتحان
                 </label>
@@ -1633,7 +1632,7 @@ export function ControlTab({
                   id="scan-exam"
                   value={examId}
                   onChange={(e) => setExamId(e.target.value)}
-                  className="w-full"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
                 >
                   {controlExams.map((ex) => (
                     <option key={ex.id} value={ex.id}>
@@ -1643,10 +1642,10 @@ export function ControlTab({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label
                   htmlFor="scan-subject"
-                  className="block text-xs font-bold text-[#0B1F3A] dark:text-slate-200 mb-1"
+                  className="block text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-200 mb-1 truncate"
                 >
                   المادة الامتحانية
                 </label>
@@ -1654,7 +1653,7 @@ export function ControlTab({
                   id="scan-subject"
                   value={scannerSubjectId}
                   onChange={(e) => setScannerSubjectId(e.target.value)}
-                  className="w-full"
+                  className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
                 >
                   {uniqueActiveSubjects.map((sub) => (
                     <option key={sub.id} value={sub.id}>
@@ -1794,46 +1793,51 @@ export function ControlTab({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-end gap-3">
-              <div>
-                <label htmlFor="ctrl-class" className="block text-xs font-bold text-slate-600 mb-1">
-                  الصف الدراسي
-                </label>
-                <select
-                  id="ctrl-class"
-                  value={cardsClassId}
-                  onChange={(e) => {
-                    setCardsClassId(e.target.value);
-                    setCardsSectionId('all');
-                  }}
-                >
-                  <option value="">كل الصفوف</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end">
+              <div className="lg:col-span-8 grid grid-cols-2 gap-2 sm:gap-3 items-end">
+                <div className="min-w-0">
+                  <label htmlFor="ctrl-class" className="block text-[11px] sm:text-xs font-bold text-slate-600 mb-1 truncate">
+                    الصف الدراسي
+                  </label>
+                  <select
+                    id="ctrl-class"
+                    value={cardsClassId}
+                    onChange={(e) => {
+                      setCardsClassId(e.target.value);
+                      setCardsSectionId('all');
+                    }}
+                    className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
+                  >
+                    <option value="">كل الصفوف</option>
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <label htmlFor="ctrl-section" className="block text-[11px] sm:text-xs font-bold text-slate-600 mb-1 truncate">
+                    الشعبة
+                  </label>
+                  <select
+                    id="ctrl-section"
+                    value={cardsSectionId}
+                    onChange={(e) => setCardsSectionId(e.target.value)}
+                    className="w-full min-w-0 !h-9 !min-h-[36px] px-2 !pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
+                  >
+                    <option value="all">جميع الشعب</option>
+                    {cardsClassSections.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.className} — شعبة {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <div>
-                <label htmlFor="ctrl-section" className="block text-xs font-bold text-slate-600 mb-1">
-                  الشعبة
-                </label>
-                <select
-                  id="ctrl-section"
-                  value={cardsSectionId}
-                  onChange={(e) => setCardsSectionId(e.target.value)}
-                >
-                  <option value="all">جميع الشعب</option>
-                  {cardsClassSections.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.className} — شعبة {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
+              <div className="lg:col-span-4 flex items-end">
               <ActionMenu
                 label={
                   exportMode === 'print'
@@ -1893,6 +1897,7 @@ export function ControlTab({
                   },
                 ]}
               />
+              </div>
             </div>
           </div>
 

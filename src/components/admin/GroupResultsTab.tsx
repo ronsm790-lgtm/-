@@ -610,9 +610,15 @@ export function GroupResultsTab({
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div>
-                    <label htmlFor="grp-class" className="block text-xs font-bold text-slate-600 mb-1">
+                <div
+                  className={`grid gap-2 sm:gap-2.5 items-end ${
+                    !isSingleSubjectMode
+                      ? 'grid-cols-6 lg:grid-cols-5'
+                      : 'grid-cols-2 lg:grid-cols-4'
+                  }`}
+                >
+                  <div className={!isSingleSubjectMode ? 'col-span-2 lg:col-span-1 min-w-0' : 'min-w-0'}>
+                    <label htmlFor="grp-class" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                       الصف الدراسي
                     </label>
                     <div className="relative">
@@ -623,7 +629,7 @@ export function GroupResultsTab({
                           setClassId(e.target.value);
                           setSectionId('');
                         }}
-                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                        className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                       >
                         {availableClasses.map((c) => (
                           <option key={c.id} value={c.id}>
@@ -635,8 +641,8 @@ export function GroupResultsTab({
                     </div>
                   </div>
 
-                  <div>
-                    <label htmlFor="grp-subject" className="block text-xs font-bold text-slate-600 mb-1">
+                  <div className={!isSingleSubjectMode ? 'col-span-2 lg:col-span-1 min-w-0' : 'min-w-0'}>
+                    <label htmlFor="grp-subject" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                       المادة الدراسية
                     </label>
                     <div className="relative">
@@ -644,7 +650,7 @@ export function GroupResultsTab({
                         id="grp-subject"
                         value={subjectId}
                         onChange={(e) => setSubjectId(e.target.value)}
-                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                        className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                       >
                         {canSelectAllSubjects && <option value="all">كل المواد</option>}
                         {classSubjects.map((sub) => (
@@ -657,8 +663,8 @@ export function GroupResultsTab({
                     </div>
                   </div>
 
-                  <div>
-                    <label htmlFor="grp-section" className="block text-xs font-bold text-slate-600 mb-1">
+                  <div className={!isSingleSubjectMode ? 'col-span-2 lg:col-span-1 min-w-0' : 'min-w-0'}>
+                    <label htmlFor="grp-section" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                       الشعبة
                     </label>
                     <div className="relative">
@@ -666,7 +672,7 @@ export function GroupResultsTab({
                         id="grp-section"
                         value={effectiveSectionId}
                         onChange={(e) => setSectionId(e.target.value)}
-                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                        className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                       >
                         {classSections.map((sec) => (
                           <option key={sec.id} value={sec.id}>
@@ -678,8 +684,35 @@ export function GroupResultsTab({
                     </div>
                   </div>
 
-                  <div>
-                    <label htmlFor="grp-scope" className="block text-xs font-bold text-slate-600 mb-1">
+                  {!isSingleSubjectMode && (
+                    <div className="col-span-3 lg:col-span-1 min-w-0">
+                      <label htmlFor="grp-exam" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
+                        الامتحان
+                      </label>
+                      <div className="relative">
+                        <select
+                          id="grp-exam"
+                          value={examId}
+                          onChange={(e) => {
+                            setExamId(e.target.value);
+                            const n = Number(e.target.value);
+                            if (Number.isInteger(n) && n > 0) setSelectedExamIds([n]);
+                          }}
+                          className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
+                        >
+                          {availableExams.map((ex) => (
+                            <option key={ex.id} value={ex.id}>
+                              {ex.name}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={!isSingleSubjectMode ? 'col-span-3 lg:col-span-1 min-w-0' : 'min-w-0'}>
+                    <label htmlFor="grp-scope" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                       نطاق الدرجات
                     </label>
                     <div className="relative">
@@ -687,7 +720,7 @@ export function GroupResultsTab({
                         id="grp-scope"
                         value={onlyPublished ? 'published' : 'all'}
                         onChange={(e) => setOnlyPublished(e.target.value === 'published')}
-                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                        className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                       >
                         <option value="all">جميع الدرجات المرصودة</option>
                         <option value="published">الدرجات المنشورة فقط</option>
@@ -697,33 +730,8 @@ export function GroupResultsTab({
                   </div>
                 </div>
 
-                {/* Exam Selector: single select when "all subjects", multi-select checkboxes when concrete subject is picked */}
-                {!isSingleSubjectMode ? (
-                  <div className="max-w-sm">
-                    <label htmlFor="grp-exam" className="block text-xs font-bold text-slate-600 mb-1">
-                      الامتحان
-                    </label>
-                    <div className="relative">
-                      <select
-                        id="grp-exam"
-                        value={examId}
-                        onChange={(e) => {
-                          setExamId(e.target.value);
-                          const n = Number(e.target.value);
-                          if (Number.isInteger(n) && n > 0) setSelectedExamIds([n]);
-                        }}
-                        className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
-                      >
-                        {availableExams.map((ex) => (
-                          <option key={ex.id} value={ex.id}>
-                            {ex.name}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown aria-hidden="true" className="w-4 h-4 text-slate-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    </div>
-                  </div>
-                ) : (
+                {/* Exam multi-select checkboxes when concrete subject is picked */}
+                {!isSingleSubjectMode ? null : (
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-[#0B1F3A]">
@@ -1017,21 +1025,18 @@ export function GroupResultsTab({
                                     {roster.subjects.map((sub) => {
                                       const cell = row.scoresBySubject[sub.id];
                                       const score = cell?.score ?? null;
+                                      const isFailing = score !== null && score < 50;
                                       return (
                                         <td
                                           key={sub.id}
-                                          className="border border-black text-center align-middle tabular-nums px-0.5 py-0"
+                                          className={`border border-black text-center align-middle tabular-nums px-0.5 py-0 ${
+                                            isFailing ? 'bg-[#FEE2E2]' : ''
+                                          }`}
                                         >
                                           {score === null ? (
                                             <span className="text-neutral-400 font-normal">&nbsp;</span>
                                           ) : (
-                                            <span
-                                              className={`print-dense-number ${
-                                                score < 50
-                                                  ? 'font-extrabold text-[#DC2626]'
-                                                  : 'font-extrabold text-black'
-                                              }`}
-                                            >
+                                            <span className="print-dense-number font-extrabold text-black">
                                               {score}
                                             </span>
                                           )}
@@ -1076,9 +1081,9 @@ export function GroupResultsTab({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div>
-                <label htmlFor="grp-ind-exam" className="block text-xs font-bold text-slate-600 mb-1">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 items-end">
+              <div className="min-w-0">
+                <label htmlFor="grp-ind-exam" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   نطاق الامتحان
                 </label>
                 <div className="relative">
@@ -1086,7 +1091,7 @@ export function GroupResultsTab({
                     id="grp-ind-exam"
                     value={indExamId}
                     onChange={(e) => setIndExamId(e.target.value)}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                   >
                     <option value="all">عرض كل النتائج (البطاقة الشاملة A4 بالعرض)</option>
                     {exams.map((ex) => (
@@ -1099,8 +1104,8 @@ export function GroupResultsTab({
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="grp-ind-class" className="block text-xs font-bold text-slate-600 mb-1">
+              <div className="min-w-0">
+                <label htmlFor="grp-ind-class" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   الصف الدراسي
                 </label>
                 <div className="relative">
@@ -1111,7 +1116,7 @@ export function GroupResultsTab({
                       setIndClassId(e.target.value);
                       setIndSectionId('all');
                     }}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                   >
                     {classes.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -1123,8 +1128,8 @@ export function GroupResultsTab({
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="grp-ind-section" className="block text-xs font-bold text-slate-600 mb-1">
+              <div className="min-w-0">
+                <label htmlFor="grp-ind-section" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   الشعبة
                 </label>
                 <div className="relative">
@@ -1132,7 +1137,7 @@ export function GroupResultsTab({
                     id="grp-ind-section"
                     value={indSectionId}
                     onChange={(e) => setIndSectionId(e.target.value)}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                   >
                     <option value="all">جميع الشعب</option>
                     {indClassSections.map((sec) => (
@@ -1145,8 +1150,8 @@ export function GroupResultsTab({
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="grp-ind-scope" className="block text-xs font-bold text-slate-600 mb-1">
+              <div className="min-w-0">
+                <label htmlFor="grp-ind-scope" className="block text-[11px] font-bold text-slate-600 mb-1 truncate">
                   نطاق الدرجات
                 </label>
                 <div className="relative">
@@ -1154,7 +1159,7 @@ export function GroupResultsTab({
                     id="grp-ind-scope"
                     value={indOnlyPublished ? 'published' : 'all'}
                     onChange={(e) => setIndOnlyPublished(e.target.value === 'published')}
-                    className="w-full appearance-none pr-3 pl-8 py-2 text-sm rounded-lg border border-slate-300 bg-white cursor-pointer"
+                    className="w-full min-w-0 !h-9 !min-h-[36px] appearance-none pr-2 !pl-7 text-[11px] sm:text-xs font-bold rounded-lg border border-slate-300 bg-white cursor-pointer truncate"
                   >
                     <option value="all">جميع الدرجات المرصودة (مع المسودات)</option>
                     <option value="published">الدرجات المنشورة والمعتمدة فقط</option>

@@ -107,6 +107,15 @@ import { ActionMenu } from '../ui/ActionMenu.tsx';
 import { RegisterA4Modal } from './RegisterA4Modal.tsx';
 import { TeacherGradesWorkspace } from './TeacherGradesWorkspace.tsx';
 
+function parseNumericScore(raw: string | number | null | undefined): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num : null;
+}
+
 interface BatchRow {
   studentId: number;
   fullName: string;
@@ -2877,16 +2886,16 @@ export function GradesTab({
         </div>
 
         {/* Compact Dropdown Row: Section · Subject · Exam */}
-        <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-1.5">
-          <label className="space-y-0.5">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+        <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-1.5 sm:gap-2 items-end">
+          <label className="space-y-0.5 min-w-0">
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
               الشعبة
             </span>
             <select
               id="grades-section"
               value={effectiveSectionId}
               onChange={(e) => setSectionId(e.target.value)}
-              className="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11.5px] font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+              className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
             >
               {canViewAllSections && <option value="all">جميع الشعب</option>}
               {filteredSections.map((s) => (
@@ -2897,15 +2906,15 @@ export function GradesTab({
             </select>
           </label>
 
-          <label className="space-y-0.5">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+          <label className="space-y-0.5 min-w-0">
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
               المادة الدراسية
             </span>
             <select
               id="grades-subject"
               value={subjectId}
               onChange={(e) => setSubjectId(e.target.value)}
-              className="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11.5px] font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+              className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
             >
               {allowedSubjects.map((sub) => (
                 <option key={sub.id} value={sub.id}>
@@ -2915,15 +2924,15 @@ export function GradesTab({
             </select>
           </label>
 
-          <label className="space-y-0.5">
-            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
+          <label className="space-y-0.5 min-w-0">
+            <span className="block text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate">
               الامتحان / السعي
             </span>
             <select
               id="grades-exam"
               value={examId}
               onChange={(e) => setExamId(e.target.value)}
-              className="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11.5px] font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+              className="w-full min-w-0 !h-9 !min-h-[36px] px-1.5 sm:px-2 !pl-6 sm:!pl-7 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] sm:text-xs font-bold text-[#0B1F3A] dark:text-slate-100 cursor-pointer truncate"
             >
               {allowedExams.map((ex) => (
                 <option key={ex.id} value={ex.id}>
@@ -3678,9 +3687,20 @@ export function GradesTab({
                         <td className="px-3 py-2 text-center text-slate-700 font-semibold">
                           {r.normalized?.subjectName || r.raw['المادة'] || selectedSubjectObj?.name || '—'}
                         </td>
-                        <td className="px-3 py-2 text-center text-base font-extrabold tabular-nums">
-                          {r.normalized?.score ?? r.raw['الدرجة'] ?? '—'}
-                        </td>
+                        {(() => {
+                          const rawScore = r.normalized?.score ?? r.raw['الدرجة'];
+                          const numScore = parseNumericScore(rawScore);
+                          const isFailing = numScore !== null && numScore < 50;
+                          return (
+                            <td
+                              className={`px-3 py-2 text-center text-base font-extrabold tabular-nums text-black ${
+                                isFailing ? 'bg-red-50' : ''
+                              }`}
+                            >
+                              {rawScore ?? '—'}
+                            </td>
+                          );
+                        })()}
                         <td className="px-3 py-2 text-center">
                           {r.errors.length > 0 && (
                             <span className="text-red-700 block">{r.errors.join(' | ')}</span>
@@ -3809,15 +3829,15 @@ export function GradesTab({
                             {qr.sectionName}
                           </td>
                         )}
-                        <td className="py-1.5 px-2 text-center text-xs font-extrabold tabular-nums">
+                        <td
+                          className={`py-1.5 px-2 text-center text-xs font-extrabold tabular-nums ${
+                            annualScore !== null && annualScore < 50
+                              ? 'bg-red-50 dark:bg-red-950/35'
+                              : ''
+                          }`}
+                        >
                           {annualScore !== null ? (
-                            <span
-                              className={
-                                annualScore >= 50
-                                  ? 'text-emerald-800 dark:text-emerald-300'
-                                  : 'text-rose-700 dark:text-rose-300'
-                              }
-                            >
+                            <span className="text-black dark:text-slate-100">
                               {annualScore}
                             </span>
                           ) : (
@@ -4092,7 +4112,9 @@ export function GradesTab({
                                     ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
                                     : src.score === null
                                       ? 'text-slate-300 dark:text-slate-600'
-                                      : 'text-slate-700 dark:text-slate-200'
+                                      : src.score < 50
+                                        ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                        : 'text-black dark:text-slate-100'
                                 }`}
                               >
                                 {src.score !== null ? src.score : src.missingAlert ? 'ناقص' : '—'}
@@ -4104,9 +4126,11 @@ export function GradesTab({
                                 className={`py-1.5 px-0.5 text-center text-[10.5px] font-bold tabular-nums ${
                                   fgEval?.missingAnnual
                                     ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
-                                    : fgEval?.isExempt
-                                      ? 'text-emerald-800 dark:text-emerald-300'
-                                      : 'text-slate-700 dark:text-slate-200'
+                                    : fgEval?.annualEffort !== null &&
+                                        fgEval?.annualEffort !== undefined &&
+                                        fgEval.annualEffort < 50
+                                      ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                      : 'text-black dark:text-slate-100'
                                 }`}
                               >
                                 {fgEval?.annualEffort !== null && fgEval?.annualEffort !== undefined
@@ -4119,7 +4143,11 @@ export function GradesTab({
                                     ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/35'
                                     : fgEval?.missingFinalExam
                                       ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
-                                      : 'text-slate-700 dark:text-slate-200'
+                                      : fgEval?.finalExamScore !== null &&
+                                          fgEval?.finalExamScore !== undefined &&
+                                          fgEval.finalExamScore < 50
+                                        ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                        : 'text-black dark:text-slate-100'
                                 }`}
                               >
                                 {fgEval?.isExempt
@@ -4130,45 +4158,69 @@ export function GradesTab({
                               </td>
                             </>
                           )}
-                          <td className="py-1.5 px-1 text-center">
-                            {isFinalGradeSelected && fgEval?.isLocked && fgEval.computedFinalGrade !== null ? (
-                              <div
-                                title="الدرجة النهائية ثابتة للطالب المعفو (مطابقة للسعي السنوي ولا يمكن تعديلها يدوياً)"
-                                className="inline-flex items-center justify-center gap-0.5 w-12 h-8 rounded-lg border border-emerald-400 bg-emerald-50/85 dark:bg-emerald-950/45 text-emerald-900 dark:text-emerald-200 text-xs font-extrabold tabular-nums select-none"
-                              >
-                                <Lock className="w-2.5 h-2.5 shrink-0 text-emerald-700 dark:text-emerald-300" />
-                                <span>{fgEval.computedFinalGrade}</span>
-                              </div>
-                            ) : (
-                              <input
-                                aria-label={`درجة الطالب ${r.fullName}`}
-                                type="text"
-                                inputMode="decimal"
-                                dir="ltr"
-                                placeholder={
-                                  isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
-                                    ? 'معفو'
-                                    : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
-                                      ? String(fgEval.computedFinalGrade)
-                                      : effortEval?.computedScore !== null && effortEval?.computedScore !== undefined
-                                        ? String(effortEval.computedScore)
-                                        : ''
-                                }
-                                disabled={!canEdit}
-                                value={r.score}
-                                onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                                className={`w-12 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
-                                  isFinalExamSelected && exEval?.isExempt && !exEval.warning
-                                    ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900 dark:text-emerald-200 placeholder:text-emerald-700'
-                                    : !check.valid
-                                      ? 'border-rose-500 text-rose-700 placeholder:text-slate-400/90'
-                                      : hasWarning
-                                        ? 'border-amber-500 text-amber-900 dark:text-amber-200 placeholder:text-slate-400/90'
-                                        : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
+                          {(() => {
+                            const parsedScore = parseNumericScore(r.score);
+                            const isFailingScore = check.valid && parsedScore !== null && parsedScore < 50;
+                            const isLockedFailing = Boolean(
+                              isFinalGradeSelected &&
+                                fgEval?.isLocked &&
+                                fgEval.computedFinalGrade !== null &&
+                                fgEval.computedFinalGrade < 50
+                            );
+                            return (
+                              <td
+                                className={`py-1.5 px-1 text-center ${
+                                  isFailingScore || isLockedFailing
+                                    ? 'bg-red-50/75 dark:bg-red-950/25'
+                                    : ''
                                 }`}
-                              />
-                            )}
-                          </td>
+                              >
+                                {isFinalGradeSelected && fgEval?.isLocked && fgEval.computedFinalGrade !== null ? (
+                                  <div
+                                    title="الدرجة النهائية ثابتة للطالب المعفو (مطابقة للسعي السنوي ولا يمكن تعديلها يدوياً)"
+                                    className={`inline-flex items-center justify-center gap-0.5 w-12 h-8 rounded-lg border text-xs font-extrabold tabular-nums select-none text-black dark:text-slate-100 ${
+                                      isLockedFailing
+                                        ? 'border-red-300 bg-red-50 dark:bg-red-950/40'
+                                        : 'border-emerald-400 bg-emerald-50/85 dark:bg-emerald-950/45'
+                                    }`}
+                                  >
+                                    <Lock className="w-2.5 h-2.5 shrink-0 text-emerald-700 dark:text-emerald-300" />
+                                    <span>{fgEval.computedFinalGrade}</span>
+                                  </div>
+                                ) : (
+                                  <input
+                                    aria-label={`درجة الطالب ${r.fullName}`}
+                                    type="text"
+                                    inputMode="decimal"
+                                    dir="ltr"
+                                    placeholder={
+                                      isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
+                                        ? 'معفو'
+                                        : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
+                                          ? String(fgEval.computedFinalGrade)
+                                          : effortEval?.computedScore !== null && effortEval?.computedScore !== undefined
+                                            ? String(effortEval.computedScore)
+                                            : ''
+                                    }
+                                    disabled={!canEdit}
+                                    value={r.score}
+                                    onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
+                                    className={`w-12 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums placeholder:font-extrabold ${
+                                      !check.valid
+                                        ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700 placeholder:text-slate-400/90'
+                                        : isFailingScore
+                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100 placeholder:text-slate-400/90'
+                                          : isFinalExamSelected && exEval?.isExempt && !exEval.warning
+                                            ? 'border-emerald-400 bg-emerald-50/60 text-black dark:text-slate-100 placeholder:text-emerald-700'
+                                            : hasWarning
+                                              ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100 placeholder:text-slate-400/90'
+                                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
+                                    }`}
+                                  />
+                                )}
+                              </td>
+                            );
+                          })()}
                           <td className="py-1.5 px-1 text-center">
                             <select
                               aria-label={`حالة درجة الطالب ${r.fullName}`}
@@ -4345,7 +4397,9 @@ export function GradesTab({
                                     ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
                                     : src.score === null
                                       ? 'text-slate-300 dark:text-slate-600'
-                                      : 'text-slate-700 dark:text-slate-200'
+                                      : src.score < 50
+                                        ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                        : 'text-black dark:text-slate-100'
                                 }`}
                               >
                                 {src.score !== null ? src.score : src.missingAlert ? 'غير متوفر' : '—'}
@@ -4357,9 +4411,11 @@ export function GradesTab({
                                 className={`py-1.5 px-2 text-center text-xs font-extrabold tabular-nums ${
                                   fgEval?.missingAnnual
                                     ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
-                                    : fgEval?.isExempt
-                                      ? 'text-emerald-800 dark:text-emerald-300'
-                                      : 'text-slate-700 dark:text-slate-200'
+                                    : fgEval?.annualEffort !== null &&
+                                        fgEval?.annualEffort !== undefined &&
+                                        fgEval.annualEffort < 50
+                                      ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                      : 'text-black dark:text-slate-100'
                                 }`}
                               >
                                 {fgEval?.annualEffort !== null && fgEval?.annualEffort !== undefined
@@ -4372,7 +4428,11 @@ export function GradesTab({
                                     ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/35'
                                     : fgEval?.missingFinalExam
                                       ? 'text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/35'
-                                      : 'text-slate-700 dark:text-slate-200'
+                                      : fgEval?.finalExamScore !== null &&
+                                          fgEval?.finalExamScore !== undefined &&
+                                          fgEval.finalExamScore < 50
+                                        ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                        : 'text-black dark:text-slate-100'
                                 }`}
                               >
                                 {fgEval?.isExempt ? (
@@ -4387,63 +4447,87 @@ export function GradesTab({
                               </td>
                             </>
                           )}
-                          <td className="py-1.5 px-2 text-center">
-                            {isFinalGradeSelected && fgEval?.isLocked && fgEval.computedFinalGrade !== null ? (
-                              <div className="inline-flex flex-col items-center">
-                                <div
-                                  title="الدرجة النهائية ثابتة للطالب المعفو (مطابقة للسعي السنوي ولا يمكن تعديلها يدوياً)"
-                                  className="inline-flex items-center justify-center gap-1 w-20 h-8 rounded-lg border border-emerald-400 bg-emerald-50/85 dark:bg-emerald-950/45 text-emerald-900 dark:text-emerald-200 text-xs font-extrabold tabular-nums select-none"
-                                >
-                                  <Lock className="w-3 h-3 shrink-0 text-emerald-700 dark:text-emerald-300" />
-                                  <span>{fgEval.computedFinalGrade}</span>
-                                </div>
-                                <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 leading-none whitespace-nowrap">
-                                  ثابتة (معفو)
-                                </span>
-                              </div>
-                            ) : (
-                              <>
-                                <input
-                                  ref={(el) => {
-                                    scoreInputRefs.current[idx] = el;
-                                  }}
-                                  aria-label={`درجة الطالب ${r.fullName}`}
-                                  type="text"
-                                  inputMode="decimal"
-                                  dir="ltr"
-                                  placeholder={
-                                    isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
-                                      ? 'معفو'
-                                      : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
-                                        ? String(fgEval.computedFinalGrade)
-                                        : effortEval
-                                          ? effortEval.computedScore !== null
-                                            ? String(effortEval.computedScore)
-                                            : ''
-                                          : '—'
-                                  }
-                                  disabled={!canEdit}
-                                  value={r.score}
-                                  onKeyDown={(e) => handleScoreKeyDown(e, idx)}
-                                  onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
-                                  className={`w-20 h-8 px-1.5 text-center text-xs font-extrabold rounded-lg border tabular-nums bg-white dark:bg-slate-900 placeholder:font-extrabold ${
-                                    isFinalExamSelected && exEval?.isExempt && !exEval.warning
-                                      ? 'border-emerald-400 bg-emerald-50/60 text-emerald-900 dark:text-emerald-200 placeholder:text-emerald-700'
-                                      : !check.valid
-                                        ? 'border-rose-500 text-rose-700 placeholder:text-slate-400/90'
-                                        : hasWarning
-                                          ? 'border-amber-500 text-amber-900 dark:text-amber-200 placeholder:text-slate-400/90'
-                                          : 'border-slate-300 dark:border-slate-700 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
-                                  }`}
-                                />
-                                {isFinalExamSelected && exEval?.isExempt && r.score.trim() === '' && (
-                                  <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 leading-none whitespace-nowrap">
-                                    معفو
-                                  </span>
+                          {(() => {
+                            const parsedScore = parseNumericScore(r.score);
+                            const isFailingScore = check.valid && parsedScore !== null && parsedScore < 50;
+                            const isLockedFailing = Boolean(
+                              isFinalGradeSelected &&
+                                fgEval?.isLocked &&
+                                fgEval.computedFinalGrade !== null &&
+                                fgEval.computedFinalGrade < 50
+                            );
+                            return (
+                              <td
+                                className={`py-1.5 px-2 text-center ${
+                                  isFailingScore || isLockedFailing
+                                    ? 'bg-red-50/75 dark:bg-red-950/25'
+                                    : ''
+                                }`}
+                              >
+                                {isFinalGradeSelected && fgEval?.isLocked && fgEval.computedFinalGrade !== null ? (
+                                  <div className="inline-flex flex-col items-center">
+                                    <div
+                                      title="الدرجة النهائية ثابتة للطالب المعفو (مطابقة للسعي السنوي ولا يمكن تعديلها يدوياً)"
+                                      className={`inline-flex items-center justify-center gap-1 w-20 h-8 rounded-lg border text-xs font-extrabold tabular-nums select-none text-black dark:text-slate-100 ${
+                                        isLockedFailing
+                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40'
+                                          : 'border-emerald-400 bg-emerald-50/85 dark:bg-emerald-950/45'
+                                      }`}
+                                    >
+                                      <Lock className="w-3 h-3 shrink-0 text-emerald-700 dark:text-emerald-300" />
+                                      <span>{fgEval.computedFinalGrade}</span>
+                                    </div>
+                                    <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 leading-none whitespace-nowrap">
+                                      ثابتة (معفو)
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <input
+                                      ref={(el) => {
+                                        scoreInputRefs.current[idx] = el;
+                                      }}
+                                      aria-label={`درجة الطالب ${r.fullName}`}
+                                      type="text"
+                                      inputMode="decimal"
+                                      dir="ltr"
+                                      placeholder={
+                                        isFinalExamSelected && exEval?.isExempt && r.score.trim() === ''
+                                          ? 'معفو'
+                                          : isFinalGradeSelected && fgEval?.computedFinalGrade !== null && fgEval?.computedFinalGrade !== undefined
+                                            ? String(fgEval.computedFinalGrade)
+                                            : effortEval
+                                              ? effortEval.computedScore !== null
+                                                ? String(effortEval.computedScore)
+                                                : ''
+                                              : '—'
+                                      }
+                                      disabled={!canEdit}
+                                      value={r.score}
+                                      onKeyDown={(e) => handleScoreKeyDown(e, idx)}
+                                      onChange={(e) => updateRow(r.studentId, { score: e.target.value })}
+                                      className={`w-20 h-8 px-1.5 text-center text-xs font-extrabold rounded-lg border tabular-nums placeholder:font-extrabold ${
+                                        !check.valid
+                                          ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700 placeholder:text-slate-400/90'
+                                          : isFailingScore
+                                            ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100 placeholder:text-slate-400/90'
+                                            : isFinalExamSelected && exEval?.isExempt && !exEval.warning
+                                              ? 'border-emerald-400 bg-emerald-50/60 text-black dark:text-slate-100 placeholder:text-emerald-700'
+                                              : hasWarning
+                                                ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100 placeholder:text-slate-400/90'
+                                                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C] placeholder:text-slate-400/90'
+                                      }`}
+                                    />
+                                    {isFinalExamSelected && exEval?.isExempt && r.score.trim() === '' && (
+                                      <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 leading-none whitespace-nowrap">
+                                        معفو
+                                      </span>
+                                    )}
+                                  </>
                                 )}
-                              </>
-                            )}
-                          </td>
+                              </td>
+                            );
+                          })()}
                           <td className="py-1.5 px-2 text-center">
                             <select
                               aria-label={`حالة درجة الطالب ${r.fullName}`}
@@ -4828,10 +4912,12 @@ export function GradesTab({
                             <td className="px-2 py-2 text-center font-extrabold tabular-nums">
                               {row.annualAverage !== null && row.annualAverage !== undefined ? (
                                 <span
-                                  className={`inline-block px-2 py-0.5 rounded border text-sm font-extrabold ${
-                                    row.annualAverage >= exemptRules.generalMinAvg
-                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                                      : 'bg-slate-100 border-slate-200 text-slate-800'
+                                  className={`inline-block px-2 py-0.5 rounded border text-sm font-extrabold text-black ${
+                                    row.annualAverage < 50
+                                      ? 'bg-red-50 border-red-200'
+                                      : row.annualAverage >= exemptRules.generalMinAvg
+                                        ? 'bg-emerald-50 border-emerald-300'
+                                        : 'bg-slate-100 border-slate-200'
                                   }`}
                                 >
                                   {row.annualAverage}
@@ -4846,11 +4932,13 @@ export function GradesTab({
                               const effortTone =
                                 effortVal === null || effortVal === undefined
                                   ? 'bg-slate-100 border-slate-200 text-slate-500'
-                                  : effortVal >= exemptRules.individualMin
-                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                                    : effortVal >= exemptRules.minSubject
-                                      ? 'bg-sky-50 border-sky-200 text-sky-900'
-                                      : 'bg-slate-100 border-slate-200 text-slate-700';
+                                  : effortVal < 50
+                                    ? 'bg-red-50 border-red-200 text-black'
+                                    : effortVal >= exemptRules.individualMin
+                                      ? 'bg-emerald-50 border-emerald-300 text-black'
+                                      : effortVal >= exemptRules.minSubject
+                                        ? 'bg-sky-50 border-sky-200 text-black'
+                                        : 'bg-slate-100 border-slate-200 text-black';
                               return (
                                 <td key={sub.id} className="px-1.5 py-2 text-center">
                                   <div className="space-y-1">
@@ -5237,8 +5325,8 @@ export function GradesTab({
                             effortVal === null || effortVal === undefined
                               ? 'bg-slate-100 border-slate-200 text-slate-500'
                               : effortVal >= 50
-                                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                                : 'bg-red-50 border-red-300 text-red-800';
+                                ? 'bg-emerald-50 border-emerald-300 text-black'
+                                : 'bg-red-50 border-red-200 text-black';
                           return (
                             <td key={sub.id} className="px-1.5 py-2 text-center">
                               <div className="space-y-1">
