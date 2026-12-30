@@ -56,6 +56,7 @@ export function GradesHubTab({
   subjects,
   exams,
   students = [],
+  settings,
   selectedYearId,
   selectedYear,
   isReadOnlyArchiveYear = false,
@@ -193,6 +194,7 @@ export function GradesHubTab({
           subjects={subjects}
           exams={exams}
           students={students}
+          settings={settings}
           selectedYearId={selectedYearId}
           selectedYear={selectedYear}
           canEdit={canEditGrades}

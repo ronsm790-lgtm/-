@@ -373,3 +373,242 @@ export function buildExemptionRegisterRows(params: {
     individualOnlyCount,
   };
 }
+
+export const MINISTERIAL_QUAL_EXAM_ID = '__ministerial_qual__';
+
+export interface FinalExamExemptionEval {
+  annualEffort: number | null;
+  isGeneralExempt: boolean;
+  isIndividualExempt: boolean;
+  isExempt: boolean;
+  reason: 'general' | 'individual' | null;
+  label: 'معفو' | '';
+  detail: string | null;
+  warning: {
+    kind: 'missing_annual' | 'score_on_exempt';
+    message: string;
+  } | null;
+}
+
+/**
+ * Evaluates a student's exemption state on the "الامتحان النهائي" sheet for non-ministerial
+ * classes (4th & 5th grades) using the student's annual effort scores.
+ * - If annual effort >= individualMin (default 90) or student earns general exemption,
+ *   the student is marked "معفو" (still allowing explicit principal override/editing).
+ * - Raises non-blocking warnings when annual effort is missing or when a numeric score is
+ *   entered for an exempt student.
+ */
+export function resolveFinalExamExemptionEval(params: {
+  isMinisterial: boolean;
+  subjectId: number;
+  classSubjects: Subject[];
+  annualEffortBySubjectId: Map<number, number>;
+  rules: IraqiExemptionRuleConfig;
+  enteredExamScore: number | null;
+}): FinalExamExemptionEval {
+  const {
+    isMinisterial,
+    subjectId,
+    classSubjects,
+    annualEffortBySubjectId,
+    rules,
+    enteredExamScore,
+  } = params;
+
+  if (isMinisterial) {
+    return {
+      annualEffort: null,
+      isGeneralExempt: false,
+      isIndividualExempt: false,
+      isExempt: false,
+      reason: null,
+      label: '',
+      detail: null,
+      warning: null,
+    };
+  }
+
+  const rawAnnual = annualEffortBySubjectId.get(subjectId);
+  const annualEffort =
+    typeof rawAnnual === 'number' && Number.isFinite(rawAnnual)
+      ? roundIraqiHalfUp(rawAnnual)
+      : null;
+
+  const evalRes = evaluateIraqiExemptions({
+    isMinisterial: false,
+    subjects: classSubjects,
+    annualEffortBySubjectId,
+    rules,
+  });
+
+  const isGeneralExempt = evalRes.overallDecision === 'exempt';
+  const subjectEval = evalRes.subjectDecisions.find((d) => d.subjectId === subjectId);
+  const isIndividualExempt = !isGeneralExempt && subjectEval?.decision === 'exempt';
+  const isExempt = isGeneralExempt || isIndividualExempt;
+  const reason: 'general' | 'individual' | null = isGeneralExempt
+    ? 'general'
+    : isIndividualExempt
+      ? 'individual'
+      : null;
+
+  const hasEnteredScore =
+    typeof enteredExamScore === 'number' && Number.isFinite(enteredExamScore);
+
+  let warning: FinalExamExemptionEval['warning'] = null;
+  if (isExempt && hasEnteredScore) {
+    warning = {
+      kind: 'score_on_exempt',
+      message: isGeneralExempt
+        ? `تنبيه: الطالب حاصل على إعفاء عام — تم إدخال درجة (${roundIraqiHalfUp(enteredExamScore)}) يدوياً.`
+        : `تنبيه: الطالب معفو فردياً (سعي ${annualEffort} ≥ ${rules.individualMin}) — تم إدخال درجة (${roundIraqiHalfUp(enteredExamScore)}) يدوياً.`,
+    };
+  } else if (annualEffort === null) {
+    warning = {
+      kind: 'missing_annual',
+      message: hasEnteredScore
+        ? 'تنبيه: درجة السعي السنوي غير متوفرة للتحقق من الإعفاء.'
+        : 'تنبيه: السعي السنوي غير مدخل.',
+    };
+  }
+
+  return {
+    annualEffort,
+    isGeneralExempt,
+    isIndividualExempt,
+    isExempt,
+    reason,
+    label: isExempt ? 'معفو' : '',
+    detail: isGeneralExempt
+      ? 'إعفاء عام'
+      : isIndividualExempt
+        ? `إعفاء فردي (${annualEffort} ≥ ${rules.individualMin})`
+        : null,
+    warning,
+  };
+}
+
+export interface QualificationRegisterRow {
+  studentId: number;
+  fullName: string;
+  sectionName: string;
+  subjectCellById: Record<number, 'مؤهل' | 'غير مؤهل' | ''>;
+  overallLabel: 'مؤهل' | 'غير مؤهل' | '';
+  isOverallQualified: boolean;
+  isIncomplete: boolean;
+  bonusUsed: number;
+  rawFailingCount: number;
+  remainingFailingCount: number;
+}
+
+export interface QualificationRegisterSummary {
+  rows: QualificationRegisterRow[];
+  totalStudents: number;
+  qualifiedCount: number;
+  notQualifiedCount: number;
+  incompleteCount: number;
+}
+
+/**
+ * Builds the read-only A4 qualification register rows for Sixth Grade Ministerial classes
+ * using approved Iraqi qualification rules (maxFailSubjects + decisionBonus), optionally
+ * honoring explicit manual qualification overrides.
+ */
+export function buildQualificationRegisterRows(params: {
+  isMinisterial: boolean;
+  students: Array<{ id: number; fullName: string; sectionName: string }>;
+  subjects: Subject[];
+  annualEffortByStudentId: Map<number, Map<number, number>>;
+  manualSubjectDecisionsByStudentId?: Map<number, Map<number, 'qualified' | 'not_qualified'>>;
+  manualOverallByStudentId?: Map<number, 'qualified' | 'not_qualified'>;
+  maxFailSubjects: number;
+  decisionBonus: number;
+}): QualificationRegisterSummary {
+  const {
+    isMinisterial,
+    students,
+    subjects,
+    annualEffortByStudentId,
+    manualSubjectDecisionsByStudentId,
+    manualOverallByStudentId,
+    maxFailSubjects,
+    decisionBonus,
+  } = params;
+
+  if (!isMinisterial || students.length === 0 || subjects.length === 0) {
+    return {
+      rows: [],
+      totalStudents: 0,
+      qualifiedCount: 0,
+      notQualifiedCount: 0,
+      incompleteCount: 0,
+    };
+  }
+
+  const rows: QualificationRegisterRow[] = [];
+  let qualifiedCount = 0;
+  let notQualifiedCount = 0;
+  let incompleteCount = 0;
+
+  for (const stu of students) {
+    const effortsMap = annualEffortByStudentId.get(stu.id) ?? new Map<number, number>();
+    const manualSubjMap = manualSubjectDecisionsByStudentId?.get(stu.id);
+    const manualOverall = manualOverallByStudentId?.get(stu.id);
+
+    const evalRes = evaluateIraqiGrade6Qualification({
+      subjects,
+      annualEffortBySubjectId: effortsMap,
+      maxFailSubjects,
+      decisionBonus,
+    });
+
+    const subjectCellById: Record<number, 'مؤهل' | 'غير مؤهل' | ''> = {};
+    for (const sub of subjects) {
+      const manualDec = manualSubjMap?.get(sub.id);
+      if (manualDec === 'qualified') {
+        subjectCellById[sub.id] = 'مؤهل';
+      } else if (manualDec === 'not_qualified') {
+        subjectCellById[sub.id] = 'غير مؤهل';
+      } else {
+        const subEval = evalRes.subjectDecisions.find((d) => d.subjectId === sub.id);
+        if (subEval?.decision === 'qualified') subjectCellById[sub.id] = 'مؤهل';
+        else if (subEval?.decision === 'not_qualified') subjectCellById[sub.id] = 'غير مؤهل';
+        else subjectCellById[sub.id] = '';
+      }
+    }
+
+    const effectiveOverall = manualOverall ?? evalRes.overallDecision;
+    const overallLabel: 'مؤهل' | 'غير مؤهل' | '' =
+      effectiveOverall === 'qualified'
+        ? 'مؤهل'
+        : effectiveOverall === 'not_qualified'
+          ? 'غير مؤهل'
+          : '';
+    const isOverallQualified = overallLabel === 'مؤهل';
+    const isIncomplete = overallLabel === '';
+
+    if (overallLabel === 'مؤهل') qualifiedCount += 1;
+    else if (overallLabel === 'غير مؤهل') notQualifiedCount += 1;
+    else incompleteCount += 1;
+
+    rows.push({
+      studentId: stu.id,
+      fullName: stu.fullName,
+      sectionName: stu.sectionName,
+      subjectCellById,
+      overallLabel,
+      isOverallQualified,
+      isIncomplete,
+      bonusUsed: evalRes.bonusUsed,
+      rawFailingCount: evalRes.rawFailingCount,
+      remainingFailingCount: evalRes.remainingFailingCount,
+    });
+  }
+
+  return {
+    rows,
+    totalStudents: rows.length,
+    qualifiedCount,
+    notQualifiedCount,
+    incompleteCount,
+  };
+}

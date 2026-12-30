@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildExemptionRegisterRows,
+  buildQualificationRegisterRows,
   computeAdminEffortEvaluation,
   getAdminEffortTargetKey,
   resolveAdminAnnualOutcome,
   resolveAdminEffortExamKind,
+  resolveFinalExamExemptionEval,
 } from './adminEffortRules.ts';
 import type { Subject } from '../types/school.ts';
 
@@ -297,4 +299,148 @@ test('buildExemptionRegisterRows filters to exempt students only and keeps non-e
     rules,
   });
   assert.equal(ministerial.rows.length, 0);
+});
+
+test('resolveFinalExamExemptionEval marks >=90 as معفو, warns on manual score or missing annual effort', () => {
+  const subjects = [makeSubject(1, 'رياضيات'), makeSubject(2, 'فيزياء')];
+  const rules = { generalMinAvg: 75, minSubject: 75, individualMin: 90 };
+
+  // Individual exempt (>=90) with no manual exam score
+  const indiv = resolveFinalExamExemptionEval({
+    isMinisterial: false,
+    subjectId: 1,
+    classSubjects: subjects,
+    annualEffortBySubjectId: new Map([
+      [1, 90],
+      [2, 65],
+    ]),
+    rules,
+    enteredExamScore: null,
+  });
+  assert.equal(indiv.isExempt, true);
+  assert.equal(indiv.isIndividualExempt, true);
+  assert.equal(indiv.isGeneralExempt, false);
+  assert.equal(indiv.label, 'معفو');
+  assert.equal(indiv.warning, null);
+
+  // Exempt student with manual score entered -> warns clearly
+  const manualOnExempt = resolveFinalExamExemptionEval({
+    isMinisterial: false,
+    subjectId: 1,
+    classSubjects: subjects,
+    annualEffortBySubjectId: new Map([
+      [1, 94],
+      [2, 60],
+    ]),
+    rules,
+    enteredExamScore: 88,
+  });
+  assert.equal(manualOnExempt.isExempt, true);
+  assert.ok(manualOnExempt.warning);
+  assert.equal(manualOnExempt.warning.kind, 'score_on_exempt');
+
+  // General exempt (avg 80, all >=75)
+  const general = resolveFinalExamExemptionEval({
+    isMinisterial: false,
+    subjectId: 2,
+    classSubjects: subjects,
+    annualEffortBySubjectId: new Map([
+      [1, 82],
+      [2, 78],
+    ]),
+    rules,
+    enteredExamScore: null,
+  });
+  assert.equal(general.isExempt, true);
+  assert.equal(general.isGeneralExempt, true);
+  assert.equal(general.label, 'معفو');
+
+  // Missing annual effort warns
+  const missing = resolveFinalExamExemptionEval({
+    isMinisterial: false,
+    subjectId: 1,
+    classSubjects: subjects,
+    annualEffortBySubjectId: new Map(),
+    rules,
+    enteredExamScore: 70,
+  });
+  assert.equal(missing.isExempt, false);
+  assert.ok(missing.warning);
+  assert.equal(missing.warning.kind, 'missing_annual');
+});
+
+test('buildQualificationRegisterRows computes Grade 6 ministerial qualification per subject and overall', () => {
+  const subjects = [
+    makeSubject(1, 'رياضيات'),
+    makeSubject(2, 'فيزياء'),
+    makeSubject(3, 'كيمياء'),
+  ];
+  const students = [
+    { id: 1, fullName: 'طالب مؤهل', sectionName: 'أ' },
+    { id: 2, fullName: 'طالب غير مؤهل', sectionName: 'أ' },
+    { id: 3, fullName: 'طالب غير مكتمل', sectionName: 'ب' },
+  ];
+  const efforts = new Map<number, Map<number, number>>([
+    // 1 failing subject (45), bonus 10 lifts it -> remaining 0 <= 1 -> مؤهل
+    [
+      1,
+      new Map([
+        [1, 70],
+        [2, 45],
+        [3, 80],
+      ]),
+    ],
+    // 3 failing subjects with large deficits -> remaining 3 > 1 -> غير مؤهل
+    [
+      2,
+      new Map([
+        [1, 30],
+        [2, 32],
+        [3, 35],
+      ]),
+    ],
+    // Missing chemistry -> incomplete overall, qualified in math
+    [
+      3,
+      new Map([
+        [1, 60],
+        [2, 40],
+      ]),
+    ],
+  ]);
+
+  const register = buildQualificationRegisterRows({
+    isMinisterial: true,
+    students,
+    subjects,
+    annualEffortByStudentId: efforts,
+    maxFailSubjects: 1,
+    decisionBonus: 10,
+  });
+
+  assert.equal(register.totalStudents, 3);
+  assert.equal(register.qualifiedCount, 1);
+  assert.equal(register.notQualifiedCount, 1);
+  assert.equal(register.incompleteCount, 1);
+
+  assert.equal(register.rows[0].overallLabel, 'مؤهل');
+  assert.equal(register.rows[0].subjectCellById[1], 'مؤهل');
+  assert.equal(register.rows[0].subjectCellById[2], 'غير مؤهل');
+  assert.equal(register.rows[0].subjectCellById[3], 'مؤهل');
+
+  assert.equal(register.rows[1].overallLabel, 'غير مؤهل');
+  assert.equal(register.rows[2].overallLabel, '');
+  assert.equal(register.rows[2].subjectCellById[1], 'مؤهل');
+  assert.equal(register.rows[2].subjectCellById[3], '');
+
+  // Non-ministerial returns empty register
+  const nonMin = buildQualificationRegisterRows({
+    isMinisterial: false,
+    students,
+    subjects,
+    annualEffortByStudentId: efforts,
+    maxFailSubjects: 3,
+    decisionBonus: 10,
+  });
+  assert.equal(nonMin.rows.length, 0);
 });
