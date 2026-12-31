@@ -54,6 +54,7 @@ import {
   buildAdvisoryGradeWarning,
   buildEffortCalcNotes,
   buildMonthlyMergedNotes,
+  canEditMonthlyMergedFinalScore,
   checkMonthlyNeedsReview,
   computeMergedMonthlyAverage,
   computeTermEffortRow,
@@ -319,7 +320,7 @@ export function TeacherGradesWorkspace({
   const [autoSaveState, setAutoSaveState] = useState<AutoSaveVisualState>('idle');
   const [autoSaveMessage, setAutoSaveMessage] = useState<string>('');
   const [feedback, setFeedback] = useState<{
-    type: 'success' | 'error' | 'info';
+    type: 'success' | 'error' | 'warning' | 'info';
     message: string;
   } | null>(null);
 
@@ -869,6 +870,11 @@ export function TeacherGradesWorkspace({
     );
   }, [searchQuery, viewRows]);
 
+  const warningRows = useMemo(
+    () => viewRows.filter((v) => v.advisoryWarning !== null),
+    [viewRows]
+  );
+
   const counts = useMemo(() => {
     let recordedCount = 0;
     let published = 0;
@@ -1030,19 +1036,8 @@ export function TeacherGradesWorkspace({
                   notes: v.edit.cleanNotes,
                 });
               }
-            } else if (effParsedFinal !== null) {
-              entriesToSave.push({
-                studentId: v.row.studentId,
-                fullName: v.row.fullName,
-                inquiryCode: v.row.inquiryCode,
-                score: effParsedFinal,
-                rawInputSaved: effRawInput,
-                finalInputSaved: effFinalInput,
-                cleanNotesSaved: v.edit.cleanNotes,
-                status: targetStatus,
-                notes: v.edit.cleanNotes,
-              });
             } else {
+              // Never save a merged final score if either exam or daily evaluation is missing
               entriesToSave.push({
                 studentId: v.row.studentId,
                 fullName: v.row.fullName,
@@ -1352,7 +1347,43 @@ export function TeacherGradesWorkspace({
       pendingCalculatedScore: null,
       calcAppliedLocally: false,
     };
-    const nextEntry: EditableRowState = { ...prevCurr, ...patch, dirty: true };
+
+    const rowView = viewRowsRef.current.find((r) => r.row.studentId === studentId);
+    const nextRawStr = patch.rawInput !== undefined ? patch.rawInput : prevCurr.rawInput;
+    const rawChk = validateScoreInput(nextRawStr, maxScore);
+    const nextParsedRaw =
+      nextRawStr.trim() !== '' && rawChk.valid && rawChk.score !== null ? rawChk.score : null;
+    const dailyScaledForRow = rowView?.dailyScaled ?? null;
+    const hasBothInputs = canEditMonthlyMergedFinalScore(nextParsedRaw, dailyScaledForRow);
+
+    if (
+      workType === 'monthly' &&
+      monthlyMode === 'average_with_daily' &&
+      patch.finalInput !== undefined &&
+      patch.finalInput.trim() !== '' &&
+      !hasBothInputs
+    ) {
+      setFeedback({
+        type: 'warning',
+        message: `لا يمكن كتابة الدرجة النهائية للطالب ${rowView?.row.fullName || ''} إلا بعد توفر درجتي الامتحان والتقييم اليومي معاً.`,
+      });
+      return;
+    }
+
+    const sanitizedPatch: Partial<EditableRowState> = { ...patch };
+    if (
+      workType === 'monthly' &&
+      monthlyMode === 'average_with_daily' &&
+      patch.rawInput !== undefined &&
+      !hasBothInputs &&
+      prevCurr.finalInput.trim() !== ''
+    ) {
+      sanitizedPatch.finalInput = '';
+      sanitizedPatch.calcAppliedLocally = false;
+      sanitizedPatch.pendingCalculatedScore = null;
+    }
+
+    const nextEntry: EditableRowState = { ...prevCurr, ...sanitizedPatch, dirty: true };
     // Persist locally immediately (synchronous, zero latency, survives app close/logout)
     if (draftStorageKeyRef.current) {
       writeLocalDraftEntry(draftStorageKeyRef.current, studentId, {
@@ -1802,7 +1833,9 @@ export function TeacherGradesWorkspace({
         >
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
           <span>
-            تنبيه إرشادي: يوجد {counts.warnings} طالب بحاجة لمراجعة (نقص شهر أو اختلاف حسابي) — يمكنك المتابعة والحفظ بحرية دون تغيير تلقائي.
+            {warningRows.length === 1
+              ? `${warningRows[0].row.fullName}: ${warningRows[0].advisoryWarning!.message}`
+              : `تنبيه إرشادي: يوجد ${counts.warnings} طالب بحاجة لمراجعة (نقص درجة أو اختلاف حسابي) — راجع التنبيهات بجانب أسماء الطلبة.`}
           </span>
         </div>
       )}
@@ -1819,17 +1852,21 @@ export function TeacherGradesWorkspace({
       {/* Feedback Banner */}
       {feedback && (
         <div
-          role={feedback.type === 'error' ? 'alert' : 'status'}
+          role={feedback.type === 'error' || feedback.type === 'warning' ? 'alert' : 'status'}
           className={`rounded-xl border px-3 py-2 flex items-center gap-2 text-xs font-bold ${
             feedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-200'
               : feedback.type === 'error'
                 ? 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200'
-                : 'bg-blue-50 border-blue-200 text-blue-800 dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-200'
+                : feedback.type === 'warning'
+                  ? 'bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-950/40 dark:border-amber-700 dark:text-amber-200'
+                  : 'bg-blue-50 border-blue-200 text-blue-800 dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-200'
           }`}
         >
           {feedback.type === 'success' ? (
             <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : feedback.type === 'warning' ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
           ) : (
             <AlertCircle className="w-4 h-4 shrink-0" />
           )}
@@ -2126,6 +2163,13 @@ export function TeacherGradesWorkspace({
                             const isDailyFail = v.dailyScaled !== null && v.dailyScaled < 50;
                             const isFinalFail =
                               v.finalCheck.valid && v.parsedFinal !== null && v.parsedFinal < 50;
+                            const hasBothInputs = canEditMonthlyMergedFinalScore(
+                              v.parsedRaw,
+                              v.dailyScaled
+                            );
+                            const canEditFinal = canEdit && hasBothInputs;
+                            const hasStaleFinal =
+                              !hasBothInputs && (v.edit.finalInput ?? '').trim() !== '';
                             return (
                               <>
                                 <td className="py-1.5 px-1 sm:px-2 text-center">
@@ -2165,34 +2209,95 @@ export function TeacherGradesWorkspace({
                                   )}
                                 </td>
                                 <td className="py-1.5 px-1 sm:px-2 text-center">
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    dir="ltr"
-                                    aria-label={`الدرجة النهائية للطالب ${v.row.fullName}`}
-                                    placeholder={
-                                      v.computedAvg !== null ? String(v.computedAvg) : ''
+                                  <div
+                                    onClick={() => {
+                                      if (canEdit && !hasBothInputs) {
+                                        setFeedback({
+                                          type: 'warning',
+                                          message: `لا يمكن كتابة الدرجة النهائية للطالب ${v.row.fullName} إلا بعد توفر درجتي الامتحان والتقييم اليومي معاً.`,
+                                        });
+                                      }
+                                    }}
+                                    title={
+                                      !hasBothInputs
+                                        ? 'لا يمكن كتابة الدرجة النهائية إلا بعد توفر درجتي الامتحان والتقييم اليومي معاً'
+                                        : undefined
                                     }
-                                    disabled={!canEdit}
-                                    value={v.edit.finalInput}
-                                    onChange={(e) =>
-                                      patchEdit(v.row.studentId, {
-                                        finalInput: e.target.value,
-                                        calcAppliedLocally: false,
-                                      })
-                                    }
-                                    className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums placeholder:font-semibold placeholder:text-slate-400/90 dark:placeholder:text-slate-500 ${
-                                      !v.finalCheck.valid
-                                        ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
-                                        : isFinalFail
-                                          ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20 text-black dark:text-slate-100'
-                                          : v.advisoryWarning?.kind === 'monthly_merge_mismatch'
-                                            ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
-                                            : v.edit.calcAppliedLocally
-                                              ? 'border-[#1E4E8C] bg-blue-50/50 text-black dark:bg-blue-950/40 dark:text-slate-100'
-                                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C]'
-                                    }`}
-                                  />
+                                    className="inline-flex flex-col items-center gap-0.5"
+                                  >
+                                    <input
+                                      type="text"
+                                      inputMode={canEditFinal ? 'decimal' : 'none'}
+                                      dir="ltr"
+                                      aria-label={`الدرجة النهائية للطالب ${v.row.fullName}`}
+                                      placeholder={
+                                        hasBothInputs && v.computedAvg !== null
+                                          ? String(v.computedAvg)
+                                          : '—'
+                                      }
+                                      disabled={!canEditFinal}
+                                      value={v.edit.finalInput}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.value;
+                                        patchEdit(v.row.studentId, {
+                                          finalInput: nextVal,
+                                          calcAppliedLocally: false,
+                                        });
+                                        const nextChk = validateScoreInput(nextVal, maxScore);
+                                        if (
+                                          nextVal.trim() !== '' &&
+                                          nextChk.valid &&
+                                          nextChk.score !== null &&
+                                          v.computedAvg !== null
+                                        ) {
+                                          const enteredR = roundIraqiHalfUp(nextChk.score);
+                                          if (enteredR !== v.computedAvg) {
+                                            setFeedback({
+                                              type: 'warning',
+                                              message: `تنبيه للطالب ${v.row.fullName}: حاصل جمع وقسمة الدرجتين (${fmtNum(v.parsedRaw)} و ${fmtNum(v.dailyScaled)}) هو ${v.computedAvg} وليس ${enteredR}.`,
+                                            });
+                                          } else {
+                                            setFeedback((prev) =>
+                                              prev?.type === 'warning' ? null : prev
+                                            );
+                                          }
+                                        } else if (nextVal.trim() === '') {
+                                          setFeedback((prev) =>
+                                            prev?.type === 'warning' ? null : prev
+                                          );
+                                        }
+                                      }}
+                                      className={`w-12 sm:w-16 h-8 px-1 text-center text-xs font-extrabold rounded-lg border tabular-nums placeholder:font-semibold placeholder:text-slate-400/90 dark:placeholder:text-slate-500 ${
+                                        !hasBothInputs
+                                          ? 'border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-800/60 text-slate-400 cursor-not-allowed pointer-events-none'
+                                          : !v.finalCheck.valid
+                                            ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
+                                            : v.advisoryWarning?.kind === 'monthly_merge_mismatch'
+                                              ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/35 text-black dark:text-slate-100'
+                                              : isFinalFail
+                                                ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20 text-black dark:text-slate-100'
+                                                : v.edit.calcAppliedLocally
+                                                  ? 'border-[#1E4E8C] bg-blue-50/50 text-black dark:bg-blue-950/40 dark:text-slate-100'
+                                                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C]'
+                                      }`}
+                                    />
+                                    {hasStaleFinal && canEdit && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          patchEdit(v.row.studentId, {
+                                            finalInput: '',
+                                            calcAppliedLocally: false,
+                                            pendingCalculatedScore: null,
+                                          });
+                                        }}
+                                        className="text-[9.5px] font-bold text-rose-700 hover:text-rose-900 underline cursor-pointer leading-none"
+                                      >
+                                        إلغاء القيمة
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                               </>
                             );

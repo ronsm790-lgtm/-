@@ -257,6 +257,24 @@ export function computeMergedMonthlyAverage(
 }
 
 /**
+ * Returns true only when BOTH monthly exam score and daily evaluation score
+ * are present so a merged monthly final grade may be entered or calculated.
+ */
+export function canEditMonthlyMergedFinalScore(
+  examScore: number | null | undefined,
+  dailyScoreScaled: number | null | undefined
+): boolean {
+  return (
+    examScore !== null &&
+    examScore !== undefined &&
+    Number.isFinite(examScore) &&
+    dailyScoreScaled !== null &&
+    dailyScoreScaled !== undefined &&
+    Number.isFinite(dailyScoreScaled)
+  );
+}
+
+/**
  * Computes optional monthly final grade combining Daily Evaluation and Monthly Exam Score.
  *
  * Rules:
@@ -510,7 +528,8 @@ export interface AdvisoryGradeWarning {
     | 'manual_effort_mismatch'
     | 'missing_effort_source'
     | 'monthly_affects_effort'
-    | 'monthly_merge_mismatch';
+    | 'monthly_merge_mismatch'
+    | 'missing_monthly_merge_source';
   expectedScore: number | null;
   actualScore: number;
   difference: number | null;
@@ -606,6 +625,30 @@ export function buildAdvisoryGradeWarning(params: {
 
     if (
       params.monthlyMode === 'average_with_daily' &&
+      params.finalScoreEntered !== null &&
+      params.finalScoreEntered !== undefined &&
+      Number.isFinite(params.finalScoreEntered) &&
+      !canEditMonthlyMergedFinalScore(params.enteredScore, params.dailyScaledScore)
+    ) {
+      const hasExam = params.enteredScore !== null && params.enteredScore !== undefined && Number.isFinite(params.enteredScore);
+      const hasDaily = params.dailyScaledScore !== null && params.dailyScaledScore !== undefined && Number.isFinite(params.dailyScaledScore);
+      const missingText =
+        !hasExam && !hasDaily
+          ? 'درجتا الامتحان والتقييم اليومي غير متوفرتين.'
+          : !hasExam
+            ? 'درجة الامتحان غير متوفرة.'
+            : 'درجة التقييم اليومي غير متوفرة.';
+      return {
+        kind: 'missing_monthly_merge_source',
+        expectedScore: null,
+        actualScore: roundIraqiHalfUp(params.finalScoreEntered),
+        difference: null,
+        message: `تنبيه: لا يمكن اعتماد الدرجة النهائية لأن ${missingText}`,
+      };
+    }
+
+    if (
+      params.monthlyMode === 'average_with_daily' &&
       expectedMerged !== null &&
       actualFinalToCheck !== null &&
       Number.isFinite(actualFinalToCheck)
@@ -613,13 +656,12 @@ export function buildAdvisoryGradeWarning(params: {
       const actualR = roundIraqiHalfUp(actualFinalToCheck);
       if (actualR !== expectedMerged) {
         const diff = Math.round((actualR - expectedMerged) * 10) / 10;
-        const sign = diff > 0 ? `+${diff}` : String(diff);
         return {
           kind: 'monthly_merge_mismatch',
           expectedScore: expectedMerged,
           actualScore: actualR,
           difference: diff,
-          message: `الدرجة النهائية (${actualR}) تختلف عن ناتج الدمج المتوقع (${expectedMerged}) من الامتحان (${fmtMetaNum(params.enteredScore!)}) واليومي (${fmtMetaNum(params.dailyScaledScore!)}) — فرق ${sign}.`,
+          message: `تنبيه: حاصل جمع وقسمة الدرجتين (${fmtMetaNum(params.enteredScore!)} و ${fmtMetaNum(params.dailyScaledScore!)}) هو ${expectedMerged} وليس ${actualR}.`,
         };
       }
     }
