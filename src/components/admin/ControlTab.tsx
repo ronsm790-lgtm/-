@@ -1307,7 +1307,7 @@ export function ControlTab({
                               missing
                                 ? 'bg-red-100/70 dark:bg-red-950/50'
                                 : cell.score < 50
-                                  ? 'bg-red-50 dark:bg-red-950/35'
+                                  ? 'bg-[#FFF6F6] dark:bg-red-950/20'
                                   : ''
                             }`}
                           >
@@ -1386,7 +1386,7 @@ export function ControlTab({
                           }
                           const isFail = cell.score < 50;
                           const cellTone = isFail
-                            ? 'bg-red-50 dark:bg-red-950/35'
+                            ? 'bg-[#FFF6F6] dark:bg-red-950/20'
                             : cell.status === 'published'
                               ? 'bg-emerald-50/55 dark:bg-emerald-950/25'
                               : cell.status === 'ready'

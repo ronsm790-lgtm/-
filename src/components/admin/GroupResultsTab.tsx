@@ -1030,7 +1030,7 @@ export function GroupResultsTab({
                                         <td
                                           key={sub.id}
                                           className={`border border-black text-center align-middle tabular-nums px-0.5 py-0 ${
-                                            isFailing ? 'bg-[#FEE2E2]' : ''
+                                            isFailing ? 'bg-[#FFF4F4]' : ''
                                           }`}
                                         >
                                           {score === null ? (

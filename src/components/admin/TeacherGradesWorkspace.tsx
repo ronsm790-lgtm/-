@@ -2066,11 +2066,7 @@ export function TeacherGradesWorkspace({
                             const isRawFail =
                               v.scoreCheck.valid && v.parsedRaw !== null && v.parsedRaw < 50;
                             return (
-                              <td
-                                className={`py-1.5 px-2 text-center ${
-                                  isRawFail ? 'bg-red-50/75 dark:bg-red-950/25' : ''
-                                }`}
-                              >
+                              <td className="py-1.5 px-2 text-center">
                                 <input
                                   type="text"
                                   inputMode="decimal"
@@ -2088,7 +2084,7 @@ export function TeacherGradesWorkspace({
                                     !v.scoreCheck.valid
                                       ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
                                       : isRawFail
-                                        ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100'
+                                        ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20 text-black dark:text-slate-100'
                                         : v.advisoryWarning
                                           ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
                                           : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C]'
@@ -2132,11 +2128,7 @@ export function TeacherGradesWorkspace({
                               v.finalCheck.valid && v.parsedFinal !== null && v.parsedFinal < 50;
                             return (
                               <>
-                                <td
-                                  className={`py-1.5 px-1 sm:px-2 text-center ${
-                                    isRawFail ? 'bg-red-50/75 dark:bg-red-950/25' : ''
-                                  }`}
-                                >
+                                <td className="py-1.5 px-1 sm:px-2 text-center">
                                   <input
                                     type="text"
                                     inputMode="decimal"
@@ -2154,7 +2146,7 @@ export function TeacherGradesWorkspace({
                                       !v.scoreCheck.valid
                                         ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
                                         : isRawFail
-                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100'
+                                          ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20 text-black dark:text-slate-100'
                                           : v.advisoryWarning
                                             ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
                                             : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-black dark:text-slate-100 focus:border-[#1E4E8C]'
@@ -2163,7 +2155,7 @@ export function TeacherGradesWorkspace({
                                 </td>
                                 <td
                                   className={`py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px] font-bold text-black dark:text-slate-100 ${
-                                    isDailyFail ? 'bg-red-50 dark:bg-red-950/35' : ''
+                                    isDailyFail ? 'bg-[#FFF6F6] dark:bg-red-950/20' : ''
                                   }`}
                                 >
                                   {v.dailyScaled === null ? (
@@ -2172,11 +2164,7 @@ export function TeacherGradesWorkspace({
                                     fmtNum(v.dailyScaled)
                                   )}
                                 </td>
-                                <td
-                                  className={`py-1.5 px-1 sm:px-2 text-center ${
-                                    isFinalFail ? 'bg-red-50/75 dark:bg-red-950/25' : ''
-                                  }`}
-                                >
+                                <td className="py-1.5 px-1 sm:px-2 text-center">
                                   <input
                                     type="text"
                                     inputMode="decimal"
@@ -2197,7 +2185,7 @@ export function TeacherGradesWorkspace({
                                       !v.finalCheck.valid
                                         ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
                                         : isFinalFail
-                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100'
+                                          ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20 text-black dark:text-slate-100'
                                           : v.advisoryWarning?.kind === 'monthly_merge_mismatch'
                                             ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
                                             : v.edit.calcAppliedLocally
@@ -2235,7 +2223,7 @@ export function TeacherGradesWorkspace({
                               <>
                                 <td
                                   className={`py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px] ${
-                                    isM1Fail ? 'bg-red-50 dark:bg-red-950/35' : ''
+                                    isM1Fail ? 'bg-[#FFF6F6] dark:bg-red-950/20' : ''
                                   }`}
                                 >
                                   {hasM1 ? (
@@ -2255,7 +2243,7 @@ export function TeacherGradesWorkspace({
                                 </td>
                                 <td
                                   className={`py-1.5 px-1 sm:px-2 text-center font-mono text-[11px] sm:text-[11.5px] ${
-                                    isM2Fail ? 'bg-red-50 dark:bg-red-950/35' : ''
+                                    isM2Fail ? 'bg-[#FFF6F6] dark:bg-red-950/20' : ''
                                   }`}
                                 >
                                   {hasM2 ? (
@@ -2273,11 +2261,7 @@ export function TeacherGradesWorkspace({
                                     <span className="text-slate-400">—</span>
                                   )}
                                 </td>
-                                <td
-                                  className={`py-1.5 px-1 sm:px-2 text-center ${
-                                    isEffortFail ? 'bg-red-50/75 dark:bg-red-950/25' : ''
-                                  }`}
-                                >
+                                <td className="py-1.5 px-1 sm:px-2 text-center">
                                   <input
                                     type="text"
                                     inputMode="decimal"
@@ -2301,7 +2285,7 @@ export function TeacherGradesWorkspace({
                                       !v.scoreCheck.valid
                                         ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700'
                                         : isEffortFail
-                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100'
+                                          ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20 text-black dark:text-slate-100'
                                           : v.advisoryWarning
                                             ? 'border-amber-500 bg-white dark:bg-slate-900 text-black dark:text-slate-100'
                                             : v.edit.calcAppliedLocally

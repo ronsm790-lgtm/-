@@ -1570,7 +1570,7 @@ export function StudentsTab({
                       <td className="px-3 py-2 text-center">{r.subjectName}</td>
                       <td
                         className={`px-3 py-2 text-center text-base font-extrabold tabular-nums text-black ${
-                          r.score !== null && r.score < 50 ? 'bg-red-50' : ''
+                          r.score !== null && r.score < 50 ? 'bg-[#FFF6F6]' : ''
                         }`}
                       >
                         {r.score ?? '—'}

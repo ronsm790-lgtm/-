@@ -70,41 +70,28 @@ export function SubSectionHubGrid<T extends string>({
       <div className={`grid ${gridCols} gap-2.5 sm:gap-3.5`}>
         {items.map((item) => {
           const isLastActive = selectedId === item.id;
-          const isHighlighted = Boolean(item.highlight);
           return (
             <button
               key={item.id}
               type="button"
               data-testid={testIdPrefix ? `${testIdPrefix}-${item.id}` : undefined}
               onClick={() => onSelect(item.id)}
-              className={`group relative w-full text-right rounded-2xl border p-3.5 sm:p-4 transition-all cursor-pointer flex items-start gap-3 shadow-2xs hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1E4E8C] ${
-                isHighlighted
-                  ? 'bg-gradient-to-l from-[#0B1F3A] to-[#163661] text-white border-[#C59B27]/60 shadow-sm'
-                  : isLastActive
-                    ? 'bg-white dark:bg-slate-900 border-[#1E4E8C]/50 dark:border-[#C59B27]/60 ring-1 ring-[#1E4E8C]/15 dark:ring-[#C59B27]/25'
-                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-[#1E4E8C]/40 dark:hover:border-[#C59B27]/40'
+              className={`group relative w-full text-right rounded-2xl border p-3.5 sm:p-4 transition-all cursor-pointer flex items-start gap-3 bg-gradient-to-l from-[#0B1F3A] to-[#163661] hover:from-[#0E2749] hover:to-[#1B4275] text-white shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E3B946] ${
+                isLastActive
+                  ? 'border-[#E3B946] ring-2 ring-[#E3B946]/70'
+                  : 'border-[#C59B27]/60 hover:border-[#E3B946]/80'
               }`}
             >
               <SectionIconBadge
                 icon={item.icon}
-                tone={isHighlighted ? 'gold' : item.tone || 'navy'}
+                tone="gold"
                 size="lg"
-                className={
-                  isHighlighted
-                    ? '!bg-[#C59B27] !text-[#0B1F3A] !ring-[#E3B946]/40'
-                    : 'transition-transform group-hover:scale-105'
-                }
+                className="!bg-[#C59B27] !text-[#0B1F3A] !ring-[#E3B946]/40 transition-transform group-hover:scale-105"
               />
 
               <div className="flex-1 min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`font-display text-sm sm:text-[15px] font-extrabold leading-snug truncate ${
-                      isHighlighted
-                        ? 'text-white'
-                        : 'text-[#0B1F3A] dark:text-white group-hover:text-[#1E4E8C] dark:group-hover:text-[#F6E29D]'
-                    }`}
-                  >
+                  <span className="font-display text-sm sm:text-[15px] font-extrabold leading-snug truncate text-white">
                     {item.label}
                   </span>
 
@@ -114,24 +101,12 @@ export function SubSectionHubGrid<T extends string>({
                         {item.badge > 99 ? '99+' : item.badge}
                       </span>
                     )}
-                    <ChevronLeft
-                      className={`w-4 h-4 transition-transform group-hover:-translate-x-0.5 ${
-                        isHighlighted
-                          ? 'text-[#E3B946]'
-                          : 'text-slate-400 dark:text-slate-500 group-hover:text-[#1E4E8C] dark:group-hover:text-[#E3B946]'
-                      }`}
-                    />
+                    <ChevronLeft className="w-4 h-4 text-[#E3B946] transition-transform group-hover:-translate-x-0.5" />
                   </div>
                 </div>
 
                 {item.description && (
-                  <p
-                    className={`text-[11.5px] sm:text-xs leading-relaxed line-clamp-2 ${
-                      isHighlighted
-                        ? 'text-slate-200/90'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
+                  <p className="text-[11.5px] sm:text-xs leading-relaxed line-clamp-2 text-slate-200/90">
                     {item.description}
                   </p>
                 )}

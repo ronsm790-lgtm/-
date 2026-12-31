@@ -3694,7 +3694,7 @@ export function GradesTab({
                           return (
                             <td
                               className={`px-3 py-2 text-center text-base font-extrabold tabular-nums text-black ${
-                                isFailing ? 'bg-red-50' : ''
+                                isFailing ? 'bg-[#FFF6F6]' : ''
                               }`}
                             >
                               {rawScore ?? '—'}
@@ -3832,7 +3832,7 @@ export function GradesTab({
                         <td
                           className={`py-1.5 px-2 text-center text-xs font-extrabold tabular-nums ${
                             annualScore !== null && annualScore < 50
-                              ? 'bg-red-50 dark:bg-red-950/35'
+                              ? 'bg-[#FFF6F6] dark:bg-red-950/20'
                               : ''
                           }`}
                         >
@@ -4113,7 +4113,7 @@ export function GradesTab({
                                     : src.score === null
                                       ? 'text-slate-300 dark:text-slate-600'
                                       : src.score < 50
-                                        ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                        ? 'text-black dark:text-slate-100 bg-[#FFF6F6] dark:bg-red-950/20'
                                         : 'text-black dark:text-slate-100'
                                 }`}
                               >
@@ -4129,7 +4129,7 @@ export function GradesTab({
                                     : fgEval?.annualEffort !== null &&
                                         fgEval?.annualEffort !== undefined &&
                                         fgEval.annualEffort < 50
-                                      ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                      ? 'text-black dark:text-slate-100 bg-[#FFF6F6] dark:bg-red-950/20'
                                       : 'text-black dark:text-slate-100'
                                 }`}
                               >
@@ -4146,7 +4146,7 @@ export function GradesTab({
                                       : fgEval?.finalExamScore !== null &&
                                           fgEval?.finalExamScore !== undefined &&
                                           fgEval.finalExamScore < 50
-                                        ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                        ? 'text-black dark:text-slate-100 bg-[#FFF6F6] dark:bg-red-950/20'
                                         : 'text-black dark:text-slate-100'
                                 }`}
                               >
@@ -4168,19 +4168,13 @@ export function GradesTab({
                                 fgEval.computedFinalGrade < 50
                             );
                             return (
-                              <td
-                                className={`py-1.5 px-1 text-center ${
-                                  isFailingScore || isLockedFailing
-                                    ? 'bg-red-50/75 dark:bg-red-950/25'
-                                    : ''
-                                }`}
-                              >
+                              <td className="py-1.5 px-1 text-center">
                                 {isFinalGradeSelected && fgEval?.isLocked && fgEval.computedFinalGrade !== null ? (
                                   <div
                                     title="الدرجة النهائية ثابتة للطالب المعفو (مطابقة للسعي السنوي ولا يمكن تعديلها يدوياً)"
                                     className={`inline-flex items-center justify-center gap-0.5 w-12 h-8 rounded-lg border text-xs font-extrabold tabular-nums select-none text-black dark:text-slate-100 ${
                                       isLockedFailing
-                                        ? 'border-red-300 bg-red-50 dark:bg-red-950/40'
+                                        ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20'
                                         : 'border-emerald-400 bg-emerald-50/85 dark:bg-emerald-950/45'
                                     }`}
                                   >
@@ -4209,7 +4203,7 @@ export function GradesTab({
                                       !check.valid
                                         ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700 placeholder:text-slate-400/90'
                                         : isFailingScore
-                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100 placeholder:text-slate-400/90'
+                                          ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20 text-black dark:text-slate-100 placeholder:text-slate-400/90'
                                           : isFinalExamSelected && exEval?.isExempt && !exEval.warning
                                             ? 'border-emerald-400 bg-emerald-50/60 text-black dark:text-slate-100 placeholder:text-emerald-700'
                                             : hasWarning
@@ -4398,7 +4392,7 @@ export function GradesTab({
                                     : src.score === null
                                       ? 'text-slate-300 dark:text-slate-600'
                                       : src.score < 50
-                                        ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                        ? 'text-black dark:text-slate-100 bg-[#FFF6F6] dark:bg-red-950/20'
                                         : 'text-black dark:text-slate-100'
                                 }`}
                               >
@@ -4414,7 +4408,7 @@ export function GradesTab({
                                     : fgEval?.annualEffort !== null &&
                                         fgEval?.annualEffort !== undefined &&
                                         fgEval.annualEffort < 50
-                                      ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                      ? 'text-black dark:text-slate-100 bg-[#FFF6F6] dark:bg-red-950/20'
                                       : 'text-black dark:text-slate-100'
                                 }`}
                               >
@@ -4431,7 +4425,7 @@ export function GradesTab({
                                       : fgEval?.finalExamScore !== null &&
                                           fgEval?.finalExamScore !== undefined &&
                                           fgEval.finalExamScore < 50
-                                        ? 'text-black dark:text-slate-100 bg-red-50 dark:bg-red-950/35'
+                                        ? 'text-black dark:text-slate-100 bg-[#FFF6F6] dark:bg-red-950/20'
                                         : 'text-black dark:text-slate-100'
                                 }`}
                               >
@@ -4457,20 +4451,14 @@ export function GradesTab({
                                 fgEval.computedFinalGrade < 50
                             );
                             return (
-                              <td
-                                className={`py-1.5 px-2 text-center ${
-                                  isFailingScore || isLockedFailing
-                                    ? 'bg-red-50/75 dark:bg-red-950/25'
-                                    : ''
-                                }`}
-                              >
+                              <td className="py-1.5 px-2 text-center">
                                 {isFinalGradeSelected && fgEval?.isLocked && fgEval.computedFinalGrade !== null ? (
                                   <div className="inline-flex flex-col items-center">
                                     <div
                                       title="الدرجة النهائية ثابتة للطالب المعفو (مطابقة للسعي السنوي ولا يمكن تعديلها يدوياً)"
                                       className={`inline-flex items-center justify-center gap-1 w-20 h-8 rounded-lg border text-xs font-extrabold tabular-nums select-none text-black dark:text-slate-100 ${
                                         isLockedFailing
-                                          ? 'border-red-300 bg-red-50 dark:bg-red-950/40'
+                                          ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20'
                                           : 'border-emerald-400 bg-emerald-50/85 dark:bg-emerald-950/45'
                                       }`}
                                     >
@@ -4510,7 +4498,7 @@ export function GradesTab({
                                         !check.valid
                                           ? 'border-rose-500 bg-white dark:bg-slate-900 text-rose-700 placeholder:text-slate-400/90'
                                           : isFailingScore
-                                            ? 'border-red-300 bg-red-50 dark:bg-red-950/40 text-black dark:text-slate-100 placeholder:text-slate-400/90'
+                                            ? 'border-[#FADCDC] dark:border-red-900/50 bg-[#FFF6F6] dark:bg-red-950/20 text-black dark:text-slate-100 placeholder:text-slate-400/90'
                                             : isFinalExamSelected && exEval?.isExempt && !exEval.warning
                                               ? 'border-emerald-400 bg-emerald-50/60 text-black dark:text-slate-100 placeholder:text-emerald-700'
                                               : hasWarning
@@ -4914,7 +4902,7 @@ export function GradesTab({
                                 <span
                                   className={`inline-block px-2 py-0.5 rounded border text-sm font-extrabold text-black ${
                                     row.annualAverage < 50
-                                      ? 'bg-red-50 border-red-200'
+                                      ? 'bg-[#FFF6F6] border-[#FADCDC]'
                                       : row.annualAverage >= exemptRules.generalMinAvg
                                         ? 'bg-emerald-50 border-emerald-300'
                                         : 'bg-slate-100 border-slate-200'
@@ -4933,7 +4921,7 @@ export function GradesTab({
                                 effortVal === null || effortVal === undefined
                                   ? 'bg-slate-100 border-slate-200 text-slate-500'
                                   : effortVal < 50
-                                    ? 'bg-red-50 border-red-200 text-black'
+                                    ? 'bg-[#FFF6F6] border-[#FADCDC] text-black'
                                     : effortVal >= exemptRules.individualMin
                                       ? 'bg-emerald-50 border-emerald-300 text-black'
                                       : effortVal >= exemptRules.minSubject
@@ -5326,7 +5314,7 @@ export function GradesTab({
                               ? 'bg-slate-100 border-slate-200 text-slate-500'
                               : effortVal >= 50
                                 ? 'bg-emerald-50 border-emerald-300 text-black'
-                                : 'bg-red-50 border-red-200 text-black';
+                                : 'bg-[#FFF6F6] border-[#FADCDC] text-black';
                           return (
                             <td key={sub.id} className="px-1.5 py-2 text-center">
                               <div className="space-y-1">

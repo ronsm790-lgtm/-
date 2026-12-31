@@ -27,7 +27,7 @@ function formatScoreCell(
 }
 
 function getScoreCellBg(score: number | null, defaultBg = ''): string {
-  if (score !== null && score < 50) return 'bg-[#FEE2E2]';
+  if (score !== null && score < 50) return 'bg-[#FFF4F4]';
   return defaultBg;
 }
 
