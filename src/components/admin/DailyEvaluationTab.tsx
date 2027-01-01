@@ -1439,9 +1439,7 @@ export function DailyEvaluationTab({
                       pendingCount={evalPendingCount}
                       restoredFromStorage={evalRestoredDraft}
                       canPublish={evalCompletenessForBanner}
-                      busy={busyAction}
-                      onSaveAndPublishNow={() => void handleSaveAndPublishEvalNow()}
-                      onDiscardDraft={handleDiscardEvalDraft}
+                      domain="daily_eval"
                     />
                   )}
                   <TeacherDailyEvalPanel

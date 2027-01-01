@@ -391,6 +391,140 @@ export function formatPendingEditsBannerText(count: number): string {
   return `لديك ${safe} تعديلاً غير محفوظ`;
 }
 
+export type PendingDraftDomain = 'grades' | 'attendance' | 'daily_eval' | 'exemptions' | 'qualification';
+
+/**
+ * Returns clear, button-free guidance copy instructing the teacher or manager
+ * how to persist or publish pending local edits.
+ */
+export function resolvePendingDraftGuidance(params: {
+  domain?: PendingDraftDomain;
+  canPublish?: boolean;
+  restoredFromStorage?: boolean;
+}): string {
+  const domain = params.domain ?? 'grades';
+  const canPublish = params.canPublish ?? true;
+  const restoredPrefix = params.restoredFromStorage
+    ? 'تمت استعادة تعديلاتك المحلية بأمان — '
+    : '';
+
+  if (domain === 'attendance') {
+    return canPublish
+      ? `${restoredPrefix}توجد تعديلات محلية غير محفوظة — اضغط على «حفظ الغيابات» لحفظها، أو «نشر للطلبة» لحفظها ونشرها للطلبة.`
+      : `${restoredPrefix}توجد تعديلات محلية غير محفوظة — اضغط على «حفظ الغيابات» لحفظها في قاعدة البيانات.`;
+  }
+
+  if (domain === 'daily_eval') {
+    return canPublish
+      ? `${restoredPrefix}توجد تعديلات محلية غير محفوظة — اضغط على «حفظ» لحفظها، أو «نشر» لحفظها ونشرها للطلبة.`
+      : `${restoredPrefix}توجد تعديلات محلية غير محفوظة — اضغط على «حفظ» لحفظها في قاعدة البيانات.`;
+  }
+
+  if (domain === 'exemptions') {
+    return canPublish
+      ? `${restoredPrefix}توجد تعديلات إعفاءات محلية غير محفوظة — اضغط على «حفظ» لحفظها، أو «نشر» لحفظها ونشرها.`
+      : `${restoredPrefix}توجد تعديلات إعفاءات محلية غير محفوظة — اضغط على «حفظ» لحفظها في قاعدة البيانات.`;
+  }
+
+  if (domain === 'qualification') {
+    return canPublish
+      ? `${restoredPrefix}توجد تعديلات تأهيل وزاري محلية غير محفوظة — اضغط على «حفظ» لحفظها، أو «نشر» لحفظها ونشرها.`
+      : `${restoredPrefix}توجد تعديلات تأهيل وزاري محلية غير محفوظة — اضغط على «حفظ» لحفظها في قاعدة البيانات.`;
+  }
+
+  return canPublish
+    ? `${restoredPrefix}توجد تعديلات محلية غير محفوظة — اضغط على «حفظ الدرجات» لحفظها، أو «نشر للطلبة» لحفظها ونشرها للطلبة.`
+    : `${restoredPrefix}توجد تعديلات محلية غير محفوظة — اضغط على «حفظ الدرجات» لحفظها في قاعدة البيانات.`;
+}
+
+/**
+ * Computes accurate statistics strictly from server-committed grade snapshots:
+ * - Unsaved local edits and offline-queued drafts MUST NOT be passed in here.
+ * - Saved ONLY → counted in `saved` only.
+ * - Published → counted in BOTH `saved` AND `published`.
+ * - Withdrawn → excluded from both `saved` and `published`.
+ */
+export function computeCommittedGradeCounts(
+  committedRecords: Iterable<{
+    score: string | number | null | undefined;
+    status: string | null | undefined;
+  }>
+): { saved: number; published: number } {
+  let saved = 0;
+  let published = 0;
+  for (const r of committedRecords) {
+    const raw = r.score;
+    const hasScore =
+      raw !== null &&
+      raw !== undefined &&
+      String(raw).trim() !== '' &&
+      Number.isFinite(Number(raw));
+    if (!hasScore) continue;
+    if (r.status === 'withdrawn') continue;
+    saved += 1;
+    if (r.status === 'published') {
+      published += 1;
+    }
+  }
+  return { saved, published };
+}
+
+export interface DirtyBatchFlushCandidate {
+  studentId: number;
+  inquiryCode: string;
+  fullName: string;
+  score: string;
+  notes: string;
+  status: string;
+  validScore: number | null;
+  isScoreValid: boolean;
+}
+
+/**
+ * Filters a grade sheet strictly down to genuinely entered/modified dirty rows
+ * with valid scores, ready for a single atomic Firestore `writeBatch` commit.
+ * Never auto-publishes on background/leave flush (`status` forced to `'draft'`).
+ */
+export function buildDirtyGradeBatchPayload(
+  rows: DirtyBatchFlushCandidate[],
+  savedSnapshot: Record<number, { score: string; status: string; notes: string }>
+): Array<{
+  studentId: number;
+  inquiryCode: string;
+  fullName: string;
+  score: number | null;
+  scoreStr: string;
+  status: 'draft';
+  notes: string;
+}> {
+  const modified = diffModifiedAdminGradeRows(rows, savedSnapshot);
+  const result: Array<{
+    studentId: number;
+    inquiryCode: string;
+    fullName: string;
+    score: number | null;
+    scoreStr: string;
+    status: 'draft';
+    notes: string;
+  }> = [];
+
+  for (const row of modified) {
+    if (!row.isScoreValid) continue;
+    const code = String(row.inquiryCode ?? '').trim();
+    if (!code) continue;
+    result.push({
+      studentId: row.studentId,
+      inquiryCode: code,
+      fullName: row.fullName,
+      score: row.validScore,
+      scoreStr: String(row.score ?? ''),
+      status: 'draft',
+      notes: String(row.notes ?? ''),
+    });
+  }
+  return result;
+}
+
 // ============================================================================
 // Pure Dirty-Only Diff Helpers (Send ONLY changed records in Batch Save)
 // ============================================================================

@@ -79,6 +79,7 @@ import {
   clearLocalDraftEntries,
   clearLocalDraftEntryIfMatches,
   clearLocalDraftKey,
+  computeCommittedGradeCounts,
   flushLocalDraftSnapshot,
   readLocalDraftMap,
   rehydrateLocalDraftMapFromIndexedDB,
@@ -86,6 +87,7 @@ import {
   writeLocalDraftEntry,
   type StoredDraftRecord,
 } from '../../lib/silentLocalDrafts.ts';
+import { saveGradesBatchToFirestore } from '../../lib/firestoreStore.ts';
 import { useUnsavedDraftProtection } from '../../lib/useUnsavedDraftProtection.ts';
 import { PendingDraftBanner } from './PendingDraftBanner.tsx';
 
@@ -973,8 +975,9 @@ export function TeacherGradesWorkspace({
   );
 
   const counts = useMemo(() => {
-    let recordedCount = 0;
-    let published = 0;
+    // Strictly count server-committed grades ONLY (never unsaved local edits or offline-queued drafts).
+    // Saved only → counted in `recorded`. Published → counted in BOTH `recorded` AND `published`.
+    const committed = computeCommittedGradeCounts(batchRows);
     let needsReview = 0;
     let dirty = 0;
     let warnings = 0;
@@ -982,13 +985,16 @@ export function TeacherGradesWorkspace({
       if (v.edit.dirty) dirty += 1;
       if (v.needsReview) needsReview += 1;
       if (v.advisoryWarning) warnings += 1;
-      if (v.recorded) {
-        if (v.effectiveStatus === 'published') published += 1;
-        else if (v.effectiveStatus !== 'withdrawn') recordedCount += 1;
-      }
     }
-    return { total: viewRows.length, recorded: recordedCount, published, needsReview, dirty, warnings };
-  }, [viewRows]);
+    return {
+      total: viewRows.length,
+      recorded: committed.saved,
+      published: committed.published,
+      needsReview,
+      dirty,
+      warnings,
+    };
+  }, [batchRows, viewRows]);
 
   // Ref holding latest viewRows for race-free debounced auto-save
   const viewRowsRef = useRef(viewRows);
@@ -1002,6 +1008,7 @@ export function TeacherGradesWorkspace({
       options: {
         isManual?: boolean;
         includeModeConversions?: boolean;
+        publishNow?: boolean;
         forcedOverrides?: Map<
           number,
           {
@@ -1085,8 +1092,9 @@ export function TeacherGradesWorkspace({
           Boolean(forced) || v.edit.dirty || effCalcApplied || isModeConversion;
         if (!shouldInclude) continue;
 
-        // Explicit batch Save ALWAYS keeps 'draft' (notifications fire ONLY on explicit Publish!)
-        const targetStatus: GradeStatus = 'draft';
+        // Explicit batch Save keeps 'draft'; Publish saves & publishes together in ONE step!
+        const targetStatus: GradeStatus =
+          options.publishNow && canPublish ? 'published' : 'draft';
 
         if (workType === 'monthly') {
           if (monthlyMode === 'average_with_daily') {
@@ -1197,33 +1205,11 @@ export function TeacherGradesWorkspace({
 
       isSavingRef.current = true;
       const reqKeyAtStart = activeReqRef.current;
-      const prevBatchRowsSnapshot = batchRowsRef.current;
       const savedMap = new Map(entriesToSave.map((e) => [e.studentId, e]));
       const nowIso = new Date().toISOString();
 
       setAutoSaveState('saving');
       setAutoSaveMessage(`جاري حفظ ${entriesToSave.length} سجل...`);
-
-      // Optimistic local UI + cache update
-      setBatchRows((prev) => {
-        const nextRows = prev.map((row) => {
-          const saved = savedMap.get(row.studentId);
-          if (!saved) return row;
-          return {
-            ...row,
-            gradeId: saved.score !== null ? (row.gradeId ?? Date.now() + row.studentId) : null,
-            score: saved.score,
-            status: saved.score !== null ? saved.status : 'draft',
-            notes: saved.notes,
-            updatedBy: admin.username,
-            updatedAt: nowIso,
-          };
-        });
-        if (sheetCacheKey) {
-          saveOfflineScopedData(sheetCacheKey, { maxScore, rows: nextRows });
-        }
-        return nextRows;
-      });
 
       try {
         const res = await saveWithOfflineFallback<{
@@ -1248,6 +1234,40 @@ export function TeacherGradesWorkspace({
         );
 
         if (activeReqRef.current === reqKeyAtStart) {
+          // Offline queued writes MUST NOT update batchRows or Saved/Published counters!
+          if (res.queued) {
+            setAutoSaveState('offline');
+            setAutoSaveMessage('محفوظ محلياً (دون اتصال)');
+            if (options.isManual) {
+              setFeedback({
+                type: 'info',
+                message: `تم حفظ ${entriesToSave.length} تعديل محلياً فقط (دون اتصال) — ستُحدّث عدادات «المحفوظ/المنشورة» تلقائياً بعد المزامنة مع قاعدة البيانات.`,
+              });
+            }
+            return false;
+          }
+
+          // Commit into server-confirmed batchRows ONLY after DB write succeeded
+          setBatchRows((prev) => {
+            const nextRows = prev.map((row) => {
+              const saved = savedMap.get(row.studentId);
+              if (!saved) return row;
+              return {
+                ...row,
+                gradeId: saved.score !== null ? (row.gradeId ?? Date.now() + row.studentId) : null,
+                score: saved.score,
+                status: saved.score !== null ? saved.status : 'draft',
+                notes: saved.notes,
+                updatedBy: admin.username,
+                updatedAt: nowIso,
+              };
+            });
+            if (sheetCacheKey) {
+              saveOfflineScopedData(sheetCacheKey, { maxScore, rows: nextRows });
+            }
+            return nextRows;
+          });
+
           if (workType === 'monthly') {
             const updateMonthly = (prev: BatchGradeRow[]) =>
               prev.map((row) => {
@@ -1317,32 +1337,27 @@ export function TeacherGradesWorkspace({
             return next;
           });
 
-          if (res.queued) {
-            setAutoSaveState('offline');
-            setAutoSaveMessage('محفوظ محلياً (دون اتصال)');
-          } else {
-            const reverted = (res.response?.revertedCount ?? 0) > 0;
-            setAutoSaveState('saved');
-            setAutoSaveMessage(reverted ? 'تم الحفظ (أُعيد المنشور للمراجعة)' : 'تم الحفظ');
-            if (options.isManual) {
-              setFeedback({
-                type: 'success',
-                message: reverted
-                  ? `تم حفظ ${entriesToSave.length} درجة (النتائج المنشورة المعدّلة عادت لمسودة للمراجعة).`
-                  : `تم حفظ ${entriesToSave.length} درجة وتحديث الحالة إلى «محفوظ».`,
-              });
-            }
+          const reverted = (res.response?.revertedCount ?? 0) > 0;
+          setAutoSaveState('saved');
+          setAutoSaveMessage(
+            options.publishNow && canPublish
+              ? 'تم الحفظ والنشر'
+              : reverted
+                ? 'تم الحفظ (أُعيد المنشور للمراجعة)'
+                : 'تم الحفظ'
+          );
+          if (options.isManual && !options.publishNow) {
+            setFeedback({
+              type: 'success',
+              message: reverted
+                ? `تم حفظ ${entriesToSave.length} درجة (النتائج المنشورة المعدّلة عادت لمسودة للمراجعة).`
+                : `تم حفظ ${entriesToSave.length} درجة وتحديث الحالة إلى «محفوظ».`,
+            });
           }
           onChanged({ silent: true });
         }
         return true;
       } catch (err: any) {
-        if (activeReqRef.current === reqKeyAtStart) {
-          setBatchRows(prevBatchRowsSnapshot);
-          if (sheetCacheKey) {
-            saveOfflineScopedData(sheetCacheKey, { maxScore, rows: prevBatchRowsSnapshot });
-          }
-        }
         setAutoSaveState('error');
         const msg = err?.message || 'محفوظ محلياً — تعذر الاتصال بالخادم';
         setAutoSaveMessage('فشل الإرسال (محفوظ بالمسودة)');
@@ -1358,6 +1373,7 @@ export function TeacherGradesWorkspace({
       activeExamId,
       admin.username,
       canEdit,
+      canPublish,
       maxScore,
       month,
       monthlyMode,
@@ -1370,7 +1386,224 @@ export function TeacherGradesWorkspace({
     ]
   );
 
-  // Protect unsaved drafts against refresh/close/tab switch — flushes ONLY to IndexedDB + localStorage (never Firestore!)
+  // Atomic Firestore writeBatch flush on page leave (ONLY dirty modified grades, never auto-publishes)
+  const autoBatchFlushTeacherGradesOnLeave = useCallback(() => {
+    if (!canEdit || isSavingRef.current || !activeExamId || !selectedSubjectName) return;
+    const targetYearId = selectedYearId ?? 1;
+    const reqKeyAtFlush = activeReqRef.current;
+    const currentRows = viewRowsRef.current;
+
+    const batchEntries: Array<{
+      studentId: number;
+      inquiryCode: string;
+      fullName: string;
+      score: number | null;
+      rawInputSaved: string;
+      finalInputSaved: string;
+      cleanNotesSaved: string;
+      notes: string;
+    }> = [];
+
+    for (const v of currentRows) {
+      if (!v.edit.dirty && !v.edit.calcAppliedLocally) continue;
+      if (!v.scoreCheck.valid) continue;
+      const code = String(v.row.inquiryCode ?? '').trim();
+      if (!code) continue;
+
+      const parsedRaw =
+        v.edit.rawInput.trim() !== '' && v.scoreCheck.score !== null ? v.scoreCheck.score : null;
+
+      if (workType === 'monthly' && monthlyMode === 'average_with_daily') {
+        if (!v.finalCheck.valid) continue;
+        const parsedFinal =
+          (v.edit.finalInput ?? '').trim() !== '' && v.finalCheck.score !== null
+            ? v.finalCheck.score
+            : null;
+        const effComputed = computeMergedMonthlyAverage(parsedRaw, v.dailyScaled, maxScore);
+        if (parsedRaw !== null && v.dailyScaled !== null && effComputed !== null) {
+          const finalScore = v.edit.calcAppliedLocally
+            ? effComputed
+            : parsedFinal !== null
+              ? parsedFinal
+              : parsedRaw;
+          batchEntries.push({
+            studentId: v.row.studentId,
+            inquiryCode: code,
+            fullName: v.row.fullName,
+            score: finalScore,
+            rawInputSaved: v.edit.rawInput,
+            finalInputSaved:
+              v.edit.calcAppliedLocally
+                ? String(effComputed)
+                : parsedFinal !== null
+                  ? v.edit.finalInput
+                  : '',
+            cleanNotesSaved: v.edit.cleanNotes,
+            notes:
+              v.edit.calcAppliedLocally || parsedFinal !== null
+                ? buildMonthlyMergedNotes(v.edit.cleanNotes, parsedRaw, v.dailyScaled)
+                : v.edit.cleanNotes,
+          });
+        } else {
+          batchEntries.push({
+            studentId: v.row.studentId,
+            inquiryCode: code,
+            fullName: v.row.fullName,
+            score: parsedRaw,
+            rawInputSaved: v.edit.rawInput,
+            finalInputSaved: '',
+            cleanNotesSaved: v.edit.cleanNotes,
+            notes: v.edit.cleanNotes,
+          });
+        }
+      } else if (
+        workType === 'term_effort' &&
+        v.edit.calcAppliedLocally &&
+        v.effortCalc?.canCalculate &&
+        v.effortCalc.computedScore !== null
+      ) {
+        batchEntries.push({
+          studentId: v.row.studentId,
+          inquiryCode: code,
+          fullName: v.row.fullName,
+          score: v.effortCalc.computedScore,
+          rawInputSaved: String(v.effortCalc.computedScore),
+          finalInputSaved: '',
+          cleanNotesSaved: v.edit.cleanNotes,
+          notes: buildEffortCalcNotes(
+            v.edit.cleanNotes,
+            v.effortCalc.m1ApprovedScore!,
+            v.effortCalc.m2ApprovedScore!
+          ),
+        });
+      } else {
+        batchEntries.push({
+          studentId: v.row.studentId,
+          inquiryCode: code,
+          fullName: v.row.fullName,
+          score: parsedRaw,
+          rawInputSaved: v.edit.rawInput,
+          finalInputSaved: '',
+          cleanNotesSaved: v.edit.cleanNotes,
+          notes: v.edit.cleanNotes,
+        });
+      }
+    }
+
+    if (batchEntries.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const savedMap = new Map(batchEntries.map((e) => [e.studentId, e]));
+    const currentDraftKey = draftStorageKeyRef.current;
+
+    void saveGradesBatchToFirestore({
+      academicYearId: targetYearId,
+      subjectId,
+      subjectName: selectedSubjectName,
+      examId: activeExamId,
+      examName: activeExam?.name || 'الامتحان',
+      updatedBy: admin.username,
+      entries: batchEntries.map((e) => ({
+        student: {
+          id: e.studentId,
+          inquiryCode: e.inquiryCode,
+          fullName: e.fullName,
+          classId,
+          sectionId,
+          academicYearId: targetYearId,
+        } as any,
+        score: e.score,
+        status: 'draft',
+        notes: e.notes,
+      })),
+    })
+      .then(() => {
+        if (activeReqRef.current !== reqKeyAtFlush) return;
+        setBatchRows((prev) =>
+          prev.map((row) => {
+            const saved = savedMap.get(row.studentId);
+            if (!saved) return row;
+            return {
+              ...row,
+              gradeId: saved.score !== null ? (row.gradeId ?? Date.now() + row.studentId) : null,
+              score: saved.score,
+              status: 'draft',
+              notes: saved.notes,
+              updatedBy: admin.username,
+              updatedAt: nowIso,
+            };
+          })
+        );
+        for (const saved of batchEntries) {
+          savedEditSnapshotRef.current[saved.studentId] = {
+            rawInput: saved.rawInputSaved,
+            finalInput: saved.finalInputSaved,
+            cleanNotes: saved.cleanNotesSaved,
+          };
+          if (currentDraftKey) {
+            clearLocalDraftEntryIfMatches<{
+              rawInput: string;
+              finalInput?: string;
+              cleanNotes: string;
+            }>(
+              currentDraftKey,
+              saved.studentId,
+              (d) =>
+                String(d.rawInput ?? '') === saved.rawInputSaved &&
+                String(d.finalInput ?? '') === saved.finalInputSaved &&
+                String(d.cleanNotes ?? '') === saved.cleanNotesSaved
+            );
+          }
+        }
+        setEdits((prev) => {
+          const next = { ...prev };
+          let remainingDirty = 0;
+          for (const saved of batchEntries) {
+            const curr = next[saved.studentId];
+            if (!curr) continue;
+            if (
+              curr.rawInput === saved.rawInputSaved &&
+              curr.finalInput === saved.finalInputSaved &&
+              curr.cleanNotes === saved.cleanNotesSaved
+            ) {
+              next[saved.studentId] = {
+                ...curr,
+                dirty: false,
+                calcAppliedLocally: false,
+                pendingCalculatedScore: null,
+              };
+            }
+          }
+          for (const val of Object.values(next)) {
+            if (val.dirty) remainingDirty += 1;
+          }
+          if (remainingDirty === 0 && currentDraftKey) {
+            clearLocalDraftKey(currentDraftKey);
+            setRestoredFromStorage(false);
+            setAutoSaveState('saved');
+            setAutoSaveMessage('تم حفظ التعديلات تلقائياً كدفعة واحدة');
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // Local IndexedDB/localStorage draft remains intact for safe retry on next open
+      });
+  }, [
+    activeExam?.name,
+    activeExamId,
+    admin.username,
+    canEdit,
+    classId,
+    maxScore,
+    monthlyMode,
+    sectionId,
+    selectedSubjectName,
+    selectedYearId,
+    subjectId,
+    workType,
+  ]);
+
+  // Protect unsaved drafts: flush to IndexedDB + localStorage immediately & auto-commit dirty rows via writeBatch once on leave
   useUnsavedDraftProtection({
     hasPendingDrafts: canEdit && counts.dirty > 0 && Boolean(draftStorageKey),
     onFlushLocalDraft: () => {
@@ -1399,6 +1632,7 @@ export function TeacherGradesWorkspace({
       }
       flushLocalDraftSnapshot(key, snapshot);
     },
+    onAutoBatchFlush: autoBatchFlushTeacherGradesOnLeave,
   });
 
   const handleSelectMonthlyMode = (next: MonthlyCalcMode) => {
@@ -1596,7 +1830,7 @@ export function TeacherGradesWorkspace({
     setAutoSaveMessage('مسودة محلية (تنتظر الحفظ)');
     setFeedback({
       type: 'success',
-      message: `تم احتساب ${readyCount} درجة في المسودة المحلية${skippedMissing > 0 ? ` وتخطي ${skippedMissing} غير مكتمل` : ''} — اضغط «حفظ الدرجات» أو «حفظ ونشر الآن» لاعتمادها.`,
+      message: `تم احتساب ${readyCount} درجة في المسودة المحلية${skippedMissing > 0 ? ` وتخطي ${skippedMissing} غير مكتمل` : ''} — اضغط «حفظ الدرجات» لحفظها أو «نشر للطلبة» لحفظها ونشرها.`,
     });
   };
 
@@ -1626,21 +1860,16 @@ export function TeacherGradesWorkspace({
     });
   };
 
-  const handleSaveAndPublishNow = async () => {
-    if (counts.dirty > 0) {
-      const ok = await persistDirtyEntries({ isManual: true, includeModeConversions: true });
-      if (!ok) return;
-    }
-    if (canPublish) {
-      await handleStatusChange('published');
-    }
-  };
-
-  // Independent Publish / Withdraw Action
+  // Independent Publish / Withdraw Action (Publish = Save dirty rows AND publish together in ONE step!)
   const handleStatusChange = async (status: 'published' | 'withdrawn') => {
     if (!canPublish || !activeExam) return;
-    if (counts.dirty > 0) {
-      await persistDirtyEntries({ isManual: true, includeModeConversions: true });
+    if (status === 'published' && counts.dirty > 0) {
+      const ok = await persistDirtyEntries({
+        isManual: true,
+        includeModeConversions: true,
+        publishNow: true,
+      });
+      if (!ok) return;
     }
 
     setPublishing(true);
@@ -1980,14 +2209,12 @@ export function TeacherGradesWorkspace({
         </div>
       )}
 
-      {/* Pending Local Draft Banner (IndexedDB + localStorage) */}
+      {/* Pending Local Draft Banner (informational only — zero buttons) */}
       <PendingDraftBanner
         pendingCount={counts.dirty}
         restoredFromStorage={restoredFromStorage}
         canPublish={canPublish}
-        busy={publishing || autoSaveState === 'saving'}
-        onSaveAndPublishNow={() => void handleSaveAndPublishNow()}
-        onDiscardDraft={handleDiscardDraft}
+        domain="grades"
       />
 
       {/* STEP 3: Toolbar + Draft Status + Merged Save Button + Independent Publish */}
@@ -2065,11 +2292,17 @@ export function TeacherGradesWorkspace({
             <span>{workType === 'term_effort' ? 'حساب السعي' : 'احتساب'}</span>
           </button>
 
-          {/* Explicit Batch Save Button (saves dirty records only) */}
+          {/* Explicit Batch Save Button (saves dirty records ONLY — never publishes!) */}
           <button
             type="button"
             disabled={!canEdit || publishing || loading || !activeExam}
-            onClick={() => void persistDirtyEntries({ isManual: true, includeModeConversions: true })}
+            onClick={() =>
+              void persistDirtyEntries({
+                isManual: true,
+                includeModeConversions: true,
+                publishNow: false,
+              })
+            }
             className="h-9 px-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
           >
             <Save className="w-3.5 h-3.5 shrink-0 text-[#E3B946]" />

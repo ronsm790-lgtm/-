@@ -48,10 +48,12 @@ import {
   saveOfflineScopedData,
 } from '../../lib/offlineCache.ts';
 import {
+  buildDirtyGradeBatchPayload,
   buildLocalDraftKey,
   clearLocalDraftEntries,
   clearLocalDraftEntryIfMatches,
   clearLocalDraftKey,
+  computeCommittedGradeCounts,
   diffModifiedAdminGradeRows,
   diffModifiedExemptRows,
   diffModifiedQualRows,
@@ -63,6 +65,7 @@ import {
 } from '../../lib/silentLocalDrafts.ts';
 import { useUnsavedDraftProtection } from '../../lib/useUnsavedDraftProtection.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
+import { saveGradesBatchToFirestore } from '../../lib/firestoreStore.ts';
 import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts';
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
 import { useUndo } from '../../lib/undoManager.tsx';
@@ -548,9 +551,15 @@ export function GradesTab({
 
   const scoreInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const savedSnapshotRef = useRef<Record<number, SavedRowSnapshot>>({});
+  const [snapshotVersion, setSnapshotVersion] = useState(0);
+  const bumpSnapshotVersion = useCallback(() => {
+    setSnapshotVersion((v) => v + 1);
+  }, []);
   const rowsRef = useRef<BatchRow[]>([]);
   rowsRef.current = rows;
   const activeContextRef = useRef<string>('');
+  const savingRef = useRef<boolean>(false);
+  savingRef.current = saving;
 
   const buildBatchContextKey = useCallback(
     () => `${selectedYearId ?? 'cur'}:${classId}:${effectiveSectionId}:${subjectId}:${examId}`,
@@ -562,6 +571,7 @@ export function GradesTab({
       if (!classId || !effectiveSectionId || !subjectId || !examId || examId === MINISTERIAL_QUAL_EXAM_ID) {
         setRows([]);
         savedSnapshotRef.current = {};
+        bumpSnapshotVersion();
         setDirtyStudentIds([]);
         return;
       }
@@ -627,6 +637,7 @@ export function GradesTab({
           snap[r.studentId] = { score: r.score, status: r.status, notes: r.notes };
         }
         savedSnapshotRef.current = snap;
+        bumpSnapshotVersion();
         const lsStored = readLocalDraftMap<{ score: string; status: GradeStatus; notes: string }>(draftKey);
         const { merged, dirtyIds } = mergeLocalDraftMap(cachedSheet.rows, lsStored);
         setRows(merged);
@@ -664,6 +675,7 @@ export function GradesTab({
           snap[r.studentId] = { score: r.score, status: r.status, notes: r.notes };
         }
         savedSnapshotRef.current = snap;
+        bumpSnapshotVersion();
         saveOfflineScopedData(cacheKey, {
           maxScore: data.subject.maxScore,
           rows: mapped,
@@ -691,6 +703,7 @@ export function GradesTab({
           setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل جدول الدرجات.' });
           setRows([]);
           savedSnapshotRef.current = {};
+          bumpSnapshotVersion();
         }
       } finally {
         setLoading(false);
@@ -1313,16 +1326,12 @@ export function GradesTab({
   }, [exams, finalExamExemptionByStudentId, isFinalGradeSelected, isMinisterialQualSelected, maxScore, rows, selectedExamObj, subjectId, yearSnapshotGrades]);
 
   const manualCounts = useMemo(() => {
-    let saved = 0;
-    let published = 0;
+    // Strictly count server-committed grades ONLY (never unsaved local edits or offline-queued drafts).
+    // Saved only → counted in `saved`. Published → counted in BOTH `saved` AND `published`.
+    const committed = computeCommittedGradeCounts(Object.values(savedSnapshotRef.current));
     let warnings = 0;
     let exemptCount = 0;
     for (const r of rows) {
-      const hasScore = r.score.trim() !== '';
-      if (hasScore) {
-        if (r.status === 'published') published += 1;
-        else if (r.status !== 'withdrawn') saved += 1;
-      }
       if (activeEffortKind) {
         if (effortEvalByStudentId[r.studentId]?.warning) warnings += 1;
       } else if (isFinalExamSelected || isFinalGradeSelected) {
@@ -1338,7 +1347,13 @@ export function GradesTab({
         if (cmp && !cmp.isConsistent) warnings += 1;
       }
     }
-    return { total: rows.length, saved, published, warnings, exemptCount };
+    return {
+      total: rows.length,
+      saved: committed.saved,
+      published: committed.published,
+      warnings,
+      exemptCount,
+    };
   }, [
     activeEffortKind,
     consistencyByStudentId,
@@ -1347,6 +1362,7 @@ export function GradesTab({
     isFinalExamSelected,
     isFinalGradeSelected,
     rows,
+    snapshotVersion,
   ]);
 
   const dirtyValidation = useMemo(() => {
@@ -1523,8 +1539,8 @@ export function GradesTab({
   };
 
   const saveManualEntries = useCallback(
-    async (idsToSave: number[], isManualButton = false, publishNow = false) => {
-      if (!subjectId || !examId) return;
+    async (idsToSave: number[], isManualButton = false, publishNow = false): Promise<boolean> => {
+      if (!subjectId || !examId) return false;
       const ctxAtSchedule = buildBatchContextKey();
       const targetSubjectId = Number(subjectId);
       const targetExamId = Number(examId);
@@ -1535,7 +1551,7 @@ export function GradesTab({
       const scopeRows =
         idsToSave.length > 0
           ? currentRows.filter((r) => idsToSave.includes(r.studentId))
-          : currentRows;
+          : [];
       const dirtyRows = diffModifiedAdminGradeRows(scopeRows, savedSnapshotRef.current).map(
         (r) => (publishNow && canPublish ? { ...r, status: 'published' as GradeStatus } : r)
       );
@@ -1544,7 +1560,7 @@ export function GradesTab({
         if (isManualButton && !publishNow) {
           setFeedback({ type: 'success', message: 'لا توجد تعديلات جديدة للحفظ.' });
         }
-        return;
+        return true;
       }
 
       const parsedScores = new Map<number, number | null>();
@@ -1557,7 +1573,7 @@ export function GradesTab({
           if (isManualButton) {
             setFeedback({ type: 'error', message: `${r.fullName}: ${check.error}` });
           }
-          return;
+          return false;
         }
         parsedScores.set(r.studentId, check.score);
         if (check.score !== null && selectedExamObj) {
@@ -1599,7 +1615,7 @@ export function GradesTab({
         if (isManualButton) {
           setFeedback({ type: 'error', message: msg });
         }
-        return;
+        return false;
       }
 
       const previousEntries = dirtyRows.map((r) => {
@@ -1665,9 +1681,23 @@ export function GradesTab({
           `حفظ جماعي (${dirtyRows.length} طالب)`
         );
 
-        if (activeContextRef.current !== ctxAtSchedule) return;
+        if (activeContextRef.current !== ctxAtSchedule) return true;
 
-        const reverted = !result.queued && (result.response?.revertedCount ?? 0) > 0;
+        // Offline queued writes MUST NOT update savedSnapshotRef or Saved/Published counters!
+        // They stay in the local draft / outbox until actually committed to Firestore.
+        if (result.queued) {
+          setAutoSaveStatus('offline');
+          setAutoSaveNote('محفوظ محلياً (دون إنترنت)');
+          if (isManualButton) {
+            setFeedback({
+              type: 'success',
+              message: `تم حفظ ${dirtyRows.length} تعديل محلياً فقط (دون اتصال) — ستُحدّث عدادات «المحفوظ/المنشورة» تلقائياً بعد المزامنة مع قاعدة البيانات.`,
+            });
+          }
+          return false;
+        }
+
+        const reverted = (result.response?.revertedCount ?? 0) > 0;
         const nextRowsPatch = new Map<number, GradeStatus>();
         for (const r of dirtyRows) {
           const prevSnap = savedSnapshotRef.current[r.studentId];
@@ -1675,7 +1705,7 @@ export function GradesTab({
             prevSnap &&
             (prevSnap.score !== r.score || prevSnap.notes.trim() !== r.notes.trim());
           const effectiveStatus: GradeStatus =
-            !result.queued && !publishNow && prevSnap?.status === 'published' && changed
+            !publishNow && prevSnap?.status === 'published' && changed
               ? 'draft'
               : r.status;
           savedSnapshotRef.current[r.studentId] = {
@@ -1687,6 +1717,7 @@ export function GradesTab({
             nextRowsPatch.set(r.studentId, effectiveStatus);
           }
         }
+        bumpSnapshotVersion();
         if (nextRowsPatch.size > 0) {
           setRows((prev) =>
             prev.map((row) =>
@@ -1753,16 +1784,7 @@ export function GradesTab({
           });
         }
 
-        if (result.queued) {
-          setAutoSaveStatus('offline');
-          setAutoSaveNote('محفوظ محلياً (دون إنترنت)');
-          if (isManualButton) {
-            setFeedback({
-              type: 'success',
-              message: `تم حفظ ${dirtyRows.length} درجة في قائمة الانتظار المحلية وستُرفع تلقائياً فور عودة الاتصال.`,
-            });
-          }
-        } else {
+        {
           setAutoSaveStatus('saved');
           setManualOverrideReason('');
           void loadYearSnapshot();
@@ -1830,11 +1852,13 @@ export function GradesTab({
             onChanged();
           }
         );
+        return true;
       } catch (err: any) {
         if (activeContextRef.current === ctxAtSchedule) {
           for (const [sid, snap] of Object.entries(prevSnapshotsById)) {
             savedSnapshotRef.current[Number(sid)] = snap;
           }
+          bumpSnapshotVersion();
           setDirtyStudentIds(
             diffModifiedAdminGradeRows(rowsRef.current, savedSnapshotRef.current).map(
               (r) => r.studentId
@@ -1847,6 +1871,7 @@ export function GradesTab({
         if (isManualButton) {
           setFeedback({ type: 'error', message: msg });
         }
+        return false;
       } finally {
         setSaving(false);
       }
@@ -2031,20 +2056,149 @@ export function GradesTab({
     subjectId,
   ]);
 
-  // Warn on closing/refreshing & flush local draft ONLY (zero Firestore writes) on backgrounding
+  // Atomic Firestore writeBatch flush on page leave (ONLY dirty modified grades, never auto-publishes)
+  const autoBatchFlushManualGradesOnLeave = useCallback(() => {
+    if (
+      !canEdit ||
+      savingRef.current ||
+      entryMode !== 'manual' ||
+      isMinisterialQualSelected ||
+      !subjectId ||
+      !examId
+    ) {
+      return;
+    }
+    const targetYearId = selectedYearId ?? 1;
+    const targetSubjectId = Number(subjectId);
+    const targetExamId = Number(examId);
+    const ctxAtFlush = buildBatchContextKey();
+    const candidates = rowsRef.current.map((r) => {
+      const check = validateScoreInput(r.score, maxScore);
+      return {
+        studentId: r.studentId,
+        inquiryCode: r.inquiryCode,
+        fullName: r.fullName,
+        score: r.score,
+        notes: r.notes,
+        status: r.status,
+        validScore: check.valid ? check.score : null,
+        isScoreValid: check.valid,
+      };
+    });
+    const dirtyPayload = buildDirtyGradeBatchPayload(candidates, savedSnapshotRef.current);
+    if (dirtyPayload.length === 0) return;
+
+    const draftKey =
+      classId && effectiveSectionId && subjectId && examId
+        ? buildLocalDraftKey({
+            kind: 'admin_grades',
+            owner: admin.username,
+            yearId: selectedYearId,
+            classId,
+            sectionId: effectiveSectionId,
+            subjectId,
+            examId,
+          })
+        : '';
+
+    void saveGradesBatchToFirestore({
+      academicYearId: targetYearId,
+      subjectId: targetSubjectId,
+      subjectName: selectedSubjectObj?.name || 'المادة',
+      examId: targetExamId,
+      examName: selectedExamObj?.name || 'الامتحان',
+      updatedBy: admin.username,
+      entries: dirtyPayload.map((d) => ({
+        student: {
+          id: d.studentId,
+          inquiryCode: d.inquiryCode,
+          fullName: d.fullName,
+          classId: Number(classId) || 0,
+          sectionId: effectiveSectionId === 'all' ? 0 : Number(effectiveSectionId) || 0,
+          academicYearId: targetYearId,
+        } as any,
+        score: d.score,
+        status: 'draft',
+        notes: d.notes,
+      })),
+    })
+      .then(() => {
+        if (activeContextRef.current !== ctxAtFlush) return;
+        for (const d of dirtyPayload) {
+          savedSnapshotRef.current[d.studentId] = {
+            score: d.scoreStr,
+            status: 'draft',
+            notes: d.notes,
+          };
+          if (draftKey) {
+            clearLocalDraftEntryIfMatches<{ score: string; status: GradeStatus; notes: string }>(
+              draftKey,
+              d.studentId,
+              (entry) =>
+                String(entry.score ?? '') === d.scoreStr &&
+                String(entry.notes ?? '') === d.notes
+            );
+          }
+        }
+        bumpSnapshotVersion();
+        const remaining = diffModifiedAdminGradeRows(
+          rowsRef.current.map((r) => {
+            const match = dirtyPayload.find((d) => d.studentId === r.studentId);
+            return match ? { ...r, status: 'draft' as GradeStatus } : r;
+          }),
+          savedSnapshotRef.current
+        ).map((r) => r.studentId);
+        setDirtyStudentIds(remaining);
+        if (remaining.length === 0) {
+          setManualRestoredDraft(false);
+          if (draftKey) clearLocalDraftKey(draftKey);
+          setAutoSaveStatus('saved');
+          setAutoSaveNote('تم حفظ التعديلات تلقائياً كدفعة واحدة');
+        }
+      })
+      .catch(() => {
+        // Local IndexedDB/localStorage draft remains intact for safe retry on next open
+      });
+  }, [
+    admin.username,
+    buildBatchContextKey,
+    bumpSnapshotVersion,
+    canEdit,
+    classId,
+    effectiveSectionId,
+    entryMode,
+    examId,
+    isMinisterialQualSelected,
+    maxScore,
+    selectedExamObj?.name,
+    selectedSubjectObj?.name,
+    selectedYearId,
+    subjectId,
+  ]);
+
+  // Warn on closing/refreshing, flush local draft immediately, & auto-commit dirty grades via writeBatch once on leave
   useUnsavedDraftProtection({
     hasPendingDrafts:
       canEdit && (manualPendingCount > 0 || qualPendingCount > 0 || exemptPendingCount > 0),
     onFlushLocalDraft: flushActiveLocalDraftOnly,
+    onAutoBatchFlush: autoBatchFlushManualGradesOnLeave,
   });
 
   const handleBatchStatus = async (status: GradeStatus) => {
     setFeedback(null);
+    // Publish = Save dirty edits AND publish together in ONE step (never require pressing Save first!)
+    if (status === 'published' && canEdit && canPublish) {
+      const dirtyIds = diffModifiedAdminGradeRows(rowsRef.current, savedSnapshotRef.current).map(
+        (r) => r.studentId
+      );
+      if (dirtyIds.length > 0) {
+        const savedOk = await saveManualEntries(dirtyIds, true, true);
+        if (!savedOk) return;
+      }
+    }
+
     setSaving(true);
     const prevRowsSnapshot = rowsRef.current;
-    setRows((prev) =>
-      prev.map((row) => (row.score.trim() !== '' ? { ...row, status } : row))
-    );
     try {
       const res = await apiFetch<{
         updatedCount: number;
@@ -2060,11 +2214,21 @@ export function GradesTab({
           status,
         }),
       });
+      setRows((prev) =>
+        prev.map((row) => (row.score.trim() !== '' ? { ...row, status } : row))
+      );
+      for (const row of prevRowsSnapshot) {
+        const snap = savedSnapshotRef.current[row.studentId];
+        if (snap && snap.score.trim() !== '') {
+          savedSnapshotRef.current[row.studentId] = { ...snap, status };
+        }
+      }
+      bumpSnapshotVersion();
       setFeedback({
         type: 'success',
         message:
           status === 'published'
-            ? `تم اعتماد ونشر ${res.updatedCount} درجة في "${GRADE_STATUS_LABELS[status]}". لتوليد رابط مشاركة خارجي، استخدم تبويب "الإعلانات والاعتراضات".`
+            ? `تم حفظ ونشر ${res.updatedCount} درجة في "${GRADE_STATUS_LABELS[status]}" بنجاح.`
             : `تم تحديث حالة ${res.updatedCount} درجة مرصودة إلى "${GRADE_STATUS_LABELS[status]}".`,
       });
       if (status === 'published' && res.updatedCount > 0) {
@@ -2105,6 +2269,16 @@ export function GradesTab({
   const handlePublishAllSubjects = async () => {
     if (!classId || !examId) return;
     setFeedback(null);
+    // Ensure any dirty edits in the currently open subject are saved & published first
+    if (canEdit && canPublish && subjectId) {
+      const dirtyIds = diffModifiedAdminGradeRows(rowsRef.current, savedSnapshotRef.current).map(
+        (r) => r.studentId
+      );
+      if (dirtyIds.length > 0) {
+        const savedOk = await saveManualEntries(dirtyIds, true, true);
+        if (!savedOk) return;
+      }
+    }
     setSaving(true);
     try {
       const res = await apiFetch<{
@@ -2302,7 +2476,7 @@ export function GradesTab({
       }
 
       const targetYearId = selectedYearId ?? undefined;
-      await saveWithOfflineFallback(
+      const fgSaveRes = await saveWithOfflineFallback(
         '/api/admin/grades/save',
         'POST',
         {
@@ -2320,14 +2494,17 @@ export function GradesTab({
           return patch ? { ...row, score: patch.score, notes: patch.notes } : row;
         })
       );
-      for (const entry of entriesToSave) {
-        savedSnapshotRef.current[entry.studentId] = {
-          score: String(entry.score),
-          status: entry.status,
-          notes: entry.notes,
-        };
+      if (!fgSaveRes.queued) {
+        for (const entry of entriesToSave) {
+          savedSnapshotRef.current[entry.studentId] = {
+            score: String(entry.score),
+            status: entry.status,
+            notes: entry.notes,
+          };
+        }
+        bumpSnapshotVersion();
+        setDirtyStudentIds((prev) => prev.filter((id) => !patchById.has(id)));
       }
-      setDirtyStudentIds((prev) => prev.filter((id) => !patchById.has(id)));
       setFeedback({
         type: 'success',
         message: `تم حساب وحفظ الدرجة النهائية لـ ${entriesToSave.length} طالب (معفو: ${exemptApplied} · بالامتحان النهائي: ${examComputed}${incompleteCount > 0 ? ` · غير مكتمل: ${incompleteCount}` : ''}).`,
@@ -3531,9 +3708,7 @@ export function GradesTab({
           pendingCount={manualPendingCount}
           restoredFromStorage={manualRestoredDraft}
           canPublish={canPublish}
-          busy={saving}
-          onSaveAndPublishNow={() => void handleSaveAndPublishManualNow()}
-          onDiscardDraft={handleDiscardManualDraft}
+          domain="grades"
         />
       )}
       {entryMode === 'manual' && isMinisterialQualSelected && canEdit && qualPendingCount > 0 && (
@@ -3541,9 +3716,7 @@ export function GradesTab({
           pendingCount={qualPendingCount}
           restoredFromStorage={qualRestoredDraft}
           canPublish={canPublish}
-          busy={qualSaving}
-          onSaveAndPublishNow={() => void handleSaveQualification(canPublish ? 'published' : 'draft')}
-          onDiscardDraft={handleDiscardQualDraft}
+          domain="qualification"
         />
       )}
 
@@ -3827,11 +4000,7 @@ export function GradesTab({
                   type="button"
                   disabled={saving || loading || rows.length === 0}
                   onClick={() => {
-                    const targetIds =
-                      dirtyStudentIds.length > 0
-                        ? dirtyStudentIds
-                        : rowsRef.current.map((r) => r.studentId);
-                    void saveManualEntries(targetIds, true);
+                    void saveManualEntries(dirtyStudentIds, true, false);
                   }}
                   className="h-8 px-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
                 >
@@ -5165,11 +5334,7 @@ export function GradesTab({
                     pendingCount={exemptPendingCount}
                     restoredFromStorage={exemptRestoredDraft}
                     canPublish={canPublish}
-                    busy={exemptSaving}
-                    onSaveAndPublishNow={() =>
-                      void handleSaveExemptions(canPublish ? 'published' : 'draft')
-                    }
-                    onDiscardDraft={handleDiscardExemptDraft}
+                    domain="exemptions"
                   />
                 )}
 
@@ -5607,11 +5772,7 @@ export function GradesTab({
                 pendingCount={qualPendingCount}
                 restoredFromStorage={qualRestoredDraft}
                 canPublish={canPublish}
-                busy={qualSaving}
-                onSaveAndPublishNow={() =>
-                  void handleSaveQualification(canPublish ? 'published' : 'draft')
-                }
-                onDiscardDraft={handleDiscardQualDraft}
+                domain="qualification"
               />
             )}
 

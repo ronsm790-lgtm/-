@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildDirtyGradeBatchPayload,
   buildLocalDraftKey,
   clearLocalDraftKey,
+  computeCommittedGradeCounts,
   diffModifiedAdminGradeRows,
   diffModifiedDailyAttendanceRows,
   diffModifiedDailyEvalEntries,
@@ -13,6 +15,7 @@ import {
   formatPendingEditsBannerText,
   mergeStoredDraftMaps,
   readLocalDraftMap,
+  resolvePendingDraftGuidance,
   writeLocalDraftBatch,
   writeLocalDraftEntry,
 } from './silentLocalDrafts.ts';
@@ -268,5 +271,95 @@ test('diffModifiedDailyEvalEntries, diffModifiedQualRows, and diffModifiedExempt
       exSnap
     ).length,
     1
+  );
+});
+
+test('resolvePendingDraftGuidance produces clear button-free Arabic instructions for grades and attendance', () => {
+  const gradesPub = resolvePendingDraftGuidance({ domain: 'grades', canPublish: true });
+  assert.match(gradesPub, /حفظ الدرجات/);
+  assert.match(gradesPub, /نشر للطلبة/);
+
+  const gradesNoPub = resolvePendingDraftGuidance({ domain: 'grades', canPublish: false });
+  assert.match(gradesNoPub, /حفظ الدرجات/);
+  assert.doesNotMatch(gradesNoPub, /نشر للطلبة/);
+
+  const attPub = resolvePendingDraftGuidance({
+    domain: 'attendance',
+    canPublish: true,
+    restoredFromStorage: true,
+  });
+  assert.match(attPub, /استعادة/);
+  assert.match(attPub, /حفظ الغيابات/);
+  assert.match(attPub, /نشر للطلبة/);
+});
+
+test('computeCommittedGradeCounts counts saved-only in saved and published in BOTH saved and published', () => {
+  const counts = computeCommittedGradeCounts([
+    { score: '88', status: 'draft' },       // saved only
+    { score: 95, status: 'ready' },         // saved only
+    { score: '72', status: 'published' },   // BOTH saved AND published
+    { score: '', status: 'draft' },         // empty -> ignored
+    { score: null, status: 'published' },   // null -> ignored
+    { score: '50', status: 'withdrawn' },   // withdrawn -> ignored
+  ]);
+  assert.deepEqual(counts, { saved: 3, published: 1 });
+});
+
+test('buildDirtyGradeBatchPayload emits ONLY genuinely modified valid rows and never auto-publishes', () => {
+  const snap = {
+    1: { score: '80', status: 'draft', notes: '' },
+    2: { score: '90', status: 'published', notes: 'ممتاز' },
+  };
+  const payload = buildDirtyGradeBatchPayload(
+    [
+      {
+        studentId: 1,
+        inquiryCode: '100001',
+        fullName: 'طالب بدون تعديل',
+        score: '80',
+        notes: '',
+        status: 'draft',
+        validScore: 80,
+        isScoreValid: true,
+      },
+      {
+        studentId: 2,
+        inquiryCode: '100002',
+        fullName: 'طالب معدّل',
+        score: '95',
+        notes: 'ممتاز',
+        status: 'published',
+        validScore: 95,
+        isScoreValid: true,
+      },
+      {
+        studentId: 3,
+        inquiryCode: '100003',
+        fullName: 'طالب بدرجة غير صالحة',
+        score: '150',
+        notes: '',
+        status: 'draft',
+        validScore: null,
+        isScoreValid: false,
+      },
+      {
+        studentId: 4,
+        inquiryCode: '100004',
+        fullName: 'طالب جديد',
+        score: '77',
+        notes: '',
+        status: 'published', // must still flush as draft on leave!
+        validScore: 77,
+        isScoreValid: true,
+      },
+    ],
+    snap
+  );
+  assert.deepEqual(
+    payload.map((p) => ({ studentId: p.studentId, score: p.score, status: p.status })),
+    [
+      { studentId: 2, score: 95, status: 'draft' },
+      { studentId: 4, score: 77, status: 'draft' },
+    ]
   );
 });

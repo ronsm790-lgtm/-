@@ -925,7 +925,7 @@ export function AttendanceTab({
     });
   };
 
-  const handleSaveDaily = async (publishNow: boolean) => {
+  const handleSaveDaily = async (publishNow: boolean): Promise<boolean> => {
     setFeedback(null);
     const modifiedRows = diffModifiedDailyAttendanceRows(dailyRows, dailySavedSnapshotRef.current);
     const modifiedIds = new Set(modifiedRows.map((r) => r.studentId));
@@ -943,9 +943,9 @@ export function AttendanceTab({
         type: 'success',
         message: publishNow
           ? 'جميع السجلات المسجلة لهذا اليوم محفوظة ومنشورة بالفعل.'
-          : 'جميع سجلات الغياب اليومي محفوظة بالفعل.',
+          : 'لا توجد تعديلات جديدة في الغياب اليومي للحفظ.',
       });
-      return;
+      return true;
     }
 
     setSavingDaily(true);
@@ -982,9 +982,9 @@ export function AttendanceTab({
       if (result.queued) {
         setFeedback({
           type: 'success',
-          message: `تم حفظ ${entriesToSend.length} سجل ليوم ${getArabicDayName(selectedDate)} (${selectedDate}) محلياً وسيُزامن تلقائياً فور عودة الإنترنت.`,
+          message: `تم حفظ ${entriesToSend.length} سجل ليوم ${getArabicDayName(selectedDate)} (${selectedDate}) محلياً فقط (دون اتصال) — ستُحدّث العدادات بعد المزامنة مع قاعدة البيانات.`,
         });
-        return;
+        return false;
       }
 
       const res = result.response!;
@@ -995,12 +995,16 @@ export function AttendanceTab({
       setDailyDirty(false);
       setFeedback({
         type: 'success',
-        message: `تم حفظ ${entriesToSend.length} سجل ليوم ${getArabicDayName(selectedDate)} (${selectedDate}) في Cloud Firestore (${res.updatedExceptions} حصة غياب/إجازة — ${publishNow ? 'منشور للطالب' : 'مسودة إدارية'}).`,
+        message: publishNow
+          ? `تم حفظ ونشر ${entriesToSend.length} سجل ليوم ${getArabicDayName(selectedDate)} (${selectedDate}) للطلبة بنجاح (${res.updatedExceptions} حصة غياب/إجازة).`
+          : `تم حفظ ${entriesToSend.length} سجل ليوم ${getArabicDayName(selectedDate)} (${selectedDate}) كمسودة دون نشر (${res.updatedExceptions} حصة غياب/إجازة).`,
       });
       void loadDaily();
       onChanged();
+      return true;
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر حفظ سجل الغياب اليومي.' });
+      return false;
     } finally {
       setSavingDaily(false);
     }
@@ -1178,7 +1182,7 @@ export function AttendanceTab({
     });
   };
 
-  const handleSaveDirect = async (publishNow: boolean) => {
+  const handleSaveDirect = async (publishNow: boolean): Promise<boolean> => {
     setFeedback(null);
     const modifiedRows = diffModifiedDirectAttendanceRows(
       directRows,
@@ -1194,9 +1198,9 @@ export function AttendanceTab({
         type: 'success',
         message: publishNow
           ? 'جميع أرصدة الغياب المباشر محفوظة ومنشورة بالفعل.'
-          : 'جميع أرصدة الغياب المباشر محفوظة بالفعل.',
+          : 'لا توجد تعديلات جديدة في الرصيد المباشر للحفظ.',
       });
-      return;
+      return true;
     }
 
     setSavingDirect(true);
@@ -1231,12 +1235,11 @@ export function AttendanceTab({
       );
 
       if (result.queued) {
-        setDirectRawDrafts({});
         setFeedback({
           type: 'success',
-          message: `تم حفظ الرصيد المباشر (${entriesToSend.length} طالب) محلياً وسيُزامن تلقائياً فور عودة الاتصال بالإنترنت.`,
+          message: `تم حفظ الرصيد المباشر (${entriesToSend.length} طالب) محلياً فقط (دون اتصال) — ستُحدّث العدادات بعد المزامنة مع قاعدة البيانات.`,
         });
-        return;
+        return false;
       }
 
       const res = result.response!;
@@ -1248,13 +1251,17 @@ export function AttendanceTab({
       setDirectRawDrafts({});
       setFeedback({
         type: 'success',
-        message: `تم حفظ الرصيد المباشر في Cloud Firestore (${res.upsertedCount} طالب مضاف/محدث، ${res.clearedCount} مسحوب — ${publishNow ? 'منشور للبوابة العامة' : 'مسودة إدارية'}).`,
+        message: publishNow
+          ? `تم حفظ ونشر الرصيد المباشر للطلبة بنجاح (${res.upsertedCount} طالب مضاف/محدث، ${res.clearedCount} مسحوب).`
+          : `تم حفظ الرصيد المباشر كمسودة دون نشر (${res.upsertedCount} طالب مضاف/محدث، ${res.clearedCount} مسحوب).`,
       });
       void loadDirect();
       void loadSummary();
       onChanged();
+      return true;
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر حفظ الرصيد المباشر.' });
+      return false;
     } finally {
       setSavingDirect(false);
     }
@@ -1403,6 +1410,17 @@ export function AttendanceTab({
       return;
     }
     setFeedback(null);
+    // Publish = Save any pending daily/direct attendance edits AND publish together in ONE step!
+    if (opts.publishStatus === 'published' && canEdit) {
+      if (dailyPendingCount > 0) {
+        const dailyOk = await handleSaveDaily(true);
+        if (!dailyOk) return;
+      }
+      if (directPendingCount > 0) {
+        const directOk = await handleSaveDirect(true);
+        if (!directOk) return;
+      }
+    }
     setPublishingBusy(true);
     try {
       const res = await apiFetch<{ updatedCount: number; message?: string }>(
@@ -1726,9 +1744,7 @@ export function AttendanceTab({
             pendingCount={dailyPendingCount}
             restoredFromStorage={dailyRestoredDraft}
             canPublish={canPublish}
-            busy={savingDaily}
-            onSaveAndPublishNow={() => void handleSaveDaily(canPublish)}
-            onDiscardDraft={handleDiscardDailyDraft}
+            domain="attendance"
           />
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-2.5 items-end">
@@ -1881,7 +1897,7 @@ export function AttendanceTab({
                       <span>
                         {savingDaily
                           ? 'جاري الحفظ...'
-                          : `حفظ اليوم (مسودة)${dailyPendingCount > 0 ? ` (${dailyPendingCount})` : ''}`}
+                          : `حفظ الغيابات${dailyPendingCount > 0 ? ` (${dailyPendingCount})` : ''}`}
                       </span>
                     </button>
                     {canPublish && (
@@ -1892,7 +1908,7 @@ export function AttendanceTab({
                         className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <Send className="w-3.5 h-3.5" />
-                        <span>حفظ ونشر للطلبة</span>
+                        <span>نشر للطلبة</span>
                       </button>
                     )}
                     <button
@@ -2290,9 +2306,7 @@ export function AttendanceTab({
             pendingCount={directPendingCount}
             restoredFromStorage={directRestoredDraft}
             canPublish={canPublish}
-            busy={savingDirect}
-            onSaveAndPublishNow={() => void handleSaveDirect(canPublish)}
-            onDiscardDraft={handleDiscardDirectDraft}
+            domain="attendance"
           />
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3 items-end">
@@ -2417,7 +2431,7 @@ export function AttendanceTab({
                       <span>
                         {savingDirect
                           ? 'جاري الحفظ...'
-                          : `حفظ الرصيد (مسودة)${directPendingCount > 0 ? ` (${directPendingCount})` : ''}`}
+                          : `حفظ الغيابات${directPendingCount > 0 ? ` (${directPendingCount})` : ''}`}
                       </span>
                     </button>
                     {canPublish && (
@@ -2428,7 +2442,7 @@ export function AttendanceTab({
                         className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <Send className="w-3.5 h-3.5" />
-                        <span>حفظ ونشر للطلبة</span>
+                        <span>نشر للطلبة</span>
                       </button>
                     )}
                     <button
