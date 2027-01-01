@@ -43,9 +43,41 @@
       rel="stylesheet"
       crossorigin="anonymous"
     />
+    <script>
+      (function () {
+        var FLAG = 'almuntadhar_chunk_recovery_attempted_v1';
+        window.addEventListener('error', function (e) {
+          var t = e.target;
+          if (!t || (t.tagName !== 'SCRIPT' && t.tagName !== 'LINK')) return;
+          var url = t.src || t.href || '';
+          if (url.indexOf('/assets/') === -1) return;
+          if (navigator.onLine === false) return;
+          try {
+            if (sessionStorage.getItem(FLAG) === '1') return;
+            sessionStorage.setItem(FLAG, '1');
+          } catch (_) {}
+          var done = function () { location.reload(); };
+          if ('caches' in window) {
+            caches.keys().then(function (keys) {
+              return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+            }).then(done, done);
+          } else {
+            done();
+          }
+        }, true);
+      })();
+    </script>
   </head>
   <body class="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-[#C59B27]/20 selection:text-[#0B1F3A]">
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0B1F3A;color:#fff;font-family:'Cairo',system-ui,sans-serif;padding:24px;box-sizing:border-box;text-align:center;">
+        <div>
+          <img src="/icon-192.png" alt="إعدادية المنتظر للبنين" style="width:68px;height:68px;border-radius:50%;margin:0 auto 14px;display:block;border:2px solid rgba(197,155,39,.65);" />
+          <div style="font-size:17px;font-weight:700;margin-bottom:6px;">إعدادية المنتظر للبنين</div>
+          <div style="font-size:12px;color:#FDE68A;">جاري تحميل البوابة المدرسية...</div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -37,11 +37,12 @@ export default defineConfig(() => {
                 if (entry.isDirectory()) {
                   walk(full, rel);
                 } else if (entry.isFile() && !rel.endsWith('/assets/app-icon.png')) {
+                  if (rel.includes('/assets/aistudio/Screenshot') || rel.includes('/assets/aistudio/Picsart_')) {
+                    continue;
+                  }
                   const isCoreBundle = /\.(js|css|woff2?|svg)$/i.test(entry.name);
-                  const isSmallImage =
-                    /\.(png|jpg|jpeg|webp)$/i.test(entry.name) &&
-                    fs.statSync(full).size <= 2 * 1024 * 1024;
-                  if (isCoreBundle || isSmallImage) {
+                  const isSchoolLogo = rel.endsWith('/school_logo_original_f35f0f97.jpg');
+                  if (isCoreBundle || isSchoolLogo) {
                     urls.push(rel);
                   }
                 }

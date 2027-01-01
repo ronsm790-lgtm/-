@@ -1,7 +1,31 @@
-const CACHE_VERSION = 'almuntadhar-pwa-v31';
+const CACHE_VERSION = 'almuntadhar-pwa-v32';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
-const NAVIGATE_TIMEOUT_MS = 4500;
+const NAVIGATE_TIMEOUT_MS = 10000;
+
+function isValidResponseForPath(pathname, response) {
+  if (!response || !response.ok) return false;
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  if (/\.(?:js|mjs|cjs)$/i.test(pathname)) {
+    return ct.includes('javascript') || ct.includes('ecmascript');
+  }
+  if (/\.css$/i.test(pathname)) {
+    return ct.includes('text/css');
+  }
+  if (/\.json$/i.test(pathname)) {
+    return ct.includes('json');
+  }
+  if (/\.(?:png|jpg|jpeg|webp|gif|svg|ico)$/i.test(pathname)) {
+    return !ct.includes('text/html');
+  }
+  return true;
+}
+
+function isHtmlResponse(response) {
+  if (!response || !response.ok) return false;
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('text/html');
+}
 
 const PRECACHE_URLS = [
   '/',
@@ -86,7 +110,12 @@ async function precacheAppShell() {
       const list = await manifestRes.json();
       if (Array.isArray(list)) {
         list.forEach((item) => {
-          if (typeof item === 'string' && item.startsWith('/')) {
+          if (
+            typeof item === 'string' &&
+            item.startsWith('/') &&
+            !item.includes('/assets/aistudio/Screenshot') &&
+            !item.includes('/assets/aistudio/Picsart_')
+          ) {
             extraUrls.add(item);
           }
         });
@@ -98,7 +127,7 @@ async function precacheAppShell() {
 
   try {
     const htmlRes = await fetch('/index.html', { cache: 'reload' });
-    if (htmlRes && htmlRes.ok) {
+    if (htmlRes && htmlRes.ok && isHtmlResponse(htmlRes)) {
       await cache.put('/index.html', htmlRes.clone()).catch(() => {});
       await cache.put('/', htmlRes.clone()).catch(() => {});
       const htmlText = await htmlRes.text();
@@ -112,9 +141,17 @@ async function precacheAppShell() {
 
   if (extraUrls.size > 0) {
     await Promise.allSettled(
-      Array.from(extraUrls).map((url) =>
-        cache.add(new Request(url, { cache: 'reload' })).catch(() => null)
-      )
+      Array.from(extraUrls).map(async (url) => {
+        try {
+          const res = await fetch(url, { cache: 'reload' });
+          const p = new URL(url, self.location.origin).pathname;
+          if (isValidResponseForPath(p, res)) {
+            await cache.put(url, res);
+          }
+        } catch {
+          // ignore individual asset precache error
+        }
+      })
     );
   }
 
@@ -142,7 +179,7 @@ self.addEventListener('activate', (event) => {
         )
       )
       .then(async () => {
-        // Clean out any accidental module scripts from active caches
+        // Clean out any accidental module scripts or poisoned HTML entries from active caches
         for (const cacheName of [SHELL_CACHE, RUNTIME_CACHE]) {
           try {
             const cache = await caches.open(cacheName);
@@ -158,6 +195,11 @@ self.addEventListener('activate', (event) => {
                 reqUrl.searchParams.has('t') ||
                 reqUrl.searchParams.has('import')
               ) {
+                await cache.delete(req);
+                continue;
+              }
+              const matched = await cache.match(req);
+              if (matched && !isValidResponseForPath(reqUrl.pathname, matched)) {
                 await cache.delete(req);
               }
             }
@@ -301,7 +343,7 @@ self.addEventListener('fetch', (event) => {
       (async () => {
         try {
           const response = await fetchWithTimeout(request, NAVIGATE_TIMEOUT_MS);
-          if (response && response.ok && url.origin === self.location.origin) {
+          if (response && response.ok && url.origin === self.location.origin && isHtmlResponse(response)) {
             const copy = response.clone();
             caches
               .open(SHELL_CACHE)
@@ -352,19 +394,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets (JS, CSS, images, icons, fonts): Cache-First / Stale-While-Revalidate
+  // Same-origin static assets (JS, CSS, images, icons, fonts): validate MIME before serving or caching
   if (url.origin === self.location.origin) {
     event.respondWith(
       caches.open(RUNTIME_CACHE).then(async (runtimeCache) => {
         const shellCache = await caches.open(SHELL_CACHE);
-        const cached =
+        let cached =
           (await shellCache.match(request, { ignoreVary: true })) ||
           (await runtimeCache.match(request, { ignoreVary: true })) ||
           (await caches.match(request, { ignoreVary: true }));
 
+        if (cached && !isValidResponseForPath(url.pathname, cached)) {
+          await shellCache.delete(request).catch(() => {});
+          await runtimeCache.delete(request).catch(() => {});
+          cached = undefined;
+        }
+
         const networkPromise = fetch(request)
           .then((response) => {
-            if (response && response.ok) {
+            if (isValidResponseForPath(url.pathname, response)) {
               runtimeCache.put(request, response.clone()).catch(() => {});
             }
             return response;
@@ -377,14 +425,11 @@ self.addEventListener('fetch', (event) => {
         }
 
         const networkResponse = await networkPromise;
-        if (networkResponse) return networkResponse;
+        if (networkResponse) {
+          return networkResponse;
+        }
 
-        return (
-          (await shellCache.match(request, { ignoreSearch: true, ignoreVary: true })) ||
-          (await runtimeCache.match(request, { ignoreSearch: true, ignoreVary: true })) ||
-          (await caches.match(request, { ignoreSearch: true, ignoreVary: true })) ||
-          Response.error()
-        );
+        return Response.error();
       })
     );
   }

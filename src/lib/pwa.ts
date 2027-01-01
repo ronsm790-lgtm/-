@@ -6,12 +6,88 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 const ACTIVE_SW_CACHE_PATTERN = /^almuntadhar-pwa-v(\d+)/;
-const MIN_PRESERVED_SW_VERSION = 30;
+const MIN_PRESERVED_SW_VERSION = 32;
+const RECOVERY_FLAG_KEY = 'almuntadhar_chunk_recovery_attempted_v1';
 
 function isLegacyCacheKey(key: string): boolean {
   const match = ACTIVE_SW_CACHE_PATTERN.exec(key);
   if (!match) return false;
   return Number(match[1]) < MIN_PRESERVED_SW_VERSION;
+}
+
+export async function clearAllServiceWorkerCaches(): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const keys = await window.caches.keys();
+    await Promise.all(keys.map((key) => window.caches.delete(key).catch(() => false)));
+  } catch {
+    // ignore cache clear errors
+  }
+}
+
+export function recoverFromStaleAssets(): void {
+  if (typeof window === 'undefined') return;
+  if (navigator.onLine === false) return;
+  try {
+    if (window.sessionStorage.getItem(RECOVERY_FLAG_KEY) === '1') return;
+    window.sessionStorage.setItem(RECOVERY_FLAG_KEY, '1');
+  } catch {
+    // continue even if sessionStorage is blocked
+  }
+  void (async () => {
+    await clearAllServiceWorkerCaches();
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+      await Promise.all(regs.map((r) => r.update().catch(() => undefined)));
+    }
+    window.location.reload();
+  })();
+}
+
+export function installBootRecoveryHandlers(): void {
+  if (typeof window === 'undefined') return;
+
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    recoverFromStaleAssets();
+  });
+
+  window.addEventListener(
+    'error',
+    (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+        const src =
+          (target as HTMLScriptElement).src || (target as HTMLLinkElement).href || '';
+        if (src.includes('/assets/')) {
+          recoverFromStaleAssets();
+        }
+        return;
+      }
+      const msg = String(event.message || '').toLowerCase();
+      if (
+        msg.includes('expected a javascript module script') ||
+        msg.includes('failed to fetch dynamically imported module') ||
+        msg.includes('importing a module script failed') ||
+        msg.includes('chunkloaderror')
+      ) {
+        recoverFromStaleAssets();
+      }
+    },
+    true
+  );
+
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = String((event.reason as Error)?.message || event.reason || '').toLowerCase();
+    if (
+      reason.includes('failed to fetch dynamically imported module') ||
+      reason.includes('importing a module script failed') ||
+      reason.includes('expected a javascript module script') ||
+      reason.includes('chunkloaderror')
+    ) {
+      recoverFromStaleAssets();
+    }
+  });
 }
 
 export function registerServiceWorker(): void {

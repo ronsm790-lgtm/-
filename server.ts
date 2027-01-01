@@ -10452,8 +10452,41 @@ async function startServer() {
     });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    const STATIC_EXT_RE = /\.(?:js|mjs|cjs|css|map|json|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|eot|wasm)$/i;
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (
+            normalized.endsWith('/index.html') ||
+            normalized.endsWith('/precache-manifest.json') ||
+            normalized.endsWith('/sw.js') ||
+            normalized.endsWith('/firebase-messaging-sw.js')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (
+            normalized.includes('/assets/') &&
+            /\.(?:js|css|woff2?)$/i.test(normalized)
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
+    app.get('*', (req, res) => {
+      // Never serve index.html (text/html 200 OK) for missing hashed JS/CSS chunks or static assets.
+      // Returning 404 prevents MIME-type failures and Service Worker cache poisoning after deploys.
+      if (
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/api/') ||
+        req.path.startsWith('/uploads/') ||
+        STATIC_EXT_RE.test(req.path)
+      ) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
