@@ -59,64 +59,136 @@ const BYPASS_HOSTS = [
   'play.google.com',
 ];
 
+function normalizeSameOriginAssetUrl(raw) {
+  const value = (raw || '').trim();
+  if (!value || value.startsWith('#') || value.startsWith('data:') || value.startsWith('mailto:')) {
+    return null;
+  }
+  try {
+    const resolved = new URL(value, self.location.origin);
+    if (resolved.origin !== self.location.origin) {
+      return { external: true, url: resolved };
+    }
+    if (
+      resolved.pathname.endsWith('/assets/app-icon.png') ||
+      resolved.pathname.startsWith('/src/') ||
+      resolved.pathname.startsWith('/node_modules/') ||
+      resolved.pathname.startsWith('/@') ||
+      resolved.pathname.includes('.vite/') ||
+      resolved.pathname.includes('/assets/aistudio/Screenshot') ||
+      resolved.pathname.includes('/assets/aistudio/Picsart_')
+    ) {
+      return null;
+    }
+    return { external: false, url: resolved, key: `${resolved.pathname}${resolved.search}` };
+  } catch {
+    return null;
+  }
+}
+
 function extractShellAssetUrls(htmlText) {
+  const scriptAndStyleUrls = new Set();
   const sameOriginUrls = new Set();
   const externalFontCssUrls = new Set();
-  const attrRegex = /(?:src|href)=["']([^"']+)["']/gi;
+
+  // 1) Explicitly extract all <script ... src="..."> tags
+  const scriptTagRegex = /<script\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))[^>]*>/gi;
   let match;
-  while ((match = attrRegex.exec(htmlText)) !== null) {
-    const raw = (match[1] || '').trim();
-    if (!raw || raw.startsWith('#') || raw.startsWith('data:') || raw.startsWith('mailto:')) {
-      continue;
-    }
-    try {
-      const resolved = new URL(raw, self.location.origin);
-      if (
-        resolved.origin === self.location.origin &&
-        !resolved.pathname.endsWith('/assets/app-icon.png') &&
-        !resolved.pathname.startsWith('/src/') &&
-        !resolved.pathname.startsWith('/node_modules/') &&
-        !resolved.pathname.startsWith('/@')
-      ) {
-        sameOriginUrls.add(`${resolved.pathname}${resolved.search}`);
-      } else if (resolved.hostname === 'fonts.googleapis.com') {
-        externalFontCssUrls.add(resolved.href);
-      }
-    } catch {
-      // ignore invalid URL
+  while ((match = scriptTagRegex.exec(htmlText)) !== null) {
+    const raw = match[1] || match[2] || match[3] || '';
+    const parsed = normalizeSameOriginAssetUrl(raw);
+    if (parsed && !parsed.external) {
+      scriptAndStyleUrls.add(parsed.key);
     }
   }
+
+  // 2) Explicitly extract all <link ... rel="stylesheet"|"modulepreload" ... href="..."> tags (any attribute order)
+  const linkTagRegex = /<link\b[^>]*>/gi;
+  while ((match = linkTagRegex.exec(htmlText)) !== null) {
+    const tag = match[0];
+    const relMatch = /\brel\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))/i.exec(tag);
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))/i.exec(tag);
+    if (!hrefMatch) continue;
+    const rel = (relMatch ? relMatch[1] || relMatch[2] || relMatch[3] || '' : '').toLowerCase();
+    const href = hrefMatch[1] || hrefMatch[2] || hrefMatch[3] || '';
+    const parsed = normalizeSameOriginAssetUrl(href);
+    if (!parsed) continue;
+
+    const isStylesheet = /\bstylesheet\b/.test(rel);
+    const isModulePreload = /\bmodulepreload\b/.test(rel);
+    if (parsed.external) {
+      if (isStylesheet && parsed.url.hostname === 'fonts.googleapis.com') {
+        externalFontCssUrls.add(parsed.url.href);
+      }
+      continue;
+    }
+
+    if (isStylesheet || isModulePreload) {
+      scriptAndStyleUrls.add(parsed.key);
+    } else if (/\b(?:icon|apple-touch-icon|manifest)\b/.test(rel)) {
+      sameOriginUrls.add(parsed.key);
+    }
+  }
+
   return {
+    scriptAndStyleUrls: Array.from(scriptAndStyleUrls),
     sameOriginUrls: Array.from(sameOriginUrls),
     externalFontCssUrls: Array.from(externalFontCssUrls),
   };
+}
+
+async function putAssetIntoShellCache(cache, assetUrl) {
+  try {
+    const res = await fetch(new Request(assetUrl, { cache: 'reload' }));
+    const p = new URL(assetUrl, self.location.origin).pathname;
+    if (isValidResponseForPath(p, res)) {
+      await cache.put(assetUrl, res);
+    }
+  } catch {
+    // ignore individual asset precache error while offline
+  }
 }
 
 async function precacheAppShell() {
   const cache = await caches.open(SHELL_CACHE);
 
   await Promise.allSettled(
-    PRECACHE_URLS.map((url) =>
-      cache.add(new Request(url, { cache: 'reload' })).catch(() => null)
-    )
+    PRECACHE_URLS.map((url) => putAssetIntoShellCache(cache, url))
   );
 
+  const coreShellUrls = new Set();
   const extraUrls = new Set();
   const fontCssUrls = new Set();
 
+  // Fetch /index.html and explicitly cache all same-origin <script src> and <link rel="stylesheet" href> tags into SHELL_CACHE
   try {
-    const manifestRes = await fetch('/precache-manifest.json', { cache: 'reload' });
+    const htmlRes = await fetch(new Request('/index.html', { cache: 'reload' }));
+    if (htmlRes && htmlRes.ok && isHtmlResponse(htmlRes)) {
+      await cache.put('/index.html', htmlRes.clone()).catch(() => {});
+      await cache.put('/', htmlRes.clone()).catch(() => {});
+      const htmlText = await htmlRes.text();
+      const extracted = extractShellAssetUrls(htmlText);
+      extracted.scriptAndStyleUrls.forEach((u) => coreShellUrls.add(u));
+      extracted.sameOriginUrls.forEach((u) => extraUrls.add(u));
+      extracted.externalFontCssUrls.forEach((u) => fontCssUrls.add(u));
+    }
+  } catch {
+    // ignore HTML discovery error if offline during registration
+  }
+
+  try {
+    const manifestRes = await fetch(new Request('/precache-manifest.json', { cache: 'reload' }));
     if (manifestRes && manifestRes.ok) {
       const list = await manifestRes.json();
       if (Array.isArray(list)) {
         list.forEach((item) => {
-          if (
-            typeof item === 'string' &&
-            item.startsWith('/') &&
-            !item.includes('/assets/aistudio/Screenshot') &&
-            !item.includes('/assets/aistudio/Picsart_')
-          ) {
-            extraUrls.add(item);
+          const parsed = typeof item === 'string' ? normalizeSameOriginAssetUrl(item) : null;
+          if (parsed && !parsed.external) {
+            if (/\.(?:js|mjs|cjs|css)$/i.test(parsed.url.pathname)) {
+              coreShellUrls.add(parsed.key);
+            } else {
+              extraUrls.add(parsed.key);
+            }
           }
         });
       }
@@ -125,33 +197,15 @@ async function precacheAppShell() {
     // dev mode does not require precache-manifest.json
   }
 
-  try {
-    const htmlRes = await fetch('/index.html', { cache: 'reload' });
-    if (htmlRes && htmlRes.ok && isHtmlResponse(htmlRes)) {
-      await cache.put('/index.html', htmlRes.clone()).catch(() => {});
-      await cache.put('/', htmlRes.clone()).catch(() => {});
-      const htmlText = await htmlRes.text();
-      const extracted = extractShellAssetUrls(htmlText);
-      extracted.sameOriginUrls.forEach((u) => extraUrls.add(u));
-      extracted.externalFontCssUrls.forEach((u) => fontCssUrls.add(u));
-    }
-  } catch {
-    // ignore HTML discovery error if offline during registration
+  if (coreShellUrls.size > 0) {
+    await Promise.allSettled(
+      Array.from(coreShellUrls).map((url) => putAssetIntoShellCache(cache, url))
+    );
   }
 
   if (extraUrls.size > 0) {
     await Promise.allSettled(
-      Array.from(extraUrls).map(async (url) => {
-        try {
-          const res = await fetch(url, { cache: 'reload' });
-          const p = new URL(url, self.location.origin).pathname;
-          if (isValidResponseForPath(p, res)) {
-            await cache.put(url, res);
-          }
-        } catch {
-          // ignore individual asset precache error
-        }
-      })
+      Array.from(extraUrls).map((url) => putAssetIntoShellCache(cache, url))
     );
   }
 
@@ -308,20 +362,60 @@ function fetchWithTimeout(request, timeoutMs) {
 
 async function resolveCachedNavigationShell(pathname) {
   const shell = await caches.open(SHELL_CACHE);
-  const exact = await shell.match(pathname, { ignoreVary: true });
-  if (exact) return exact;
-  const indexCached = await shell.match('/index.html', {
-    ignoreSearch: true,
-    ignoreVary: true,
-  });
-  if (indexCached) return indexCached;
-  const rootCached = await shell.match('/', { ignoreVary: true });
-  if (rootCached) return rootCached;
-  const anyIndex = await caches.match('/index.html', { ignoreSearch: true, ignoreVary: true });
-  if (anyIndex) return anyIndex;
-  const anyRoot = await caches.match('/', { ignoreSearch: true, ignoreVary: true });
-  if (anyRoot) return anyRoot;
+  const candidates = [
+    await shell.match('/index.html', { ignoreSearch: true, ignoreVary: true }),
+    await shell.match(pathname, { ignoreSearch: true, ignoreVary: true }),
+    await shell.match('/', { ignoreSearch: true, ignoreVary: true }),
+    await caches.match('/index.html', { ignoreSearch: true, ignoreVary: true }),
+    await caches.match('/', { ignoreSearch: true, ignoreVary: true }),
+  ];
+  for (const res of candidates) {
+    if (res && isHtmlResponse(res)) {
+      return res;
+    }
+  }
   return buildEmergencyOfflineShell();
+}
+
+function buildOfflineSubresourceFallback(pathname) {
+  if (/\.css$/i.test(pathname)) {
+    return new Response('', {
+      status: 200,
+      headers: { 'Content-Type': 'text/css; charset=utf-8' },
+    });
+  }
+  if (/\.(?:js|mjs|cjs)$/i.test(pathname)) {
+    return new Response('', {
+      status: 503,
+      statusText: 'Offline',
+      headers: { 'Content-Type': 'application/javascript; charset=utf-8' },
+    });
+  }
+  if (/\.json$/i.test(pathname)) {
+    return new Response('{}', {
+      status: 503,
+      statusText: 'Offline',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    });
+  }
+  if (/\.(?:png|jpg|jpeg|webp|gif|svg|ico)$/i.test(pathname)) {
+    const transparentSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
+    return new Response(transparentSvg, {
+      status: 200,
+      headers: { 'Content-Type': 'image/svg+xml; charset=utf-8' },
+    });
+  }
+  if (/\.(?:woff2?|ttf|eot|otf)$/i.test(pathname)) {
+    return new Response(null, {
+      status: 204,
+      statusText: 'Offline Font Skipped',
+    });
+  }
+  return new Response('', {
+    status: 503,
+    statusText: 'Offline',
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
 }
 
 self.addEventListener('fetch', (event) => {
@@ -337,7 +431,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // SPA navigation: Network-First with timeout and offline fallback to cached /index.html
+  // SPA navigation: Network-First with timeout and guaranteed fallback to SHELL_CACHE index.html
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
@@ -354,8 +448,10 @@ self.addEventListener('fetch', (event) => {
                 }
               })
               .catch(() => {});
+            return response;
           }
-          return response;
+          // Non-ok (e.g. 5xx) or non-HTML navigation response: fall back to cached shell
+          return resolveCachedNavigationShell(url.pathname);
         } catch {
           return resolveCachedNavigationShell(url.pathname);
         }
@@ -364,7 +460,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Google Fonts: Cache-First for fast offline Arabic typography
+  // Google Fonts: Cache-First with safe non-ERR_FAILED offline fallbacks
   if (
     url.hostname === 'fonts.googleapis.com' ||
     url.hostname === 'fonts.gstatic.com'
@@ -380,29 +476,33 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         } catch {
-          if (cached) return cached;
           if (url.hostname === 'fonts.googleapis.com') {
             return new Response('', {
               status: 200,
               headers: { 'Content-Type': 'text/css; charset=utf-8' },
             });
           }
-          return Response.error();
+          return new Response(null, {
+            status: 204,
+            statusText: 'Offline Font Skipped',
+          });
         }
       })
     );
     return;
   }
 
-  // Same-origin static assets (JS, CSS, images, icons, fonts): validate MIME before serving or caching
+  // Same-origin static assets (JS, CSS, images, icons, fonts): validate MIME and never return ERR_FAILED offline
   if (url.origin === self.location.origin) {
     event.respondWith(
       caches.open(RUNTIME_CACHE).then(async (runtimeCache) => {
         const shellCache = await caches.open(SHELL_CACHE);
         let cached =
           (await shellCache.match(request, { ignoreVary: true })) ||
+          (await shellCache.match(request, { ignoreSearch: true, ignoreVary: true })) ||
           (await runtimeCache.match(request, { ignoreVary: true })) ||
-          (await caches.match(request, { ignoreVary: true }));
+          (await runtimeCache.match(request, { ignoreSearch: true, ignoreVary: true })) ||
+          (await caches.match(request, { ignoreSearch: true, ignoreVary: true }));
 
         if (cached && !isValidResponseForPath(url.pathname, cached)) {
           await shellCache.delete(request).catch(() => {});
@@ -413,7 +513,10 @@ self.addEventListener('fetch', (event) => {
         const networkPromise = fetch(request)
           .then((response) => {
             if (isValidResponseForPath(url.pathname, response)) {
-              runtimeCache.put(request, response.clone()).catch(() => {});
+              const targetCache = /\.(?:js|mjs|cjs|css)$/i.test(url.pathname)
+                ? shellCache
+                : runtimeCache;
+              targetCache.put(request, response.clone()).catch(() => {});
             }
             return response;
           })
@@ -429,7 +532,7 @@ self.addEventListener('fetch', (event) => {
           return networkResponse;
         }
 
-        return Response.error();
+        return buildOfflineSubresourceFallback(url.pathname);
       })
     );
   }
