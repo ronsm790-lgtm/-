@@ -37,6 +37,7 @@ import { resolveEffectiveSelectedYearId } from './lib/academicYearRules.ts';
 import { resolveAcademicYearsWithFallback } from './core/portalCore.ts';
 import {
   clearOfflineAdminSession,
+  hasAnyCachedPortalData,
   loadOfflineAdminSession,
   loadOfflineBootstrap,
   pruneStaleYearsFromOfflineCaches,
@@ -161,13 +162,30 @@ function AppShell() {
     []
   );
 
+  const [firstOfflineEmpty, setFirstOfflineEmpty] = useState(false);
+
   const loadPublicBootstrap = useCallback(
     async (yearId?: number | null) => {
-      setYearsLoading(true);
       const cachedBoot = loadOfflineBootstrap(yearId);
       if (cachedBoot) {
         applyBootstrapPayload(cachedBoot);
         setBootLoading(false);
+        setFirstOfflineEmpty(false);
+      }
+      if (isClientOffline()) {
+        if (!cachedBoot) {
+          setAcademicYears((prev) =>
+            resolveAcademicYearsWithFallback(prev, DEFAULT_SETTINGS.academicYear) as AcademicYear[]
+          );
+          setFirstOfflineEmpty(!hasAnyCachedPortalData());
+        }
+        setYearsLoading(false);
+        setBootLoading(false);
+        return;
+      }
+      setFirstOfflineEmpty(false);
+      if (!cachedBoot) {
+        setYearsLoading(true);
       }
       try {
         const qs = yearId ? `?yearId=${yearId}` : '';
@@ -267,7 +285,13 @@ function AppShell() {
       setBootLoading(false);
     })();
 
+    const handleOnlineBootstrap = () => {
+      void loadPublicBootstrap(selectedYearIdRef.current);
+    };
+    window.addEventListener('online', handleOnlineBootstrap);
+
     return () => {
+      window.removeEventListener('online', handleOnlineBootstrap);
       unsubToken();
     };
   }, [loadPublicBootstrap]);
@@ -539,7 +563,7 @@ function AppShell() {
             onSelectYear={handleSelectPublicYear}
             announcements={announcements}
           />
-          <OfflineStatusPill />
+          <OfflineStatusPill firstOfflineEmpty={firstOfflineEmpty} />
         </div>
       </PrintSettingsProvider>
     </ErrorBoundary>

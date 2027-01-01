@@ -282,3 +282,63 @@ test('executeOptimisticMutation applies immediately and rolls back on non-offlin
   assert.equal(committed, true);
   assert.deepEqual(state, ['offline-saved', 'old']);
 });
+
+test('pauses listeners when offline and resumes only when both online and foregrounded', () => {
+  let hidden = false;
+  let online = true;
+  const visListeners = new Set<() => void>();
+  const connListeners = new Set<() => void>();
+
+  const registry = new RealtimeListenerRegistry({
+    isHidden: () => hidden,
+    isOnline: () => online,
+    onVisibilityChange: (cb) => {
+      visListeners.add(cb);
+      return () => visListeners.delete(cb);
+    },
+    onConnectivityChange: (cb) => {
+      connListeners.add(cb);
+      return () => connListeners.delete(cb);
+    },
+  });
+
+  let attachCount = 0;
+  let detachCount = 0;
+  const unsub = registry.subscribe({
+    key: 'announcements:live',
+    attach: () => {
+      attachCount += 1;
+      return () => {
+        detachCount += 1;
+      };
+    },
+    onData: () => {},
+  });
+
+  assert.equal(attachCount, 1);
+  assert.equal(registry.getStats().paused, false);
+
+  // Going offline detaches active listener immediately
+  online = false;
+  for (const cb of connListeners) cb();
+  assert.equal(detachCount, 1);
+  assert.equal(registry.getStats().paused, true);
+  assert.equal(registry.getStats().attachedListeners, 0);
+
+  // Coming back online while still hidden keeps listener paused
+  hidden = true;
+  online = true;
+  for (const cb of connListeners) cb();
+  assert.equal(attachCount, 1);
+  assert.equal(registry.getStats().paused, true);
+
+  // Returning to foreground while online re-attaches listener
+  hidden = false;
+  for (const cb of visListeners) cb();
+  assert.equal(attachCount, 2);
+  assert.equal(registry.getStats().paused, false);
+
+  unsub();
+  assert.equal(detachCount, 2);
+  assert.equal(connListeners.size, 0);
+});

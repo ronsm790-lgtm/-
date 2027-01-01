@@ -139,7 +139,11 @@ const ADMIN_SESSION_MIRROR_KEY = `${KEY_PREFIX}admin_session`;
 function isSmallSyncKey(key: string): boolean {
   return (
     key === ADMIN_SESSION_MIRROR_KEY ||
-    key.startsWith(`${KEY_PREFIX}bootstrap:`)
+    key.startsWith(`${KEY_PREFIX}bootstrap:`) ||
+    key === `${KEY_PREFIX}home_announcements:public` ||
+    key.includes('weekly_schedules') ||
+    key.includes('exam_schedules') ||
+    key.includes('notifications')
   );
 }
 
@@ -696,5 +700,32 @@ export function loadOfflineStudentHallExamSeatAssignments(
     `${EXAM_SEATING_STUDENT_HALL_PREFIX}${cleanId}`
   );
 }
+
+export function hasAnyCachedPortalData(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (loadOfflineBootstrap() !== null) return true;
+  if (loadOfflineAdminSnapshot() !== null) return true;
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (
+        key &&
+        (key.startsWith(`${KEY_PREFIX}bootstrap:`) ||
+          key.startsWith(`${KEY_PREFIX}admin_snapshot:`) ||
+          key.startsWith(`${KEY_PREFIX}student_results:`) ||
+          key.startsWith(`${KEY_PREFIX}student_attendance:`) ||
+          key === ADMIN_SESSION_MIRROR_KEY ||
+          key === 'almuntadhar_parent_session_v1' ||
+          key === 'almuntadhar_student_session_v1')
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return false;
+}
+
 
 

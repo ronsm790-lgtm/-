@@ -1,6 +1,8 @@
 export interface VisibilityAdapter {
   isHidden: () => boolean;
   onVisibilityChange: (listener: () => void) => () => void;
+  isOnline?: () => boolean;
+  onConnectivityChange?: (listener: () => void) => () => void;
 }
 
 export interface ManagedListenerOptions<T> {
@@ -100,6 +102,10 @@ export function createBrowserVisibilityAdapter(): VisibilityAdapter {
       if (typeof document === 'undefined') return false;
       return document.visibilityState === 'hidden' || Boolean(document.hidden);
     },
+    isOnline: () => {
+      if (typeof navigator === 'undefined') return true;
+      return navigator.onLine !== false;
+    },
     onVisibilityChange: (listener: () => void) => {
       if (typeof document === 'undefined' && typeof window === 'undefined') {
         return () => {};
@@ -122,6 +128,16 @@ export function createBrowserVisibilityAdapter(): VisibilityAdapter {
         }
       };
     },
+    onConnectivityChange: (listener: () => void) => {
+      if (typeof window === 'undefined') return () => {};
+      const handle = () => listener();
+      window.addEventListener('online', handle);
+      window.addEventListener('offline', handle);
+      return () => {
+        window.removeEventListener('online', handle);
+        window.removeEventListener('offline', handle);
+      };
+    },
   };
 }
 
@@ -129,28 +145,53 @@ export class RealtimeListenerRegistry {
   private readonly channels = new Map<string, ChannelEntry<any>>();
   private readonly visibility: VisibilityAdapter;
   private visibilityUnsub: (() => void) | null = null;
+  private connectivityUnsub: (() => void) | null = null;
   private paused = false;
 
   constructor(visibility: VisibilityAdapter = createBrowserVisibilityAdapter()) {
     this.visibility = visibility;
-    this.paused = this.visibility.isHidden();
+    this.paused = this.shouldPause();
+  }
+
+  private isOfflineNow(): boolean {
+    return typeof this.visibility.isOnline === 'function' ? !this.visibility.isOnline() : false;
+  }
+
+  private shouldPause(): boolean {
+    return this.visibility.isHidden() || this.isOfflineNow();
+  }
+
+  private syncPauseState(): void {
+    if (this.shouldPause()) {
+      this.pauseAll();
+    } else {
+      this.resumeAll();
+    }
   }
 
   private ensureVisibilityBound(): void {
-    if (this.visibilityUnsub) return;
-    this.visibilityUnsub = this.visibility.onVisibilityChange(() => {
-      if (this.visibility.isHidden()) {
-        this.pauseAll();
-      } else {
-        this.resumeAll();
-      }
-    });
+    if (!this.visibilityUnsub) {
+      this.visibilityUnsub = this.visibility.onVisibilityChange(() => {
+        this.syncPauseState();
+      });
+    }
+    if (!this.connectivityUnsub && typeof this.visibility.onConnectivityChange === 'function') {
+      this.connectivityUnsub = this.visibility.onConnectivityChange(() => {
+        this.syncPauseState();
+      });
+    }
   }
 
   private teardownVisibilityIfIdle(): void {
-    if (this.channels.size === 0 && this.visibilityUnsub) {
-      this.visibilityUnsub();
-      this.visibilityUnsub = null;
+    if (this.channels.size === 0) {
+      if (this.visibilityUnsub) {
+        this.visibilityUnsub();
+        this.visibilityUnsub = null;
+      }
+      if (this.connectivityUnsub) {
+        this.connectivityUnsub();
+        this.connectivityUnsub = null;
+      }
     }
   }
 
@@ -225,7 +266,7 @@ export class RealtimeListenerRegistry {
     }
 
     this.ensureVisibilityBound();
-    this.paused = this.visibility.isHidden();
+    this.paused = this.shouldPause();
 
     const subscriber: SubscriberEntry<T> = {
       onData: options.onData,
@@ -287,7 +328,8 @@ export class RealtimeListenerRegistry {
   }
 
   resumeAll(): void {
-    if (!this.paused && !this.visibility.isHidden()) {
+    if (this.shouldPause()) return;
+    if (!this.paused) {
       // Even if not marked paused, ensure any active channel that missed initial attach is attached
       for (const channel of this.channels.values()) {
         if (!channel.attached && channel.subscribers.size > 0) {
@@ -296,7 +338,6 @@ export class RealtimeListenerRegistry {
       }
       return;
     }
-    if (this.visibility.isHidden()) return;
     this.paused = false;
     for (const channel of this.channels.values()) {
       if (channel.subscribers.size > 0 && !channel.attached) {

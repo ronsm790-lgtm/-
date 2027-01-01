@@ -33,6 +33,7 @@ import {
   subscribeToStudentAttendance,
   subscribeToStudentPublishedGrades,
 } from '../lib/firestoreService.ts';
+import { isClientOffline } from '../lib/firebase.ts';
 import { getSingleStudentFromFirestore, loadSchoolStructure } from '../lib/firestoreStore.ts';
 import {
   classifyFirestoreError,
@@ -715,6 +716,14 @@ export function StudentDashboard({
         }
       }
 
+      if (isClientOffline()) {
+        if (!cached && !reportRef.current && !allReportRef.current) {
+          setGradesMessage('وضع عدم الاتصال - بانتظار أول اتصال بالإنترنت لمزامنة البيانات');
+        }
+        setLoadingReport(false);
+        return;
+      }
+
       try {
         const data = await apiFetch<{
           mode?: 'single' | 'all' | 'registered_no_grades';
@@ -867,6 +876,14 @@ export function StudentDashboard({
         if (!areValuesStructurallyEqual(attendanceReportRef.current, cachedAtt)) {
           setAttendanceReport(cachedAtt);
         }
+      }
+
+      if (isClientOffline()) {
+        if (!cachedAtt && !attendanceReportRef.current) {
+          setAttendanceMessage('وضع عدم الاتصال - بانتظار أول اتصال بالإنترنت لمزامنة البيانات');
+        }
+        setLoadingAttendance(false);
+        return;
       }
 
       try {

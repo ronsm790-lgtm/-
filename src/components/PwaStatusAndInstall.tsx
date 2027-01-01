@@ -8,53 +8,68 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { subscribeOfflineQueue } from '../lib/offlineSync.ts';
+import { subscribeOfflineQueue, subscribeSyncPhase, type SyncPhase } from '../lib/offlineSync.ts';
+import { formatOfflineSyncStatusMessage } from '../lib/offlineRules.ts';
+import { hasAnyCachedPortalData } from '../lib/offlineCache.ts';
 import { useOnlineStatus, usePWAInstall } from '../lib/pwa.ts';
 
-export function OfflineStatusPill() {
+export function OfflineStatusPill({ firstOfflineEmpty }: { firstOfflineEmpty?: boolean }) {
   const { isOnline, justReconnected } = useOnlineStatus();
   const [pendingCount, setPendingCount] = useState(0);
+  const [syncPhase, setSyncPhase] = useState<SyncPhase>('idle');
 
   useEffect(() => {
-    return subscribeOfflineQueue((count) => {
+    const unsubQ = subscribeOfflineQueue((count) => {
       setPendingCount(count);
     });
+    const unsubPhase = subscribeSyncPhase((phase) => {
+      setSyncPhase(phase);
+    });
+    return () => {
+      unsubQ();
+      unsubPhase();
+    };
   }, []);
 
-  if (isOnline && !justReconnected && pendingCount === 0) return null;
+  const isEmptyOffline = !isOnline && (firstOfflineEmpty ?? !hasAnyCachedPortalData());
+  const message = formatOfflineSyncStatusMessage({
+    isOnline,
+    pendingCount,
+    syncPhase,
+    firstOfflineEmpty: isEmptyOffline,
+    justReconnected,
+  });
+
+  if (!message) return null;
+
+  const isSynced = isOnline && pendingCount === 0 && (syncPhase === 'synced' || justReconnected);
+  const isError = isOnline && syncPhase === 'error' && pendingCount === 0;
 
   return (
     <div
       role="status"
       aria-live="polite"
       data-testid="offline-status-pill"
-      className={`no-print fixed bottom-16 lg:bottom-5 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-full shadow-lg border text-xs font-bold transition-all ${
+      className={`no-print fixed bottom-16 lg:bottom-16 left-4 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-full shadow-lg border text-xs font-bold transition-all max-w-[calc(100vw-2rem)] ${
         !isOnline
           ? 'bg-[#0B1F3A] text-amber-200 border-[#C59B27]/70'
-          : pendingCount > 0
-            ? 'bg-[#132F56] text-amber-100 border-[#C59B27]/60'
-            : 'bg-emerald-900 text-emerald-50 border-emerald-500/60'
+          : isError
+            ? 'bg-rose-950 text-rose-100 border-rose-500/60'
+            : pendingCount > 0 || syncPhase === 'syncing'
+              ? 'bg-[#132F56] text-amber-100 border-[#C59B27]/60'
+              : isSynced
+                ? 'bg-emerald-900 text-emerald-50 border-emerald-500/60'
+                : 'bg-[#0B1F3A] text-white border-[#C59B27]/50'
       }`}
     >
       {!isOnline ? (
-        <>
-          <WifiOff className="w-4 h-4 text-[#C59B27] shrink-0" />
-          <span>
-            غير متصل — تصفح البيانات المخزنة
-            {pendingCount > 0 ? ` (${pendingCount} عملية بانتظار المزامنة التلقائية)` : ' مع المزامنة التلقائية لاحقاً'}
-          </span>
-        </>
-      ) : pendingCount > 0 ? (
-        <>
-          <Wifi className="w-4 h-4 text-[#C59B27] shrink-0 animate-pulse" />
-          <span>متصل — جاري مزامنة {pendingCount} تغييرات تلقائياً...</span>
-        </>
+        <WifiOff className="w-4 h-4 text-[#C59B27] shrink-0" />
+      ) : isSynced ? (
+        <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
       ) : (
-        <>
-          <Wifi className="w-4 h-4 text-emerald-300 shrink-0" />
-          <span>عاد الاتصال بالإنترنت — تمت مزامنة البيانات تلقائياً</span>
-        </>
+        <Wifi className={`w-4 h-4 text-[#C59B27] shrink-0 ${syncPhase === 'syncing' || pendingCount > 0 ? 'animate-pulse' : ''}`} />
       )}
+      <span className="truncate">{message}</span>
     </div>
   );
 }

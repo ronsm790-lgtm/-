@@ -5,20 +5,30 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+const ACTIVE_SW_CACHE_PATTERN = /^almuntadhar-pwa-v(\d+)/;
+const MIN_PRESERVED_SW_VERSION = 30;
+
+function isLegacyCacheKey(key: string): boolean {
+  const match = ACTIVE_SW_CACHE_PATTERN.exec(key);
+  if (!match) return false;
+  return Number(match[1]) < MIN_PRESERVED_SW_VERSION;
+}
+
 export function registerServiceWorker(): void {
   if (typeof window === 'undefined') {
     return;
   }
 
-  // Purge any stale pre-v5 caches or cached dev module scripts from window.caches
+  // Only purge genuinely obsolete pre-v30 SW caches and stray dev module entries.
+  // Never delete the currently active Service Worker cache!
   if ('caches' in window) {
     window.caches
       .keys()
       .then(async (keys) => {
         for (const key of keys) {
-          if (!key.startsWith('almuntadhar-pwa-v5')) {
+          if (isLegacyCacheKey(key)) {
             await window.caches.delete(key).catch(() => {});
-          } else {
+          } else if (ACTIVE_SW_CACHE_PATTERN.test(key)) {
             const cache = await window.caches.open(key).catch(() => null);
             if (cache) {
               const reqs = await cache.keys();
@@ -44,11 +54,13 @@ export function registerServiceWorker(): void {
     return;
   }
 
-  window.addEventListener('load', () => {
+  const doRegister = () => {
     navigator.serviceWorker
       .register('/sw.js', { scope: '/' })
       .then((registration) => {
-        void registration.update().catch(() => {});
+        if (navigator.onLine !== false) {
+          void registration.update().catch(() => {});
+        }
         registration.addEventListener('updatefound', () => {
           const installing = registration.installing;
           if (!installing) return;
@@ -63,15 +75,23 @@ export function registerServiceWorker(): void {
         // SW registration failure should never block portal startup
       });
 
-    navigator.serviceWorker
-      .register('/firebase-messaging-sw.js')
-      .then((registration) => {
-        void registration.update().catch(() => {});
-      })
-      .catch(() => {
-        // Firebase Messaging SW fallback handled at token registration time
-      });
-  });
+    if (navigator.onLine !== false) {
+      navigator.serviceWorker
+        .register('/firebase-messaging-sw.js')
+        .then((registration) => {
+          void registration.update().catch(() => {});
+        })
+        .catch(() => {
+          // Firebase Messaging SW fallback handled at token registration time
+        });
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', doRegister, { once: true });
+  } else {
+    doRegister();
+  }
 }
 
 export function usePWAInstall() {

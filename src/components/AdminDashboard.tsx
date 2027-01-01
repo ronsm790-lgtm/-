@@ -242,7 +242,7 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 				if (isClientOffline()) return;
 			}
 		}
-		if (isClientOffline() && initialCachedRestoredRef.current) return;
+		if (isClientOffline()) return;
 		try {
 			const yrsRes = await apiFetch("/api/admin/academic-years");
 			if (epoch !== getLocalCacheEpoch()) return;

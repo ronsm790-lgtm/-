@@ -1,6 +1,7 @@
-const CACHE_VERSION = 'almuntadhar-pwa-v30';
+const CACHE_VERSION = 'almuntadhar-pwa-v31';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
+const NAVIGATE_TIMEOUT_MS = 4500;
 
 const PRECACHE_URLS = [
   '/',
@@ -205,6 +206,82 @@ function shouldBypassRequest(request, url) {
   return false;
 }
 
+function buildEmergencyOfflineShell() {
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>بوابة إعدادية المنتظر للبنين</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F4F6F9;color:#0B1F3A;font-family:system-ui,-apple-system,sans-serif;padding:20px;box-sizing:border-box}
+    .card{max-width:420px;width:100%;background:#fff;border:1px solid #E2E8F0;border-radius:16px;padding:28px 24px;text-align:center;box-shadow:0 8px 30px rgba(11,31,58,.08)}
+    .badge{display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;background:#0B1F3A;color:#FDE68A;font-size:12px;font-weight:700;margin-bottom:16px}
+    h1{font-size:18px;margin:0 0 10px}
+    p{font-size:13px;line-height:1.8;color:#475569;margin:0 0 20px}
+    button{width:100%;min-height:44px;border:0;border-radius:10px;background:#0B1F3A;color:#fff;font-size:13px;font-weight:700;cursor:pointer}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge">وضع عدم الاتصال</div>
+    <h1>بوابة إعدادية المنتظر للبنين</h1>
+    <p>وضع عدم الاتصال - بانتظار أول اتصال بالإنترنت لمزامنة البيانات.</p>
+    <button type="button" onclick="location.reload()">إعادة المحاولة</button>
+  </main>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 200,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+}
+
+function fetchWithTimeout(request, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('navigate-timeout'));
+      }
+    }, timeoutMs);
+    fetch(request)
+      .then((res) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          resolve(res);
+        }
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+  });
+}
+
+async function resolveCachedNavigationShell(pathname) {
+  const shell = await caches.open(SHELL_CACHE);
+  const exact = await shell.match(pathname, { ignoreVary: true });
+  if (exact) return exact;
+  const indexCached = await shell.match('/index.html', {
+    ignoreSearch: true,
+    ignoreVary: true,
+  });
+  if (indexCached) return indexCached;
+  const rootCached = await shell.match('/', { ignoreVary: true });
+  if (rootCached) return rootCached;
+  const anyIndex = await caches.match('/index.html', { ignoreSearch: true, ignoreVary: true });
+  if (anyIndex) return anyIndex;
+  const anyRoot = await caches.match('/', { ignoreSearch: true, ignoreVary: true });
+  if (anyRoot) return anyRoot;
+  return buildEmergencyOfflineShell();
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   let url;
@@ -218,11 +295,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // SPA navigation: Network-First with fast offline fallback to cached /index.html
+  // SPA navigation: Network-First with timeout and offline fallback to cached /index.html
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
+      (async () => {
+        try {
+          const response = await fetchWithTimeout(request, NAVIGATE_TIMEOUT_MS);
           if (response && response.ok && url.origin === self.location.origin) {
             const copy = response.clone();
             caches
@@ -236,23 +314,10 @@ self.addEventListener('fetch', (event) => {
               .catch(() => {});
           }
           return response;
-        })
-        .catch(async () => {
-          const shell = await caches.open(SHELL_CACHE);
-          const exact = await shell.match(url.pathname, { ignoreVary: true });
-          if (exact) return exact;
-          const indexCached = await shell.match('/index.html', {
-            ignoreSearch: true,
-            ignoreVary: true,
-          });
-          if (indexCached) return indexCached;
-          const rootCached = await shell.match('/', { ignoreVary: true });
-          if (rootCached) return rootCached;
-          return (
-            (await caches.match('/index.html', { ignoreSearch: true, ignoreVary: true })) ||
-            Response.error()
-          );
-        })
+        } catch {
+          return resolveCachedNavigationShell(url.pathname);
+        }
+      })()
     );
     return;
   }
