@@ -1,6 +1,8 @@
 import {
   collection,
   doc,
+  getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -12,31 +14,20 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { getAdminSessionToken, getFirebaseIdToken } from './api.ts';
-import { app, auth, db, firestoreCommitOfflineSafe, isClientOffline, resilientGetDocs } from './firebase.ts';
-import {
-  getLocalCacheEpoch,
-  getSectionSyncCursor,
-  hasAnyStoredRoleSession,
-  setSectionSyncCursor,
-} from './localDbCache.ts';
+import { app, auth, db, firestoreCommitOfflineSafe, isClientOffline } from './firebase.ts';
 import {
   loadOfflineScopedData,
   saveOfflineScopedData,
 } from './offlineCache.ts';
+import { bumpSyncMetaSection } from './syncMetaService.ts';
 import {
-  collectDeletedIdsSince,
-  mergeDeltaRecords,
-  shouldSyncSection,
-} from './smartSyncEngine.ts';
-import {
-  bumpSyncMetaSection,
-  fetchSyncMetaFromFirestore,
-  subscribeToSyncMeta,
-} from './syncMetaService.ts';
+  areValuesStructurallyEqual,
+  realtimeListeners,
+} from './realtimeListenerManager.ts';
 import {
   buildBroadcastNotificationDraft,
-  buildGradeNotificationDraft,
   buildObjectionNotificationDraft,
+  buildStudentPublishedGradeNotifications,
   GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
   GENERIC_PUSH_PLACEHOLDER_BODY,
   getGenericNotificationTitle,
@@ -96,13 +87,25 @@ export async function showLocalBrowserNotificationIfGranted(params: {
   const tag = String(params.id || `ntf_${Date.now()}`);
   if (!markBrowserNotificationShown(tag)) return;
 
-  const safeTitle = getGenericNotificationTitle({
-    category: (params.category || 'announcement') as AppNotification['category'],
-    navigationTarget: (params.navigationTarget || 'home') as AppNotificationNavigationTarget,
-  });
+  const hasCustomGradeBody =
+    params.category === 'grade_published' &&
+    typeof params.body === 'string' &&
+    params.body.trim().length > 0 &&
+    params.body !== GENERIC_NOTIFICATION_PLACEHOLDER_BODY &&
+    params.body !== GENERIC_PUSH_PLACEHOLDER_BODY;
+
+  const safeTitle =
+    hasCustomGradeBody && typeof params.title === 'string' && params.title.trim().length > 0
+      ? params.title.trim()
+      : getGenericNotificationTitle({
+          category: (params.category || 'announcement') as AppNotification['category'],
+          navigationTarget: (params.navigationTarget || 'home') as AppNotificationNavigationTarget,
+        });
+
+  const safeBody = hasCustomGradeBody ? params.body!.trim() : GENERIC_PUSH_PLACEHOLDER_BODY;
 
   const options: NotificationOptions = {
-    body: GENERIC_PUSH_PLACEHOLDER_BODY,
+    body: safeBody,
     icon: '/icon-192.png',
     badge: '/favicon.png',
     dir: 'rtl',
@@ -154,16 +157,45 @@ function upsertLocalNotifications(items: AppNotification[]): void {
   writeLocalNotifications(Array.from(byId.values()));
 }
 
-function readLocalReadIds(viewerScope: string): Set<string> {
-  if (typeof window === 'undefined') return new Set();
-  const stored = loadOfflineScopedData<string[]>(`${LOCAL_READ_IDS_KEY}:${viewerScope}`);
-  return Array.isArray(stored) ? new Set(stored.map(String)) : new Set();
+function readLocalReadMap(viewerScope: string): Map<string, string> {
+  if (typeof window === 'undefined') return new Map();
+  const stored = loadOfflineScopedData<string[] | Record<string, string>>(
+    `${LOCAL_READ_IDS_KEY}:${viewerScope}`
+  );
+  const map = new Map<string, string>();
+  if (Array.isArray(stored)) {
+    for (const id of stored) {
+      map.set(String(id), '*');
+    }
+  } else if (stored && typeof stored === 'object') {
+    for (const [k, v] of Object.entries(stored)) {
+      if (typeof v === 'string') {
+        map.set(String(k), v);
+      }
+    }
+  }
+  return map;
 }
 
-function writeLocalReadIds(viewerScope: string, ids: Set<string>): void {
+function writeLocalReadMap(viewerScope: string, map: Map<string, string>): void {
   if (typeof window === 'undefined') return;
-  saveOfflineScopedData(`${LOCAL_READ_IDS_KEY}:${viewerScope}`, Array.from(ids));
+  const obj: Record<string, string> = {};
+  for (const [k, v] of map.entries()) {
+    obj[k] = v;
+  }
+  saveOfflineScopedData(`${LOCAL_READ_IDS_KEY}:${viewerScope}`, obj);
   window.dispatchEvent(new CustomEvent(LOCAL_NOTIFS_EVENT));
+}
+
+function isLocallyMarkedRead(
+  readMap: Map<string, string>,
+  notif: Pick<AppNotification, 'id' | 'createdAt'>
+): boolean {
+  const markedAt = readMap.get(notif.id);
+  if (!markedAt) return false;
+  if (markedAt === '*') return true;
+  if (!notif.createdAt) return true;
+  return markedAt >= notif.createdAt;
 }
 
 function matchesNotificationForViewer(
@@ -206,19 +238,25 @@ export function subscribeToNotifications(params: {
 }): Unsubscribe {
   let disposed = false;
   const viewerScope = `${params.role}_${params.recipientKey || 'anon'}`;
+  let lastDelivered: AppNotification[] | null = null;
 
   const emitMerged = () => {
+    if (disposed) return;
     const localItems = readLocalNotifications();
-    const readSet = readLocalReadIds(viewerScope);
+    const readMap = readLocalReadMap(viewerScope);
 
     const filtered = localItems
       .filter((n) => matchesNotificationForViewer(n, params))
       .map((n) => ({
         ...n,
-        isRead: Boolean(n.isRead || readSet.has(n.id)),
+        isRead: Boolean(n.isRead || isLocallyMarkedRead(readMap, n)),
       }))
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
+    if (lastDelivered && areValuesStructurallyEqual(lastDelivered, filtered)) {
+      return;
+    }
+    lastDelivered = filtered;
     params.onNotifications(filtered);
   };
 
@@ -234,6 +272,8 @@ export function subscribeToNotifications(params: {
         if (matchesNotificationForViewer(item, params)) {
           void showLocalBrowserNotificationIfGranted({
             id: item.id,
+            title: item.title,
+            body: item.body,
             category: item.category,
             navigationTarget: item.navigationTarget,
           });
@@ -247,91 +287,36 @@ export function subscribeToNotifications(params: {
     window.addEventListener(WS_NOTIFS_EVENT, onWsNotifications as EventListener);
   }
 
-  let syncing = false;
-  const runDeltaSync = async () => {
-    if (disposed || syncing || isClientOffline() || !auth.currentUser) return;
-    const epoch = getLocalCacheEpoch();
-    syncing = true;
-    try {
-      const meta = await fetchSyncMetaFromFirestore(1500).catch(() => null);
-      if (!meta || disposed || epoch !== getLocalCacheEpoch()) return;
-      const remoteUpdatedAt = meta.sections?.notifications || '';
-      const localCursor = getSectionSyncCursor('notifications', viewerScope);
-      const localList = readLocalNotifications();
-
-      if (
-        !shouldSyncSection({
-          remoteUpdatedAt,
-          localCursor,
-          hasLocalData: localList.length > 0 && Boolean(localCursor),
-        })
-      ) {
-        return;
-      }
-
-      const q =
-        localCursor && localList.length > 0
-          ? query(collection(db, 'notifications'), where('createdAt', '>', localCursor))
-          : collection(db, 'notifications');
-
-      const snap = await resilientGetDocs(q).catch(() => null);
-      if (!snap || disposed || epoch !== getLocalCacheEpoch() || !hasAnyStoredRoleSession()) return;
-
-      const delta: AppNotification[] = [];
-      snap.forEach((d) => {
-        const item = { id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) };
-        if (matchesNotificationForViewer(item, params)) {
-          delta.push(item);
-        }
-      });
-
-      const merged = mergeDeltaRecords({
-        localItems: localList,
-        deltaItems: delta,
-        deletedIds: collectDeletedIdsSince(meta.tombstones?.notifications, localCursor),
-        getId: (n) => n.id,
-        sortFn: (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
-      });
-      writeLocalNotifications(merged);
-      setSectionSyncCursor(
-        'notifications',
-        remoteUpdatedAt || new Date().toISOString(),
-        viewerScope,
-        epoch
-      );
-    } finally {
-      syncing = false;
-    }
-  };
-
-  let unsubLive: Unsubscribe | null = null;
-  if (!isClientOffline() && auth.currentUser) {
-    unsubLive = onSnapshot(
-      query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(200)),
-      (snap) => {
+  let unsubLive: Unsubscribe = () => {};
+  const canSubscribeLive = !isClientOffline() && Boolean(auth.currentUser);
+  if (canSubscribeLive) {
+    unsubLive = realtimeListeners.subscribe<AppNotification[]>({
+      key: 'notifications:recent_80',
+      attach: ({ onData, onError }) =>
+        onSnapshot(
+          query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(80)),
+          (snap) => {
+            if (snap.metadata.fromCache && snap.empty) return;
+            const list: AppNotification[] = [];
+            snap.forEach((d) => {
+              list.push({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) });
+            });
+            onData(list);
+          },
+          (err) => onError(err)
+        ),
+      onData: (allRecent) => {
         if (disposed) return;
-        if (snap.metadata.fromCache && snap.empty) return;
-        const incoming: AppNotification[] = [];
-        snap.forEach((d) => {
-          const item = { id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) };
-          if (matchesNotificationForViewer(item, params)) {
-            incoming.push(item);
-          }
-        });
+        const incoming = allRecent.filter((item) => matchesNotificationForViewer(item, params));
         if (incoming.length > 0) {
           upsertLocalNotifications(incoming);
         }
       },
-      () => {
-        // fallback cleanly to sync_meta delta sync
-      }
-    );
+      onError: () => {
+        // Fallback cleanly to local cached notifications
+      },
+    });
   }
-
-  void runDeltaSync();
-  const unsubMeta = subscribeToSyncMeta(() => {
-    void runDeltaSync();
-  });
 
   return () => {
     disposed = true;
@@ -339,8 +324,7 @@ export function subscribeToNotifications(params: {
       window.removeEventListener(LOCAL_NOTIFS_EVENT, onLocalEvent);
       window.removeEventListener(WS_NOTIFS_EVENT, onWsNotifications as EventListener);
     }
-    unsubLive?.();
-    unsubMeta();
+    unsubLive();
   };
 }
 
@@ -349,11 +333,13 @@ export async function markNotificationRead(
   viewerScope: string,
   isSharedBroadcast = false
 ): Promise<void> {
-  const readSet = readLocalReadIds(viewerScope);
-  readSet.add(notificationId);
-  writeLocalReadIds(viewerScope, readSet);
+  const localNotifications = readLocalNotifications();
+  const targetNotif = localNotifications.find((n) => n.id === notificationId);
+  const readMap = readLocalReadMap(viewerScope);
+  readMap.set(notificationId, targetNotif?.createdAt || new Date().toISOString());
+  writeLocalReadMap(viewerScope, readMap);
 
-  const localList = readLocalNotifications().map((n) =>
+  const localList = localNotifications.map((n) =>
     n.id === notificationId ? { ...n, isRead: true } : n
   );
   writeLocalNotifications(localList);
@@ -394,9 +380,12 @@ export async function markAllNotificationsRead(
   const unread = notifications.filter((n) => !n.isRead);
   if (unread.length === 0) return;
 
-  const readSet = readLocalReadIds(viewerScope);
-  for (const n of unread) readSet.add(n.id);
-  writeLocalReadIds(viewerScope, readSet);
+  const readMap = readLocalReadMap(viewerScope);
+  const fallbackReadAt = new Date().toISOString();
+  for (const n of unread) {
+    readMap.set(n.id, n.createdAt || fallbackReadAt);
+  }
+  writeLocalReadMap(viewerScope, readMap);
 
   const unreadIds = new Set(unread.map((u) => u.id));
   const localList = readLocalNotifications().map((n) =>
@@ -452,6 +441,9 @@ export async function emitAppNotification(
 export async function emitStudentGradeNotifications(params: {
   actorName: string;
   action: 'saved' | 'published' | 'calculated';
+  isAllSubjectsBatch?: boolean;
+  expectedSubjectCount?: number;
+  publishedSubjectCount?: number;
   items: Array<{
     studentNationalId: string;
     studentName: string;
@@ -459,44 +451,124 @@ export async function emitStudentGradeNotifications(params: {
     subjectName: string;
     examId: number;
     examName: string;
-    score: number | null;
+    score: unknown;
     status: GradeStatus;
   }>;
 }): Promise<void> {
   if (!params.items || params.items.length === 0) return;
-  const now = new Date().toISOString();
-  const created: AppNotification[] = [];
 
-  for (const row of params.items) {
-    const draft = buildGradeNotificationDraft({
-      ...row,
-      actorName: params.actorName,
-      action: params.action,
-    });
-    if (!draft) continue;
-    const id = `ntf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    created.push({
-      id,
-      ...draft,
-      createdAt: now,
-    });
+  // Quick check using local cache before hitting Firestore
+  const localExisting = readLocalNotifications().filter(
+    (n) => n.category === 'grade_published'
+  );
+  const prelimPlan = buildStudentPublishedGradeNotifications({
+    ...params,
+    existingNotifications: localExisting,
+  });
+  if (prelimPlan.length === 0) {
+    return;
   }
 
-  if (created.length === 0) return;
-  upsertLocalNotifications(created);
+  let existingById = new Map<string, AppNotification>(
+    localExisting.map((n) => [n.id, n])
+  );
+
+  // Merge authoritative grade notifications from Firestore when online & signed in
+  if (auth.currentUser && !isClientOffline()) {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'notifications'),
+          where('category', '==', 'grade_published'),
+          limit(500)
+        )
+      );
+      snap.forEach((d) => {
+        existingById.set(d.id, {
+          id: d.id,
+          ...(d.data() as Omit<AppNotification, 'id'>),
+        });
+      });
+
+      // If Firestore exceeded 500 docs, probe any unmatched deterministic IDs directly
+      if (snap.size >= 500) {
+        const missingIds = prelimPlan
+          .map((p) => p.notification.id)
+          .filter((id) => !existingById.has(id));
+        if (missingIds.length > 0 && missingIds.length <= 120) {
+          const directSnaps = await Promise.all(
+            missingIds.map((id) => getDoc(doc(db, 'notifications', id)).catch(() => null))
+          );
+          for (const d of directSnaps) {
+            if (d && d.exists()) {
+              existingById.set(d.id, {
+                id: d.id,
+                ...(d.data() as Omit<AppNotification, 'id'>),
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-blocking: fall back to localExisting
+    }
+  }
+
+  const finalPlan = buildStudentPublishedGradeNotifications({
+    ...params,
+    existingNotifications: Array.from(existingById.values()),
+  });
+  if (finalPlan.length === 0) return;
+
+  const finalItems: AppNotification[] = finalPlan.map((p) => p.notification);
+  upsertLocalNotifications(finalItems);
 
   if (auth.currentUser) {
     try {
-      // Chunk batches cleanly under Firestore 500-op limit
-      for (let i = 0; i < created.length; i += 200) {
-        const chunk = created.slice(i, i + 200);
+      for (let i = 0; i < finalPlan.length; i += 200) {
+        const chunk = finalPlan.slice(i, i + 200);
         const batch = writeBatch(db);
-        for (const item of chunk) {
-          batch.set(doc(db, 'notifications', item.id), item);
+        for (const planned of chunk) {
+          batch.set(doc(db, 'notifications', planned.notification.id), planned.notification);
         }
-        await firestoreCommitOfflineSafe(batch.commit());
+        try {
+          await firestoreCommitOfflineSafe(batch.commit());
+        } catch {
+          // If an in-place update on an existing notification is rejected (e.g. non-admin teacher),
+          // create a fresh notification doc for changed scores rather than dropping it.
+          for (const planned of chunk) {
+            try {
+              await firestoreCommitOfflineSafe(
+                setDoc(doc(db, 'notifications', planned.notification.id), planned.notification)
+              );
+            } catch {
+              const fallbackId = `${planned.notification.id.slice(0, 96)}_u${Date.now().toString(36)}`;
+              const fallbackItem: AppNotification = {
+                ...planned.notification,
+                id: fallbackId,
+              };
+              await firestoreCommitOfflineSafe(
+                setDoc(doc(db, 'notifications', fallbackId), fallbackItem)
+              ).catch(() => {});
+            }
+          }
+        }
       }
       bumpSyncMetaSection('notifications');
+    } catch {
+      // non-blocking
+    }
+  }
+
+  // Push / WebSocket broadcast dispatch (when online)
+  if (typeof window !== 'undefined' && !isClientOffline()) {
+    try {
+      await fetch('/api/notifications/emit', {
+        method: 'POST',
+        headers: buildNotificationApiHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ items: finalItems }),
+      });
     } catch {
       // non-blocking
     }
@@ -696,7 +768,16 @@ export function setupForegroundPushListener(params: {
         const category = (data.category || 'announcement') as AppNotification['category'];
         const notificationId = String(data.notificationId || data.tag || `fcm_${Date.now()}`);
         const navigationTarget = (data.navigationTarget || 'home') as AppNotificationNavigationTarget;
-        const genericTitle = getGenericNotificationTitle({ category, navigationTarget });
+        const customTitle = String(data.title || payload.notification?.title || '').trim();
+        const customBody = String(data.body || payload.notification?.body || '').trim();
+        const resolvedTitle =
+          customTitle || getGenericNotificationTitle({ category, navigationTarget });
+        const resolvedBody =
+          customBody &&
+          customBody !== GENERIC_NOTIFICATION_PLACEHOLDER_BODY &&
+          customBody !== GENERIC_PUSH_PLACEHOLDER_BODY
+            ? customBody
+            : GENERIC_NOTIFICATION_PLACEHOLDER_BODY;
 
         upsertLocalNotifications([
           {
@@ -704,8 +785,8 @@ export function setupForegroundPushListener(params: {
             recipientKey: params.recipientKey,
             recipientRole: params.role,
             category,
-            title: genericTitle,
-            body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+            title: resolvedTitle,
+            body: resolvedBody,
             isRead: false,
             navigationTarget,
             createdBy: 'النظام المدرسي',
@@ -715,13 +796,15 @@ export function setupForegroundPushListener(params: {
 
         void showLocalBrowserNotificationIfGranted({
           id: notificationId,
+          title: resolvedTitle,
+          body: resolvedBody,
           category,
           navigationTarget,
         });
 
         params.onIncoming?.({
-          title: genericTitle,
-          body: GENERIC_PUSH_PLACEHOLDER_BODY,
+          title: resolvedTitle,
+          body: resolvedBody === GENERIC_NOTIFICATION_PLACEHOLDER_BODY ? GENERIC_PUSH_PLACEHOLDER_BODY : resolvedBody,
           navigationTarget,
         });
       });

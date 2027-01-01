@@ -18,6 +18,10 @@ import {
   formatAudienceSummaryArabic,
 } from '../../lib/announcementRules.ts';
 import { emitTargetedBroadcastNotifications } from '../../lib/notificationsService.ts';
+import {
+  executeOptimisticMutation,
+  mergeSilentCollection,
+} from '../../lib/realtimeListenerManager.ts';
 import type {
   AdminUser,
   Announcement,
@@ -73,9 +77,14 @@ export function AnnouncementsTab({
   const [singleSectionId, setSingleSectionId] = useState<string>('');
   const [multiTargets, setMultiTargets] = useState<AudienceScopeTarget[]>([]);
 
+  const [optimisticAnnouncements, setOptimisticAnnouncements] = useState<Announcement[]>(announcements);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOptimisticAnnouncements((prev) => mergeSilentCollection({ prev, next: announcements }));
+  }, [announcements]);
 
   // Manual Publish Link & Announcement Generator
   const [genClassId, setGenClassId] = useState<string>(classes[0] ? String(classes[0].id) : '');
@@ -304,6 +313,7 @@ export function AnnouncementsTab({
       }
       const audienceTargetKeys = buildAudienceTargetKeys(mode, targets);
       const audienceSummary = formatAudienceSummaryArabic(mode, targets);
+      const editingTarget = editing;
 
       const payload = {
         title: title.trim(),
@@ -316,23 +326,62 @@ export function AnnouncementsTab({
         audienceTargetKeys,
         audienceSummary,
       };
-      if (editing) {
-        await apiFetch(`/api/admin/announcements/${editing.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-      } else {
-        await apiFetch('/api/admin/announcements', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
+      const nowIso = new Date().toISOString();
+      const tempId = editingTarget ? editingTarget.id : Date.now();
+      const optimisticEntry: Announcement = {
+        ...(editingTarget ?? {
+          id: tempId,
+          academicYearId: selectedYearId ?? 1,
+          createdBy: currentAdmin?.username || 'admin',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }),
+        ...payload,
+        updatedAt: nowIso,
+      };
+
+      const saved = await executeOptimisticMutation<Announcement[], Announcement | null>({
+        snapshotPrev: () => optimisticAnnouncements,
+        applyOptimistic: () => {
+          setOptimisticAnnouncements((prev) =>
+            editingTarget
+              ? prev.map((a) => (a.id === editingTarget.id ? optimisticEntry : a))
+              : [optimisticEntry, ...prev]
+          );
+          resetForm();
+        },
+        commit: async () => {
+          if (editingTarget) {
+            const res = await apiFetch<{ announcement?: Announcement }>(`/api/admin/announcements/${editingTarget.id}`, {
+              method: 'PUT',
+              body: JSON.stringify(payload),
+            });
+            return res?.announcement ?? null;
+          }
+          const res = await apiFetch<{ announcement?: Announcement; id?: number }>('/api/admin/announcements', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          if (res?.announcement) return res.announcement;
+          if (res?.id) return { ...optimisticEntry, id: res.id };
+          return null;
+        },
+        rollback: (prev) => {
+          setOptimisticAnnouncements(prev);
+        },
+      });
+
+      if (saved) {
+        setOptimisticAnnouncements((prev) =>
+          prev.map((a) => (a.id === tempId || a.id === saved.id ? saved : a))
+        );
       }
 
-      if (status === 'published') {
+      if (payload.status === 'published') {
         void emitTargetedBroadcastNotifications({
-          title: title.trim(),
-          body: body.trim(),
-          category,
+          title: payload.title,
+          body: payload.body,
+          category: payload.category,
           targetKeys: audienceTargetKeys,
           audienceSummary,
           actorName: currentAdmin?.fullName || 'إدارة المدرسة',
@@ -341,11 +390,10 @@ export function AnnouncementsTab({
       }
 
       setNotice(
-        editing
+        editingTarget
           ? 'تم تحديث الإعلان الموجه بنجاح.'
           : `تم حفظ ونشر التبليغ (${BROADCAST_CATEGORY_LABELS[category]}) — الفئة: ${audienceSummary}`
       );
-      resetForm();
       onChanged();
     } catch (err: any) {
       setError(err?.message || 'تعذر حفظ الإعلان.');
@@ -357,7 +405,16 @@ export function AnnouncementsTab({
   const handleDelete = async (id: number) => {
     setError(null);
     try {
-      await apiFetch(`/api/admin/announcements/${id}`, { method: 'DELETE' });
+      await executeOptimisticMutation({
+        snapshotPrev: () => optimisticAnnouncements,
+        applyOptimistic: () => {
+          setOptimisticAnnouncements((prev) => prev.filter((a) => a.id !== id));
+        },
+        commit: () => apiFetch(`/api/admin/announcements/${id}`, { method: 'DELETE' }),
+        rollback: (prev) => {
+          setOptimisticAnnouncements(prev);
+        },
+      });
       onChanged();
     } catch (err: any) {
       setError(err?.message || 'تعذر حذف الإعلان.');
@@ -620,10 +677,10 @@ export function AnnouncementsTab({
       {/* 2) ANNOUNCEMENTS LIST                                                 */}
       {/* ===================================================================== */}
       <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
-        {announcements.length === 0 ? (
+        {optimisticAnnouncements.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">لا توجد إعلانات مسجلة.</div>
         ) : (
-          announcements.map((a) => (
+          optimisticAnnouncements.map((a) => (
             <div key={a.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">

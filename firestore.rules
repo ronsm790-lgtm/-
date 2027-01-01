@@ -1103,7 +1103,19 @@ service cloud.firestore {
       allow update: if isValidId(notificationId) && isVerifiedUser() &&
         isValidNotification(incoming()) &&
         incoming().id == existing().id &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+        (
+          (
+            isAdmin() &&
+            incoming().recipientKey == existing().recipientKey &&
+            incoming().recipientRole == existing().recipientRole &&
+            incoming().category == existing().category &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'body', 'targetKeys', 'navigationTarget',
+              'navigationMeta', 'isRead', 'createdBy', 'createdAt'
+            ])
+          ) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+        );
       allow delete: if isValidId(notificationId) && isAdmin();
     }
 

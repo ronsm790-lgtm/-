@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
   Armchair,
@@ -30,6 +30,8 @@ import {
   fetchAttendanceForStudentFromFirestore,
   fetchGradesForStudentFromFirestore,
   getStudentFromFirestore,
+  subscribeToStudentAttendance,
+  subscribeToStudentPublishedGrades,
 } from '../lib/firestoreService.ts';
 import { getSingleStudentFromFirestore, loadSchoolStructure } from '../lib/firestoreStore.ts';
 import {
@@ -45,7 +47,6 @@ import {
   buildComputedSingleExamReportCard,
 } from '../lib/gradeRules.ts';
 import {
-  fetchPrivateInquiries,
   subscribeToStudentInquiries,
 } from '../lib/inquiriesService.ts';
 import { countUnreadNotifications } from '../lib/notificationRules.ts';
@@ -67,7 +68,7 @@ import {
   subscribeToWeeklySchedules,
 } from '../lib/schedulesService.ts';
 import { filterExamScheduleForStudent } from '../lib/scheduleRules.ts';
-import { subscribeToSyncMeta } from '../lib/syncMetaService.ts';
+import { areValuesStructurallyEqual } from '../lib/realtimeListenerManager.ts';
 import {
   saveStoredStudentSession,
   updateStudentParentWhatsapp,
@@ -385,30 +386,6 @@ export function StudentDashboard({
       setUnreadInquiriesCount(0);
     }
 
-    const refreshUnreadInquiries = () => {
-      if (yearPermissions.isArchived || !resolvedProfile.enrolledInSelectedYear) {
-        setUnreadInquiriesCount(0);
-        return;
-      }
-      fetchPrivateInquiries(studentInqActor)
-        .then((list) => {
-          setUnreadInquiriesCount(
-            list.filter((i) => i.unreadByStudent || i.unreadForStudent).length
-          );
-        })
-        .catch(() => {});
-    };
-    refreshUnreadInquiries();
-    let lastInqTs = '';
-    const unsubMetaInq = subscribeToSyncMeta((meta) => {
-      const nextTs = meta.sections?.inquiries || '';
-      if (nextTs && nextTs !== lastInqTs) {
-        lastInqTs = nextTs;
-        refreshUnreadInquiries();
-      }
-    });
-    window.addEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
-
     void registerPushNotificationsForUser({
       recipientKey: effectiveSession.nationalId,
       role: 'student',
@@ -443,18 +420,21 @@ export function StudentDashboard({
       },
     });
 
-    const unsubWeekly = subscribeToWeeklySchedules(setWeeklySchedules);
-    const unsubExams = subscribeToExamSchedules(setExamSchedules);
+    const unsubWeekly = subscribeToWeeklySchedules(setWeeklySchedules, {
+      yearId: effectiveSelectedYearId,
+    });
+    const unsubExams = subscribeToExamSchedules(setExamSchedules, {
+      yearId: effectiveSelectedYearId,
+    });
     return () => {
       unsubNotifs();
       unsubForegroundPush();
       unsubLiveInq?.();
-      unsubMetaInq();
-      window.removeEventListener('almuntadhar_private_inquiries_changed', refreshUnreadInquiries);
       unsubWeekly();
       unsubExams();
     };
   }, [
+    effectiveSelectedYearId,
     effectiveSession.classId,
     effectiveSession.fullName,
     effectiveSession.nationalId,
@@ -470,13 +450,245 @@ export function StudentDashboard({
     }
   }, [exams, specificExamChoice]);
 
+  const reportRef = useRef(report);
+  reportRef.current = report;
+  const allReportRef = useRef(allReport);
+  allReportRef.current = allReport;
+  const attendanceReportRef = useRef(attendanceReport);
+  attendanceReportRef.current = attendanceReport;
+  const objectionNoticesRef = useRef(objectionNotices);
+  objectionNoticesRef.current = objectionNotices;
+  const selectedExamIdRef = useRef(selectedExamId);
+  selectedExamIdRef.current = selectedExamId;
+  const schoolStructureRef = useRef<Awaited<ReturnType<typeof loadSchoolStructure>> | null>(null);
+
+  const buildLiveGradesReportFromFirestore = useCallback(
+    (
+      fsGrades: Awaited<ReturnType<typeof fetchGradesForStudentFromFirestore>>,
+      targetExamId: string,
+      structure: Awaited<ReturnType<typeof loadSchoolStructure>> | null
+    ) => {
+      const published = fsGrades.filter((g) => g.status === 'published' && g.score !== null);
+      if (published.length === 0) return { allReport: null, report: null };
+
+      const currentStructYearId =
+        structure?.years?.find((y) => y.isCurrent)?.id || structure?.years?.[0]?.id || 0;
+      const effectiveYearId = effectiveSelectedYearId || currentStructYearId;
+      const rawSubjects = structure?.subjects ?? [];
+      const matchingYearSubjects = rawSubjects.filter(
+        (s) =>
+          s.isActive &&
+          (effectiveYearId ? s.academicYearId === effectiveYearId : true) &&
+          (s.classId == null || Number(s.classId) === Number(effectiveSession.classId)) &&
+          (s.sectionId == null || Number(s.sectionId) === Number(effectiveSession.sectionId))
+      );
+      const baseSubjects =
+        matchingYearSubjects.length > 0
+          ? matchingYearSubjects
+          : rawSubjects.filter(
+              (s) =>
+                s.isActive &&
+                (s.classId == null || Number(s.classId) === Number(effectiveSession.classId)) &&
+                (s.sectionId == null || Number(s.sectionId) === Number(effectiveSession.sectionId))
+            );
+
+      const mergedSubjectsMap = new Map<number, Subject>();
+      for (const s of baseSubjects) {
+        mergedSubjectsMap.set(s.id, s);
+      }
+      for (const g of published) {
+        if (!mergedSubjectsMap.has(g.subjectId)) {
+          mergedSubjectsMap.set(g.subjectId, {
+            id: g.subjectId,
+            academicYearId: effectiveYearId,
+            name: g.subjectName || `مادة ${g.subjectId}`,
+            maxScore: 100,
+            displayOrder: mergedSubjectsMap.size + 1,
+            classId: effectiveSession.classId,
+            sectionId: null,
+            isActive: true,
+          });
+        }
+      }
+      const offlineSubjects = Array.from(mergedSubjectsMap.values());
+      const matchedClassObj = structure?.classes?.find(
+        (c) => Number(c.id) === Number(effectiveSession.classId)
+      );
+      const isMinisterial = Boolean(
+        matchedClassObj?.isMinisterial || effectiveSession.className.includes('السادس')
+      );
+      const studentObj: Student = {
+        id: effectiveSession.studentId || 1,
+        academicYearId: effectiveYearId,
+        fullName: effectiveSession.fullName,
+        inquiryCode: effectiveSession.nationalId,
+        classId: effectiveSession.classId,
+        className: effectiveSession.className,
+        sectionId: effectiveSession.sectionId,
+        sectionName: effectiveSession.sectionName,
+        isActive: true,
+        notes: '',
+        createdAt: '',
+        updatedAt: '',
+      };
+      const gradeRecords = published.map((g, idx) => ({
+        id: idx + 1,
+        studentId: studentObj.id,
+        subjectId: g.subjectId,
+        examId: g.examId,
+        score: g.score,
+        status: 'published' as const,
+        notes: g.notes || '',
+        updatedBy: g.updatedBy || 'system',
+        updatedAt: g.updatedAt || '',
+        publishedAt: g.publishedAt || null,
+      }));
+
+      if (targetExamId === 'all') {
+        const builtAll = buildAllPublishedReportCard({
+          student: studentObj,
+          className: effectiveSession.className,
+          sectionName: effectiveSession.sectionName,
+          exams,
+          subjects: offlineSubjects,
+          grades: gradeRecords,
+          settings,
+          academicYearLabel: selectedYearObj?.name || settings.academicYear,
+          isMinisterial,
+          allowEmptyCard: true,
+        });
+        return { allReport: builtAll, report: null };
+      }
+
+      const targetExId = Number(targetExamId);
+      const matchedExam = exams.find((e) => e.id === targetExId) ?? exams[0];
+      if (!matchedExam) return { allReport: null, report: null };
+      const builtSingle = buildComputedSingleExamReportCard({
+        student: studentObj,
+        className: effectiveSession.className,
+        sectionName: effectiveSession.sectionName,
+        targetExam: matchedExam,
+        allExams: exams,
+        subjects: offlineSubjects,
+        allGrades: gradeRecords,
+        settings,
+        allowEmptyCard: true,
+        isMinisterial,
+      });
+      return { allReport: null, report: builtSingle, matchedExamId: matchedExam.id };
+    },
+    [
+      effectiveSelectedYearId,
+      effectiveSession.classId,
+      effectiveSession.className,
+      effectiveSession.fullName,
+      effectiveSession.nationalId,
+      effectiveSession.sectionId,
+      effectiveSession.sectionName,
+      effectiveSession.studentId,
+      exams,
+      selectedYearObj?.name,
+      settings,
+    ]
+  );
+
+  const buildLiveAttendanceReportFromFirestore = useCallback(
+    (
+      fsAtt: Awaited<ReturnType<typeof fetchAttendanceForStudentFromFirestore>>,
+      lookupCode: string,
+      fsStudent?: Student | null
+    ): PublicAttendanceReport | null => {
+      const directDays =
+        fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.fullAbsentDays : 0;
+      const directLessons =
+        fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.absentLessons : 0;
+      const publishedDaily = (fsAtt.dailyLessons || []).filter(
+        (l) => l.publishStatus === 'published'
+      );
+
+      if (directDays === 0 && directLessons === 0 && publishedDaily.length === 0) {
+        return null;
+      }
+
+      const convertedDays = Math.floor(directLessons / 4);
+      const remainingLessons = directLessons % 4;
+      const totalEffective = directDays + convertedDays;
+      return {
+        schoolName: settings.schoolName,
+        republicHeader: settings.republicHeader,
+        ministryHeader: settings.ministryHeader,
+        directorate: settings.directorate,
+        academicYear: selectedYearObj?.name || settings.academicYear,
+        footerText: settings.footerText,
+        emblemUrl: settings.emblemUrl,
+        student: {
+          fullName: fsStudent?.fullName || effectiveSession.fullName,
+          inquiryCode: lookupCode,
+          className: fsStudent?.className || effectiveSession.className,
+          sectionName: fsStudent?.sectionName || effectiveSession.sectionName,
+        },
+        config: {
+          academicYearId: effectiveSelectedYearId || 1,
+          lessonsPerDay: 6,
+          absentLessonsToFullDay: 4,
+          warning1Days: 7,
+          warning2Days: 14,
+          warning3Days: 21,
+        },
+        summary: {
+          studentId: fsStudent?.id || effectiveSession.studentId || 1,
+          fullName: fsStudent?.fullName || effectiveSession.fullName,
+          inquiryCode: lookupCode,
+          classId: fsStudent?.classId ?? effectiveSession.classId,
+          className: fsStudent?.className || effectiveSession.className,
+          sectionId: fsStudent?.sectionId ?? effectiveSession.sectionId,
+          sectionName: fsStudent?.sectionName || effectiveSession.sectionName,
+          dailyFullAbsentDays: 0,
+          dailyPartialAbsentLessons: publishedDaily.length,
+          directFullAbsentDays: directDays,
+          directAbsentLessons: directLessons,
+          directLeaveDays: fsAtt.direct?.leaveDays || 0,
+          directNotes: fsAtt.direct?.notes || '',
+          directPublishStatus: 'published',
+          hasDirectRecord: Boolean(fsAtt.direct),
+          fullAbsentDays: directDays,
+          partialAbsentLessonsTotal: directLessons + publishedDaily.length,
+          convertedDaysFromLessons: convertedDays,
+          effectiveAbsentDays: totalEffective,
+          remainingAbsentLessons: remainingLessons,
+          totalRawAbsentLessons: directLessons + publishedDaily.length,
+          leaveDaysCount: fsAtt.direct?.leaveDays || 0,
+          totalLeaveLessons: 0,
+          warningLevel: 'none',
+          warningLabel: 'سجل الغيابات',
+          publishStatus: 'published',
+          publishedDaysCount: directDays,
+          draftDaysCount: 0,
+          days: [],
+        },
+      };
+    },
+    [effectiveSelectedYearId, effectiveSession, selectedYearObj?.name, settings]
+  );
+
   const loadGrades = useCallback(
-    async (overrideExamId?: string) => {
+    async (overrideExamId?: string, opts?: { silent?: boolean }) => {
       const targetExamId = overrideExamId ?? selectedExamId;
-      setLoadingReport(true);
-      setGradesMessage(null);
-      setGradesErrorRetryable(false);
-      setGradesErrorKind(null);
+      const silent = Boolean(opts?.silent);
+      const cached = loadOfflineStudentResults(
+        effectiveSession.nationalId,
+        effectiveSelectedYearId,
+        targetExamId
+      );
+      const hasVisible = Boolean(cached || reportRef.current || allReportRef.current);
+      if (!silent && !hasVisible) {
+        setLoadingReport(true);
+      }
+      if (!silent) {
+        setGradesMessage(null);
+        setGradesErrorRetryable(false);
+        setGradesErrorKind(null);
+      }
       if (yearStudentLoaded && !yearStudentError && !resolvedProfile.enrolledInSelectedYear) {
         setReport(null);
         setAllReport(null);
@@ -485,24 +697,22 @@ export function StudentDashboard({
         setLoadingReport(false);
         return;
       }
-      const cached = loadOfflineStudentResults(
-        effectiveSession.nationalId,
-        effectiveSelectedYearId,
-        targetExamId
-      );
-      if (cached) {
-        setObjectionNotices(cached.objectionNotices || []);
+      if (cached && !silent) {
+        if (!areValuesStructurallyEqual(objectionNoticesRef.current, cached.objectionNotices || [])) {
+          setObjectionNotices(cached.objectionNotices || []);
+        }
         if (cached.mode === 'all' && cached.allReport) {
-          setAllReport(cached.allReport);
-          setReport(null);
+          if (!areValuesStructurallyEqual(allReportRef.current, cached.allReport)) {
+            setAllReport(cached.allReport);
+          }
+          if (reportRef.current !== null) setReport(null);
         } else if (cached.report) {
-          setReport(cached.report);
-          setAllReport(null);
+          if (!areValuesStructurallyEqual(reportRef.current, cached.report)) {
+            setReport(cached.report);
+          }
+          if (allReportRef.current !== null) setAllReport(null);
           setReportExamId(cached.examId ?? (targetExamId === 'all' ? null : Number(targetExamId)));
         }
-      } else {
-        setReport(null);
-        setAllReport(null);
       }
 
       try {
@@ -521,10 +731,16 @@ export function StudentDashboard({
             ...(effectiveSelectedYearId ? { yearId: effectiveSelectedYearId } : {}),
           }),
         });
-        setObjectionNotices(data.objectionNotices || []);
+        const nextNotices = data.objectionNotices || [];
+        if (!areValuesStructurallyEqual(objectionNoticesRef.current, nextNotices)) {
+          setObjectionNotices(nextNotices);
+        }
         if (data.mode === 'all' && data.allReport) {
-          setAllReport(data.allReport);
-          setReport(null);
+          if (!areValuesStructurallyEqual(allReportRef.current, data.allReport)) {
+            setAllReport(data.allReport);
+          }
+          if (reportRef.current !== null) setReport(null);
+          setGradesMessage(null);
           saveOfflineStudentResults(
             effectiveSession.nationalId,
             effectiveSelectedYearId,
@@ -532,8 +748,11 @@ export function StudentDashboard({
             data
           );
         } else if (data.report) {
-          setReport(data.report);
-          setAllReport(null);
+          if (!areValuesStructurallyEqual(reportRef.current, data.report)) {
+            setReport(data.report);
+          }
+          if (allReportRef.current !== null) setAllReport(null);
+          setGradesMessage(null);
           setReportExamId(data.examId ?? (targetExamId === 'all' ? null : Number(targetExamId)));
           saveOfflineStudentResults(
             effectiveSession.nationalId,
@@ -541,13 +760,15 @@ export function StudentDashboard({
             targetExamId,
             data
           );
-        } else if (!cached) {
+        } else {
+          if (allReportRef.current !== null) setAllReport(null);
+          if (reportRef.current !== null) setReport(null);
           setGradesMessage(
             data.message || 'لم تُنشر درجات معتمدة لهذا الامتحان بعد.'
           );
         }
       } catch (apiErr) {
-        if (cached) {
+        if (cached || silent) {
           setLoadingReport(false);
           return;
         }
@@ -558,143 +779,42 @@ export function StudentDashboard({
               effectiveSession.nationalId,
               effectiveSelectedYearId
             ),
-            loadSchoolStructure().catch(() => null),
+            schoolStructureRef.current
+              ? Promise.resolve(schoolStructureRef.current)
+              : loadSchoolStructure()
+                  .then((st) => {
+                    schoolStructureRef.current = st;
+                    return st;
+                  })
+                  .catch(() => null),
           ]);
-          const published = fsGrades.filter((g) => g.status === 'published' && g.score !== null);
-
-          const currentStructYearId =
-            structure?.years?.find((y) => y.isCurrent)?.id || structure?.years?.[0]?.id || 0;
-          const effectiveYearId = effectiveSelectedYearId || currentStructYearId;
-          const rawSubjects = structure?.subjects ?? [];
-          const matchingYearSubjects = rawSubjects.filter(
-            (s) =>
-              s.isActive &&
-              (effectiveYearId ? s.academicYearId === effectiveYearId : true) &&
-              (s.classId == null || Number(s.classId) === Number(effectiveSession.classId)) &&
-              (s.sectionId == null || Number(s.sectionId) === Number(effectiveSession.sectionId))
-          );
-          const baseSubjects =
-            matchingYearSubjects.length > 0
-              ? matchingYearSubjects
-              : rawSubjects.filter(
-                  (s) =>
-                    s.isActive &&
-                    (s.classId == null || Number(s.classId) === Number(effectiveSession.classId)) &&
-                    (s.sectionId == null || Number(s.sectionId) === Number(effectiveSession.sectionId))
-                );
-
-          const mergedSubjectsMap = new Map<number, Subject>();
-          for (const s of baseSubjects) {
-            mergedSubjectsMap.set(s.id, s);
+          const built = buildLiveGradesReportFromFirestore(fsGrades, targetExamId, structure);
+          if (built.allReport) {
+            if (!areValuesStructurallyEqual(allReportRef.current, built.allReport)) {
+              setAllReport(built.allReport);
+            }
+            if (reportRef.current !== null) setReport(null);
+            saveOfflineStudentResults(
+              effectiveSession.nationalId,
+              effectiveSelectedYearId,
+              targetExamId,
+              { mode: 'all', allReport: built.allReport }
+            );
+            return;
           }
-          for (const g of published) {
-            if (!mergedSubjectsMap.has(g.subjectId)) {
-              mergedSubjectsMap.set(g.subjectId, {
-                id: g.subjectId,
-                academicYearId: effectiveYearId,
-                name: g.subjectName || `مادة ${g.subjectId}`,
-                maxScore: 100,
-                displayOrder: mergedSubjectsMap.size + 1,
-                classId: effectiveSession.classId,
-                sectionId: null,
-                isActive: true,
-              });
+          if (built.report) {
+            if (!areValuesStructurallyEqual(reportRef.current, built.report)) {
+              setReport(built.report);
             }
-          }
-          const offlineSubjects = Array.from(mergedSubjectsMap.values());
-          const matchedClassObj = structure?.classes?.find(
-            (c) => Number(c.id) === Number(effectiveSession.classId)
-          );
-          const isMinisterial = Boolean(
-            matchedClassObj?.isMinisterial || effectiveSession.className.includes('السادس')
-          );
-          const studentObj: Student = {
-            id: effectiveSession.studentId || 1,
-            academicYearId: effectiveYearId,
-            fullName: effectiveSession.fullName,
-            inquiryCode: effectiveSession.nationalId,
-            classId: effectiveSession.classId,
-            className: effectiveSession.className,
-            sectionId: effectiveSession.sectionId,
-            sectionName: effectiveSession.sectionName,
-            isActive: true,
-            notes: '',
-            createdAt: '',
-            updatedAt: '',
-          };
-          const gradeRecords = published.map((g, idx) => ({
-            id: idx + 1,
-            studentId: studentObj.id,
-            subjectId: g.subjectId,
-            examId: g.examId,
-            score: g.score,
-            status: 'published' as const,
-            notes: g.notes || '',
-            updatedBy: g.updatedBy || 'system',
-            updatedAt: g.updatedAt || '',
-            publishedAt: g.publishedAt || null,
-          }));
-
-          if (targetExamId === 'all') {
-            const builtAll = buildAllPublishedReportCard({
-              student: studentObj,
-              className: effectiveSession.className,
-              sectionName: effectiveSession.sectionName,
-              exams,
-              subjects: offlineSubjects,
-              grades: gradeRecords,
-              settings,
-              academicYearLabel: selectedYearObj?.name || settings.academicYear,
-              isMinisterial,
-              allowEmptyCard: true,
-            });
-            if (builtAll) {
-              setAllReport(builtAll);
-              setReport(null);
-              saveOfflineStudentResults(
-                effectiveSession.nationalId,
-                effectiveSelectedYearId,
-                targetExamId,
-                {
-                  mode: 'all',
-                  allReport: builtAll,
-                }
-              );
-              return;
-            }
-          } else {
-            const targetExId = Number(targetExamId);
-            const matchedExam = exams.find((e) => e.id === targetExId) ?? exams[0];
-            if (matchedExam) {
-              const builtSingle = buildComputedSingleExamReportCard({
-                student: studentObj,
-                className: effectiveSession.className,
-                sectionName: effectiveSession.sectionName,
-                targetExam: matchedExam,
-                allExams: exams,
-                subjects: offlineSubjects,
-                allGrades: gradeRecords,
-                settings,
-                allowEmptyCard: true,
-                isMinisterial,
-              });
-              if (builtSingle) {
-                setReport(builtSingle);
-                setAllReport(null);
-                setReportExamId(matchedExam.id);
-                saveOfflineStudentResults(
-                  effectiveSession.nationalId,
-                  effectiveSelectedYearId,
-                  targetExamId,
-                  {
-                    mode: 'single',
-                    examId: matchedExam.id,
-                    report: builtSingle,
-                  }
-                );
-                return;
-              }
-            }
+            if (allReportRef.current !== null) setAllReport(null);
+            setReportExamId(built.matchedExamId ?? Number(targetExamId));
+            saveOfflineStudentResults(
+              effectiveSession.nationalId,
+              effectiveSelectedYearId,
+              targetExamId,
+              { mode: 'single', examId: built.matchedExamId, report: built.report }
+            );
+            return;
           }
           setGradesMessage('لا توجد درجات منشورة متاحة لهذا العام الدراسي.');
           setGradesErrorRetryable(false);
@@ -712,198 +832,235 @@ export function StudentDashboard({
       }
     },
     [
+      buildLiveGradesReportFromFirestore,
       effectiveSelectedYearId,
-      effectiveSession,
-      exams,
+      effectiveSession.nationalId,
       resolvedProfile.enrolledInSelectedYear,
       selectedExamId,
-      selectedYearObj?.name,
-      settings,
       yearStudentError,
       yearStudentLoaded,
     ]
   );
 
-  const loadAttendance = useCallback(async () => {
-    setLoadingAttendance(true);
-    setAttendanceMessage(null);
-    setAttendanceErrorRetryable(false);
-    setAttendanceErrorKind(null);
-
-    const code = normalizeCompactId(effectiveSession.nationalId || session.nationalId);
-    if (!code) {
-      setAttendanceReport(null);
-      setAttendanceMessage('يرجى التحقق من رقم الهوية الوطنية للطالب.');
-      setLoadingAttendance(false);
-      return;
-    }
-
-    const cachedAtt = loadOfflineStudentAttendance(code, effectiveSelectedYearId);
-    if (cachedAtt) {
-      setAttendanceReport(cachedAtt);
-    } else {
-      setAttendanceReport(null);
-    }
-
-    try {
-      // Exact same working read path as Parent screen (/api/public/attendance with normalized inquiryCode)
-      const data = await apiFetch<{ report: PublicAttendanceReport; yearId?: number }>(
-        '/api/public/attendance',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            inquiryCode: code,
-            ...(effectiveSelectedYearId ? { yearId: effectiveSelectedYearId } : {}),
-          }),
-        }
-      );
-      setAttendanceReport(data.report);
-      saveOfflineStudentAttendance(
-        code,
-        data.yearId ?? effectiveSelectedYearId,
-        data.report
-      );
-    } catch (apiErr: any) {
-      if (cachedAtt) {
+  const loadAttendance = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const silent = Boolean(opts?.silent);
+      const code = normalizeCompactId(effectiveSession.nationalId || session.nationalId);
+      if (!code) {
+        setAttendanceReport(null);
+        setAttendanceMessage('يرجى التحقق من رقم الهوية الوطنية للطالب.');
         setLoadingAttendance(false);
         return;
       }
-      const apiClassified = classifyFirestoreError(
-        apiErr,
-        String(apiErr?.data?.collection || 'attendance'),
-        {
-          query:
-            typeof apiErr?.data?.query === 'string'
-              ? apiErr.data.query
-              : `/api/public/attendance (${code}, y${effectiveSelectedYearId ?? 'any'})`,
-        }
-      );
-      try {
-        // Mirror Parent screen fallback: resolve canonical student code first, then read attendance
-        const fsStudent = await getStudentFromFirestore(code);
-        const lookupCode = normalizeCompactId(fsStudent?.inquiryCode || code);
-        const fsAtt = await fetchAttendanceForStudentFromFirestore(lookupCode);
-        const directDays =
-          fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.fullAbsentDays : 0;
-        const directLessons =
-          fsAtt.direct?.publishStatus === 'published' ? fsAtt.direct.absentLessons : 0;
-        const publishedDaily = (fsAtt.dailyLessons || []).filter(
-          (l) => l.publishStatus === 'published'
-        );
 
-        if (directDays > 0 || directLessons > 0 || publishedDaily.length > 0) {
-          const convertedDays = Math.floor(directLessons / 4);
-          const remainingLessons = directLessons % 4;
-          const totalEffective = directDays + convertedDays;
-          const fallbackReport: PublicAttendanceReport = {
-            schoolName: settings.schoolName,
-            republicHeader: settings.republicHeader,
-            ministryHeader: settings.ministryHeader,
-            directorate: settings.directorate,
-            academicYear: selectedYearObj?.name || settings.academicYear,
-            footerText: settings.footerText,
-            emblemUrl: settings.emblemUrl,
-            student: {
-              fullName: fsStudent?.fullName || effectiveSession.fullName,
-              inquiryCode: lookupCode,
-              className: fsStudent?.className || effectiveSession.className,
-              sectionName: fsStudent?.sectionName || effectiveSession.sectionName,
-            },
-            config: {
-              academicYearId: effectiveSelectedYearId || 1,
-              lessonsPerDay: 6,
-              absentLessonsToFullDay: 4,
-              warning1Days: 7,
-              warning2Days: 14,
-              warning3Days: 21,
-            },
-            summary: {
-              studentId: fsStudent?.id || effectiveSession.studentId || 1,
-              fullName: fsStudent?.fullName || effectiveSession.fullName,
-              inquiryCode: lookupCode,
-              classId: fsStudent?.classId ?? effectiveSession.classId,
-              className: fsStudent?.className || effectiveSession.className,
-              sectionId: fsStudent?.sectionId ?? effectiveSession.sectionId,
-              sectionName: fsStudent?.sectionName || effectiveSession.sectionName,
-              dailyFullAbsentDays: 0,
-              dailyPartialAbsentLessons: publishedDaily.length,
-              directFullAbsentDays: directDays,
-              directAbsentLessons: directLessons,
-              directLeaveDays: fsAtt.direct?.leaveDays || 0,
-              directNotes: fsAtt.direct?.notes || '',
-              directPublishStatus: 'published',
-              hasDirectRecord: Boolean(fsAtt.direct),
-              fullAbsentDays: directDays,
-              partialAbsentLessonsTotal: directLessons + publishedDaily.length,
-              convertedDaysFromLessons: convertedDays,
-              effectiveAbsentDays: totalEffective,
-              remainingAbsentLessons: remainingLessons,
-              totalRawAbsentLessons: directLessons + publishedDaily.length,
-              leaveDaysCount: fsAtt.direct?.leaveDays || 0,
-              totalLeaveLessons: 0,
-              warningLevel: 'none',
-              warningLabel: 'سجل الغيابات',
-              publishStatus: 'published',
-              publishedDaysCount: directDays,
-              draftDaysCount: 0,
-              days: [],
-            },
-          };
-          setAttendanceReport(fallbackReport);
-          saveOfflineStudentAttendance(code, effectiveSelectedYearId, fallbackReport);
-        } else {
-          // Query succeeded with zero absences
-          setAttendanceMessage('لا توجد غيابات مسجلة لهذا الطالب');
-          setAttendanceErrorRetryable(false);
-          setAttendanceErrorKind('not_found');
-        }
-      } catch (fsErr) {
-        const fsClassified = classifyFirestoreError(fsErr, 'attendance', {
-          query: `collection('attendance').where('inquiryCode', '==', '${code}')`,
-        });
-        const preferred =
-          fsClassified.kind === 'permission' || fsClassified.kind === 'auth'
-            ? fsClassified
-            : apiClassified.kind !== 'unknown'
-              ? apiClassified
-              : fsClassified;
-        setAttendanceMessage(preferred.userMessage);
-        setAttendanceErrorRetryable(preferred.retryable);
-        setAttendanceErrorKind(preferred.kind);
+      const cachedAtt = loadOfflineStudentAttendance(code, effectiveSelectedYearId);
+      const hasVisible = Boolean(cachedAtt || attendanceReportRef.current);
+      if (!silent && !hasVisible) {
+        setLoadingAttendance(true);
       }
-    } finally {
-      setLoadingAttendance(false);
-    }
-  }, [
-    effectiveSelectedYearId,
-    effectiveSession,
-    selectedYearObj?.name,
-    session.nationalId,
-    settings,
-  ]);
+      if (!silent) {
+        setAttendanceMessage(null);
+        setAttendanceErrorRetryable(false);
+        setAttendanceErrorKind(null);
+      }
+      if (cachedAtt && !silent) {
+        if (!areValuesStructurallyEqual(attendanceReportRef.current, cachedAtt)) {
+          setAttendanceReport(cachedAtt);
+        }
+      }
+
+      try {
+        const data = await apiFetch<{ report: PublicAttendanceReport; yearId?: number }>(
+          '/api/public/attendance',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              inquiryCode: code,
+              ...(effectiveSelectedYearId ? { yearId: effectiveSelectedYearId } : {}),
+            }),
+          }
+        );
+        if (!areValuesStructurallyEqual(attendanceReportRef.current, data.report)) {
+          setAttendanceReport(data.report);
+        }
+        setAttendanceMessage(null);
+        saveOfflineStudentAttendance(
+          code,
+          data.yearId ?? effectiveSelectedYearId,
+          data.report
+        );
+      } catch (apiErr: any) {
+        if (cachedAtt || silent) {
+          setLoadingAttendance(false);
+          return;
+        }
+        const apiClassified = classifyFirestoreError(
+          apiErr,
+          String(apiErr?.data?.collection || 'attendance'),
+          {
+            query:
+              typeof apiErr?.data?.query === 'string'
+                ? apiErr.data.query
+                : `/api/public/attendance (${code}, y${effectiveSelectedYearId ?? 'any'})`,
+          }
+        );
+        try {
+          const fsStudent = await getStudentFromFirestore(code);
+          const lookupCode = normalizeCompactId(fsStudent?.inquiryCode || code);
+          const fsAtt = await fetchAttendanceForStudentFromFirestore(lookupCode);
+          const fallbackReport = buildLiveAttendanceReportFromFirestore(fsAtt, lookupCode, fsStudent);
+          if (fallbackReport) {
+            if (!areValuesStructurallyEqual(attendanceReportRef.current, fallbackReport)) {
+              setAttendanceReport(fallbackReport);
+            }
+            saveOfflineStudentAttendance(code, effectiveSelectedYearId, fallbackReport);
+          } else {
+            setAttendanceMessage('لا توجد غيابات مسجلة لهذا الطالب');
+            setAttendanceErrorRetryable(false);
+            setAttendanceErrorKind('not_found');
+          }
+        } catch (fsErr) {
+          const fsClassified = classifyFirestoreError(fsErr, 'attendance', {
+            query: `collection('attendance').where('inquiryCode', '==', '${code}')`,
+          });
+          const preferred =
+            fsClassified.kind === 'permission' || fsClassified.kind === 'auth'
+              ? fsClassified
+              : apiClassified.kind !== 'unknown'
+                ? apiClassified
+                : fsClassified;
+          setAttendanceMessage(preferred.userMessage);
+          setAttendanceErrorRetryable(preferred.retryable);
+          setAttendanceErrorKind(preferred.kind);
+        }
+      } finally {
+        setLoadingAttendance(false);
+      }
+    },
+    [
+      buildLiveAttendanceReportFromFirestore,
+      effectiveSelectedYearId,
+      effectiveSession.nationalId,
+      session.nationalId,
+    ]
+  );
+
+  const loadGradesRef = useRef(loadGrades);
+  loadGradesRef.current = loadGrades;
+  const loadAttendanceRef = useRef(loadAttendance);
+  loadAttendanceRef.current = loadAttendance;
+  const buildLiveGradesRef = useRef(buildLiveGradesReportFromFirestore);
+  buildLiveGradesRef.current = buildLiveGradesReportFromFirestore;
+  const buildLiveAttendanceRef = useRef(buildLiveAttendanceReportFromFirestore);
+  buildLiveAttendanceRef.current = buildLiveAttendanceReportFromFirestore;
 
   useEffect(() => {
     void loadGrades();
+  }, [loadGrades]);
+
+  useEffect(() => {
     void loadAttendance();
-    let prevGradesTs = '';
-    let prevAttTs = '';
-    return subscribeToSyncMeta((meta) => {
-      const nextGradesTs = meta.sections?.grades || '';
-      const nextAttTs = meta.sections?.attendance || '';
-      if (nextGradesTs && nextGradesTs !== prevGradesTs) {
-        if (prevGradesTs) {
-          void loadGrades();
+  }, [loadAttendance]);
+
+  useEffect(() => {
+    const code = normalizeCompactId(effectiveSession.nationalId || session.nationalId);
+    if (!code) return;
+
+    if (!schoolStructureRef.current) {
+      void loadSchoolStructure()
+        .then((st) => {
+          schoolStructureRef.current = st;
+        })
+        .catch(() => {});
+    }
+
+    let seenInitialGrades = false;
+    let seenInitialAttendance = false;
+
+    const unsubGrades = subscribeToStudentPublishedGrades(
+      code,
+      effectiveSelectedYearId,
+      (fsGrades) => {
+        const wasInitial = !seenInitialGrades;
+        seenInitialGrades = true;
+        if (yearStudentLoaded && !yearStudentError && !resolvedProfile.enrolledInSelectedYear) {
+          return;
         }
-        prevGradesTs = nextGradesTs;
-      }
-      if (nextAttTs && nextAttTs !== prevAttTs) {
-        if (prevAttTs) {
-          void loadAttendance();
+        const targetExam = selectedExamIdRef.current;
+        const built = buildLiveGradesRef.current(
+          fsGrades,
+          targetExam,
+          schoolStructureRef.current
+        );
+        if (built.allReport) {
+          if (!areValuesStructurallyEqual(allReportRef.current, built.allReport)) {
+            setAllReport(built.allReport);
+            setReport(null);
+            setGradesMessage(null);
+            saveOfflineStudentResults(code, effectiveSelectedYearId, targetExam, {
+              mode: 'all',
+              allReport: built.allReport,
+            });
+          }
+        } else if (built.report) {
+          if (!areValuesStructurallyEqual(reportRef.current, built.report)) {
+            setReport(built.report);
+            setAllReport(null);
+            setGradesMessage(null);
+            setReportExamId(built.matchedExamId ?? Number(targetExam));
+            saveOfflineStudentResults(code, effectiveSelectedYearId, targetExam, {
+              mode: 'single',
+              examId: built.matchedExamId,
+              report: built.report,
+            });
+          }
+        } else if (!wasInitial) {
+          setAllReport(null);
+          setReport(null);
+          setGradesMessage('لم تُنشر درجات معتمدة لهذا الامتحان بعد.');
         }
-        prevAttTs = nextAttTs;
+
+        if (!wasInitial) {
+          void loadGradesRef.current(targetExam, { silent: true });
+        }
       }
-    });
-  }, [loadGrades, loadAttendance]);
+    );
+
+    const unsubAtt = subscribeToStudentAttendance(
+      code,
+      effectiveSelectedYearId,
+      (fsAtt) => {
+        const wasInitial = !seenInitialAttendance;
+        seenInitialAttendance = true;
+        const builtAtt = buildLiveAttendanceRef.current(fsAtt, code);
+        if (builtAtt) {
+          if (!areValuesStructurallyEqual(attendanceReportRef.current, builtAtt)) {
+            setAttendanceReport(builtAtt);
+            setAttendanceMessage(null);
+            saveOfflineStudentAttendance(code, effectiveSelectedYearId, builtAtt);
+          }
+        } else if (!wasInitial) {
+          setAttendanceReport(null);
+          setAttendanceMessage('لا توجد غيابات مسجلة لهذا الطالب');
+        }
+        if (!wasInitial) {
+          void loadAttendanceRef.current({ silent: true });
+        }
+      }
+    );
+
+    return () => {
+      unsubGrades();
+      unsubAtt();
+    };
+  }, [
+    effectiveSelectedYearId,
+    effectiveSession.nationalId,
+    resolvedProfile.enrolledInSelectedYear,
+    session.nationalId,
+    yearStudentError,
+    yearStudentLoaded,
+  ]);
 
   const handleSaveWhatsapp = async (e: FormEvent) => {
     e.preventDefault();

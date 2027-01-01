@@ -3379,7 +3379,24 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       summary: `${status === 'published' ? 'نشر' : 'تحديث حالة'} ${entriesToUpdate.length} درجة (${subject.name})`,
     });
 
-    return { ok: true, updatedCount: entriesToUpdate.length } as T;
+    return {
+      ok: true,
+      updatedCount: entriesToUpdate.length,
+      publishedItems:
+        status === 'published'
+          ? entriesToUpdate
+              .filter((e) => e.score !== null && e.score !== undefined && Number.isFinite(Number(e.score)))
+              .map((e) => ({
+                studentNationalId: e.student.inquiryCode,
+                studentName: e.student.fullName,
+                subjectId,
+                subjectName: subject.name,
+                examId,
+                examName: exam.name,
+                score: Number(e.score),
+              }))
+          : [],
+    } as T;
   }
 
   if (path === '/api/admin/grades/publish-all-subjects' && method === 'POST') {
@@ -3420,7 +3437,24 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       updatedCount++;
     }
 
-    for (const [subId, entries] of grouped.entries()) {
+    const sortedSubjectIds = Array.from(grouped.keys()).sort((a, b) => {
+      const sa = subjById.get(a);
+      const sb = subjById.get(b);
+      return (sa?.displayOrder ?? 0) - (sb?.displayOrder ?? 0) || a - b;
+    });
+
+    const publishedItems: Array<{
+      studentNationalId: string;
+      studentName: string;
+      subjectId: number;
+      subjectName: string;
+      examId: number;
+      examName: string;
+      score: number;
+    }> = [];
+
+    for (const subId of sortedSubjectIds) {
+      const entries = grouped.get(subId)!;
       const sub = subjById.get(subId);
       await saveGradesBatchToFirestore({
         academicYearId: yearObj.id,
@@ -3431,6 +3465,21 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         updatedBy: admin.username,
         entries,
       });
+      if (targetStatus === 'published') {
+        for (const e of entries) {
+          if (e.score !== null && e.score !== undefined && Number.isFinite(Number(e.score))) {
+            publishedItems.push({
+              studentNationalId: e.student.inquiryCode,
+              studentName: e.student.fullName,
+              subjectId: subId,
+              subjectName: sub?.name || '',
+              examId,
+              examName: exam.name,
+              score: Number(e.score),
+            });
+          }
+        }
+      }
     }
 
     await emitFirestoreSyncEvent({
@@ -3446,7 +3495,13 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       summary: `نشر جميع المواد لامتحان ${exam.name} (${updatedCount} درجة)`,
     });
 
-    return { ok: true, updatedCount, subjectCount: grouped.size } as T;
+    return {
+      ok: true,
+      updatedCount,
+      subjectCount: grouped.size,
+      publishedSubjectCount: grouped.size,
+      publishedItems,
+    } as T;
   }
 
   if (path === '/api/admin/grades/calculate-efforts' && method === 'POST') {
@@ -3516,6 +3571,16 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
     const examById = new Map(exams.map((e) => [e.id, e]));
 
     const grouped = new Map<string, { subjectId: number; subjectName: string; examId: number; examName: string; entries: Array<{ student: Student; score: number | null; status: GradeStatus; notes: string }> }>();
+    const publishedItems: Array<{
+      studentNationalId: string;
+      studentName: string;
+      subjectId: number;
+      subjectName: string;
+      examId: number;
+      examName: string;
+      score: number;
+    }> = [];
+
     for (const entry of calc.entries) {
       const st = studentById.get(entry.studentId);
       const sub = subjById.get(entry.subjectId);
@@ -3534,6 +3599,17 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
         grouped.set(gKey, bucket);
       }
       bucket.entries.push({ student: st, score: entry.score, status: targetStatus, notes: '' });
+      if (targetStatus === 'published' && entry.score !== null && entry.score !== undefined && Number.isFinite(Number(entry.score))) {
+        publishedItems.push({
+          studentNationalId: st.inquiryCode,
+          studentName: st.fullName,
+          subjectId: sub.id,
+          subjectName: sub.name,
+          examId: ex.id,
+          examName: ex.name,
+          score: Number(entry.score),
+        });
+      }
     }
 
     for (const b of grouped.values()) {
@@ -3554,6 +3630,8 @@ export async function dispatchFirestoreApi<T>(url: string, options?: RequestInit
       skippedIncompleteCount: calc.skippedIncompleteCount,
       targetExamNames: calc.targetExamNames,
       status: targetStatus,
+      publishedSubjectCount: subjectId === null ? subjects.length : 1,
+      publishedItems,
     } as T;
   }
 

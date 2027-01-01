@@ -101,12 +101,24 @@ export type EffortCalculationTarget =
   | 'finalGrade'
   | 'all';
 
+export interface PublishedGradeNotificationItem {
+  studentNationalId: string;
+  studentName: string;
+  subjectId: number;
+  subjectName: string;
+  examId: number;
+  examName: string;
+  score: number;
+}
+
 export interface EffortCalculationResult {
   ok?: boolean;
   calculatedCount: number;
   skippedIncompleteCount: number;
   targetExamNames: string[];
   status: GradeStatus;
+  publishedSubjectCount?: number;
+  publishedItems?: PublishedGradeNotificationItem[];
 }
 
 export interface AcademicYear {

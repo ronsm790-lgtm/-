@@ -16,6 +16,8 @@ messaging.onBackgroundMessage((payload) => {
   const data = payload.data || {};
   const category = String(data.category || '');
   const target = String(data.navigationTarget || '');
+  const customTitle = String(data.title || (payload.notification && payload.notification.title) || '').trim();
+  const customBody = String(data.body || (payload.notification && payload.notification.body) || '').trim();
   let notificationTitle = 'لديك إشعار جديد';
   if (category === 'announcement' || target === 'home') {
     notificationTitle = 'تم نشر إعلان أو تبليغ جديد';
@@ -25,7 +27,7 @@ messaging.onBackgroundMessage((payload) => {
     category === 'grade_saved' ||
     target === 'grades'
   ) {
-    notificationTitle = 'تم نشر درجتك';
+    notificationTitle = customTitle || 'تم نشر درجتك';
   } else if (
     category === 'objection' ||
     category === 'objection_published' ||
@@ -42,10 +44,16 @@ messaging.onBackgroundMessage((payload) => {
     notificationTitle = 'لديك رسالة أو رد جديد';
   }
 
+  const hasCustomGradeBody =
+    (category === 'grade_published' || target === 'grades') &&
+    customBody &&
+    customBody !== 'افتح الإشعار للانتقال إلى القسم المختص.' &&
+    customBody !== 'افتح البوابة المدرسية للاطلاع على التفاصيل.';
+
   const notificationOptions = {
-    body: 'افتح البوابة المدرسية للاطلاع على التفاصيل.',
-    icon: '/favicon.ico',
-    badge: '/favicon.ico',
+    body: hasCustomGradeBody ? customBody : 'افتح البوابة المدرسية للاطلاع على التفاصيل.',
+    icon: '/icon-192.png',
+    badge: '/favicon.png',
     dir: 'rtl',
     lang: 'ar',
     data

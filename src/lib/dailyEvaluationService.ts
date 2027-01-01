@@ -1,6 +1,9 @@
 import {
   collection,
   doc,
+  limit,
+  onSnapshot,
+  orderBy,
   query,
   setDoc,
   where,
@@ -86,8 +89,11 @@ import {
 import {
   bumpSyncMetaSection,
   fetchSyncMetaFromFirestore,
-  subscribeToSyncMeta,
 } from './syncMetaService.ts';
+import {
+  areValuesStructurallyEqual,
+  realtimeListeners,
+} from './realtimeListenerManager.ts';
 
 export const DAILY_EVAL_CHANGED_EVENT = 'almuntadhar_daily_eval_changed';
 
@@ -543,10 +549,26 @@ export function subscribeToStaffDailyEvaluations(params: {
   }) => void;
 }): Unsubscribe {
   let disposed = false;
+  let lastEmitted: {
+    sheets: DailyEvaluationSheet[];
+    entries: DailyStudentEvaluationEntry[];
+    auditLogs: DailyEvaluationAuditLog[];
+  } | null = null;
+
+  const deliverIfChanged = (payload: {
+    sheets: DailyEvaluationSheet[];
+    entries: DailyStudentEvaluationEntry[];
+    auditLogs: DailyEvaluationAuditLog[];
+  }) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, payload)) return;
+    lastEmitted = payload;
+    params.onData(payload);
+  };
 
   const emitLocal = () => {
     if (disposed) return;
-    params.onData(readLocalStaffData(params.admin));
+    deliverIfChanged(readLocalStaffData(params.admin));
   };
 
   emitLocal();
@@ -556,17 +578,115 @@ export function subscribeToStaffDailyEvaluations(params: {
     window.addEventListener(DAILY_EVAL_CHANGED_EVENT, onChanged);
   }
 
-  const runSync = async () => {
-    if (disposed) return;
-    const synced = await syncStaffDailyEvaluations({ admin: params.admin }).catch(() => null);
-    if (!disposed && synced) {
-      params.onData(synced);
-    }
-  };
+  const canSubscribe =
+    !isClientOffline() &&
+    Boolean(auth.currentUser) &&
+    (canTeacherManageDailyEval(params.admin) || canAdminAuditDailyEval(params.admin));
+  const isTeacher = params.admin.role === 'teacher';
+  const scopeTag = isTeacher ? `teacher:${params.admin.username}` : 'admin';
 
-  void runSync();
-  const unsubMeta = subscribeToSyncMeta(() => {
-    void runSync();
+  const unsubSheets = realtimeListeners.subscribe<DailyEvaluationSheet[]>({
+    key: `daily_eval:sheets:${scopeTag}`,
+    enabled: canSubscribe,
+    attach: ({ onData, onError }) => {
+      const q = isTeacher
+        ? query(
+            collection(db, 'daily_evaluations'),
+            where('teacherUsername', '==', params.admin.username),
+            limit(200)
+          )
+        : query(collection(db, 'daily_evaluations'), orderBy('updatedAt', 'desc'), limit(200));
+      return onSnapshot(
+        q,
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const items: DailyEvaluationSheet[] = [];
+          snap.forEach((d) => items.push(d.data() as DailyEvaluationSheet));
+          onData(items);
+        },
+        (err) => onError(err)
+      );
+    },
+    onData: (remoteSheets) => {
+      if (disposed) return;
+      upsertSheetsLocal(remoteSheets);
+      emitLocal();
+    },
+    onError: () => {
+      // keep cached daily evaluations
+    },
+  });
+
+  const unsubEntries = realtimeListeners.subscribe<DailyStudentEvaluationEntry[]>({
+    key: `daily_eval:entries:${scopeTag}`,
+    enabled: canSubscribe,
+    attach: ({ onData, onError }) => {
+      const q = isTeacher
+        ? query(
+            collection(db, 'daily_evaluation_entries'),
+            where('teacherUsername', '==', params.admin.username),
+            limit(400)
+          )
+        : query(
+            collection(db, 'daily_evaluation_entries'),
+            orderBy('updatedAt', 'desc'),
+            limit(400)
+          );
+      return onSnapshot(
+        q,
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const items: DailyStudentEvaluationEntry[] = [];
+          snap.forEach((d) => items.push(d.data() as DailyStudentEvaluationEntry));
+          onData(items);
+        },
+        (err) => onError(err)
+      );
+    },
+    onData: (remoteEntries) => {
+      if (disposed) return;
+      upsertEntriesLocal(remoteEntries);
+      emitLocal();
+    },
+    onError: () => {
+      // keep cached entries
+    },
+  });
+
+  const unsubLogs = realtimeListeners.subscribe<DailyEvaluationAuditLog[]>({
+    key: `daily_eval:logs:${scopeTag}`,
+    enabled: canSubscribe,
+    attach: ({ onData, onError }) => {
+      const q = isTeacher
+        ? query(
+            collection(db, 'daily_evaluation_audit_logs'),
+            where('actorUsername', '==', params.admin.username),
+            limit(120)
+          )
+        : query(
+            collection(db, 'daily_evaluation_audit_logs'),
+            orderBy('createdAt', 'desc'),
+            limit(120)
+          );
+      return onSnapshot(
+        q,
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const items: DailyEvaluationAuditLog[] = [];
+          snap.forEach((d) => items.push(d.data() as DailyEvaluationAuditLog));
+          onData(items);
+        },
+        (err) => onError(err)
+      );
+    },
+    onData: (remoteLogs) => {
+      if (disposed) return;
+      upsertAuditLogsLocal(remoteLogs);
+      emitLocal();
+    },
+    onError: () => {
+      // keep cached logs
+    },
   });
 
   return () => {
@@ -574,7 +694,9 @@ export function subscribeToStaffDailyEvaluations(params: {
     if (typeof window !== 'undefined') {
       window.removeEventListener(DAILY_EVAL_CHANGED_EVENT, onChanged);
     }
-    unsubMeta();
+    unsubSheets();
+    unsubEntries();
+    unsubLogs();
   };
 }
 
@@ -1240,10 +1362,26 @@ export function subscribeToStudentDailyEvaluations(params: {
 }): Unsubscribe {
   let disposed = false;
   const cleanId = String(params.studentNationalId || '').trim();
+  let lastEmitted: {
+    sheets: DailyEvaluationSheet[];
+    entries: DailyStudentEvaluationEntry[];
+    fromCacheOnly: boolean;
+  } | null = null;
 
-  const emitLocal = () => {
+  const deliverIfChanged = (payload: {
+    sheets: DailyEvaluationSheet[];
+    entries: DailyStudentEvaluationEntry[];
+    fromCacheOnly: boolean;
+  }) => {
     if (disposed || !cleanId) return;
-    params.onData({ ...readIsolatedLocalStudentDailyEval(cleanId), fromCacheOnly: !auth.currentUser });
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, payload)) return;
+    lastEmitted = payload;
+    params.onData(payload);
+  };
+
+  const emitLocal = (fromCacheOnly = !auth.currentUser) => {
+    if (disposed || !cleanId) return;
+    deliverIfChanged({ ...readIsolatedLocalStudentDailyEval(cleanId), fromCacheOnly });
   };
 
   emitLocal();
@@ -1253,17 +1391,79 @@ export function subscribeToStudentDailyEvaluations(params: {
     window.addEventListener(DAILY_EVAL_CHANGED_EVENT, onChanged);
   }
 
-  const runSync = async () => {
-    if (disposed || !cleanId) return;
-    const res = await fetchStudentDailyEvaluations({ studentNationalId: cleanId }).catch(() => null);
-    if (!disposed && res) {
-      params.onData(res);
-    }
-  };
+  const canAttach = !isClientOffline() && Boolean(cleanId);
 
-  void runSync();
-  const unsubMeta = subscribeToSyncMeta(() => {
-    void runSync();
+  const unsubSheets = realtimeListeners.subscribe<DailyEvaluationSheet[]>({
+    key: 'daily_eval:student_sheets:published',
+    enabled: canAttach,
+    attach: ({ onData, onError }) =>
+      onSnapshot(
+        query(
+          collection(db, 'daily_evaluations'),
+          where('status', 'in', ['approved', 'published']),
+          limit(150)
+        ),
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const remote: DailyEvaluationSheet[] = [];
+          snap.forEach((d) => remote.push(d.data() as DailyEvaluationSheet));
+          onData(remote);
+        },
+        (err) => onError(err)
+      ),
+    onData: (remoteSheets) => {
+      if (disposed) return;
+      upsertSheetsLocal(remoteSheets);
+      emitLocal(false);
+    },
+    onError: () => {
+      // keep cached sheets cleanly
+    },
+  });
+
+  const unsubEntries = realtimeListeners.subscribe<DailyStudentEvaluationEntry[]>({
+    key: `daily_eval:student_entries:${cleanId || 'anon'}`,
+    enabled: canAttach,
+    attach: ({ onData, onError }) =>
+      onSnapshot(
+        query(
+          collection(db, 'daily_evaluation_entries'),
+          where('studentNationalId', '==', cleanId),
+          limit(150)
+        ),
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const remote: DailyStudentEvaluationEntry[] = [];
+          snap.forEach((d) => {
+            const item = d.data() as DailyStudentEvaluationEntry;
+            if (
+              String(item.studentNationalId || '').trim() === cleanId &&
+              (item.sheetStatus === 'approved' || item.sheetStatus === 'published')
+            ) {
+              remote.push(item);
+            }
+          });
+          onData(remote);
+        },
+        (err) => onError(err)
+      ),
+    onData: (remoteEntries) => {
+      if (disposed) return;
+      const merged = mergeDeltaRecords({
+        localItems: readIsolatedLocalStudentDailyEval(cleanId).entries,
+        deltaItems: remoteEntries,
+        getId: (e) => e.id,
+      }).filter(
+        (e) =>
+          String(e.studentNationalId || '').trim() === cleanId &&
+          (e.sheetStatus === 'approved' || e.sheetStatus === 'published')
+      );
+      saveOfflineStudentDailyEvalEntries(cleanId, merged);
+      emitLocal(false);
+    },
+    onError: () => {
+      // keep cached student entries cleanly
+    },
   });
 
   return () => {
@@ -1271,6 +1471,7 @@ export function subscribeToStudentDailyEvaluations(params: {
     if (typeof window !== 'undefined') {
       window.removeEventListener(DAILY_EVAL_CHANGED_EVENT, onChanged);
     }
-    unsubMeta();
+    unsubSheets();
+    unsubEntries();
   };
 }

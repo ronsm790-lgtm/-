@@ -32,6 +32,7 @@ import {
   hydrateLocalDbCache,
 } from './lib/localDbCache.ts';
 import { resetInMemorySyncMeta, subscribeToSyncMeta } from './lib/syncMetaService.ts';
+import { mergeSilentCollection, realtimeListeners } from './lib/realtimeListenerManager.ts';
 import { resolveEffectiveSelectedYearId } from './lib/academicYearRules.ts';
 import { resolveAcademicYearsWithFallback } from './core/portalCore.ts';
 import {
@@ -148,8 +149,14 @@ function AppShell() {
           ...(resolvedYearName ? { academicYear: resolvedYearName } : {}),
         }));
       }
-      if (Array.isArray(data?.exams)) setExams(data.exams);
-      if (Array.isArray(data?.announcements)) setAnnouncements(data.announcements);
+      if (Array.isArray(data?.exams)) {
+        const nextExams = data.exams;
+        setExams((prev) => mergeSilentCollection({ prev, next: nextExams }));
+      }
+      if (Array.isArray(data?.announcements)) {
+        const nextAnnouncements = data.announcements;
+        setAnnouncements((prev) => mergeSilentCollection({ prev, next: nextAnnouncements }));
+      }
     },
     []
   );
@@ -366,6 +373,7 @@ function AppShell() {
   }, [handleNavigate]);
 
   const handleLogout = useCallback(async () => {
+    realtimeListeners.disposeAll();
     clearOfflineAdminSession();
     setAdminSessionToken(null);
     setFirebaseIdToken(null);
@@ -397,6 +405,7 @@ function AppShell() {
   };
 
   const handleStudentLogout = useCallback(async () => {
+    realtimeListeners.disposeAll();
     clearStoredStudentSession();
     setStudentSession(null);
     setView('public');

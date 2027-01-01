@@ -156,6 +156,120 @@ export function resolveNotificationNavigationTarget(
   };
 }
 
+export function hasEnteredGradeScore(score: unknown): boolean {
+  if (score === null || score === undefined || typeof score === 'boolean') {
+    return false;
+  }
+  if (typeof score === 'number') {
+    return Number.isFinite(score);
+  }
+  if (typeof score === 'string') {
+    const trimmed = score.trim();
+    if (!trimmed) return false;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed);
+  }
+  return false;
+}
+
+export function normalizeGradeScoreValue(score: unknown): number | null {
+  if (!hasEnteredGradeScore(score)) return null;
+  const num = Number(typeof score === 'string' ? score.trim() : score);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(num * 100) / 100;
+}
+
+function hashCanonicalString(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + ((h1 >>> 0) & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+export function buildSafeGradeNotificationStudentKey(nationalId: string): string {
+  const cleanId = String(nationalId || '').trim();
+  if (/^[a-zA-Z0-9_-]{1,56}$/.test(cleanId)) {
+    return cleanId;
+  }
+  return `h_${hashCanonicalString(cleanId)}`;
+}
+
+export function hashPublishedGradeScore(
+  examId: number,
+  subjectId: number,
+  score: number
+): string {
+  return hashCanonicalString(`v1|e:${examId}|s:${subjectId}|v:${score}`);
+}
+
+export function formatPublishedGradesNotificationText(params: {
+  examName: string;
+  subjectNames: string[];
+  allSubjectsPublished?: boolean;
+}): {
+  title: string;
+  body: string;
+  publishMode: 'single' | 'multiple' | 'all';
+} {
+  const cleanExam = String(params.examName || '').trim() || 'الامتحان';
+  const cleanSubjects: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of params.subjectNames || []) {
+    const s = String(raw || '').trim();
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    cleanSubjects.push(s);
+  }
+
+  if (params.allSubjectsPublished && cleanSubjects.length > 1) {
+    const message = `تم نشر درجتك في جميع المواد لامتحان ${cleanExam}`;
+    return {
+      title: `نتائج امتحان ${cleanExam}`,
+      body: message,
+      publishMode: 'all',
+    };
+  }
+
+  if (cleanSubjects.length <= 1) {
+    const subjectLabel = cleanSubjects[0] || 'المادة';
+    const message = `تم نشر درجتك في مادة ${subjectLabel} لامتحان ${cleanExam}`;
+    return {
+      title: `نتيجة مادة ${subjectLabel}`,
+      body: message,
+      publishMode: 'single',
+    };
+  }
+
+  const message = `تم نشر درجاتك في المواد: ${cleanSubjects.join('، ')} لامتحان ${cleanExam}`;
+  return {
+    title: `نتائج امتحان ${cleanExam}`,
+    body: message,
+    publishMode: 'multiple',
+  };
+}
+
+export interface GradeNotificationItemInput {
+  studentNationalId: string;
+  studentName: string;
+  subjectId: number;
+  subjectName: string;
+  examId: number;
+  examName: string;
+  score: unknown;
+  status: GradeStatus;
+}
+
+export interface PlannedStudentGradeNotification {
+  operation: 'create' | 'update';
+  notification: AppNotification;
+}
+
 export function buildGradeNotificationDraft(params: {
   studentNationalId: string;
   studentName: string;
@@ -171,26 +285,237 @@ export function buildGradeNotificationDraft(params: {
   const cleanId = String(params.studentNationalId || '').trim();
   if (!cleanId) return null;
 
-  // Enforce student privacy: only emit student-facing notification when the grade is published
-  if (params.action !== 'published' && params.status !== 'published') {
+  // Enforce student privacy: only emit student-facing notification when the grade is published and has a real score
+  if (params.status !== 'published' || !hasEnteredGradeScore(params.score)) {
     return null;
   }
+
+  const normalizedScore = normalizeGradeScoreValue(params.score)!;
+  const formatted = formatPublishedGradesNotificationText({
+    examName: params.examName,
+    subjectNames: [params.subjectName],
+    allSubjectsPublished: false,
+  });
+  const scoreHash = hashPublishedGradeScore(params.examId, params.subjectId, normalizedScore);
+  const subjectScoreHashes: Record<string, string> = {
+    [String(params.subjectId)]: scoreHash,
+  };
+  const scoreSignature = hashCanonicalString(
+    `single|e:${params.examId}|${params.subjectId}:${scoreHash}`
+  );
 
   return {
     recipientKey: cleanId,
     recipientRole: 'student',
     targetKeys: [`student:${cleanId}`],
     category: 'grade_published',
-    title: getGenericNotificationTitle({ category: 'grade_published', navigationTarget: 'grades' }),
-    body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+    title: formatted.title,
+    body: formatted.body,
     isRead: false,
     navigationTarget: 'grades',
     navigationMeta: {
       examId: params.examId,
+      examName: params.examName,
       subjectId: params.subjectId,
+      subjectIds: [params.subjectId],
+      subjectNames: [params.subjectName],
+      publishMode: 'single',
+      scoreSignature,
+      subjectScoreHashes,
     },
     createdBy: params.actorName || 'إدارة المدرسة',
   };
+}
+
+export function buildStudentPublishedGradeNotifications(params: {
+  actorName: string;
+  action: 'saved' | 'published' | 'calculated';
+  items: GradeNotificationItemInput[];
+  isAllSubjectsBatch?: boolean;
+  expectedSubjectCount?: number;
+  publishedSubjectCount?: number;
+  existingNotifications?: AppNotification[];
+  nowIso?: string;
+}): PlannedStudentGradeNotification[] {
+  if (!params.items || params.items.length === 0) return [];
+
+  const createdAt = params.nowIso || new Date().toISOString();
+
+  type SubjectScoreEntry = {
+    subjectId: number;
+    subjectName: string;
+    score: number;
+    hash: string;
+  };
+  type StudentExamGroup = {
+    studentNationalId: string;
+    examId: number;
+    examName: string;
+    subjectsMap: Map<number, SubjectScoreEntry>;
+  };
+
+  const groups = new Map<string, StudentExamGroup>();
+
+  for (const row of params.items) {
+    const cleanId = String(row.studentNationalId || '').trim();
+    if (!cleanId) continue;
+    if (row.status !== 'published') continue;
+    const numericScore = normalizeGradeScoreValue(row.score);
+    if (numericScore === null) continue;
+
+    const examId = Number(row.examId) || 0;
+    const subjectId = Number(row.subjectId) || 0;
+    const examName = String(row.examName || '').trim() || 'الامتحان';
+    const subjectName = String(row.subjectName || '').trim() || 'المادة';
+
+    const gKey = `${cleanId}::${examId}`;
+    let group = groups.get(gKey);
+    if (!group) {
+      group = {
+        studentNationalId: cleanId,
+        examId,
+        examName,
+        subjectsMap: new Map<number, SubjectScoreEntry>(),
+      };
+      groups.set(gKey, group);
+    }
+    group.subjectsMap.set(subjectId, {
+      subjectId,
+      subjectName,
+      score: numericScore,
+      hash: hashPublishedGradeScore(examId, subjectId, numericScore),
+    });
+  }
+
+  const existingList = Array.isArray(params.existingNotifications)
+    ? params.existingNotifications
+    : [];
+
+  const totalSubjectsThreshold =
+    params.publishedSubjectCount && params.publishedSubjectCount > 0
+      ? params.publishedSubjectCount
+      : params.expectedSubjectCount && params.expectedSubjectCount > 0
+        ? params.expectedSubjectCount
+        : 0;
+
+  const planned: PlannedStudentGradeNotification[] = [];
+
+  for (const group of groups.values()) {
+    const subjects = Array.from(group.subjectsMap.values());
+    if (subjects.length === 0) continue;
+
+    const sortedSubjectsForSig = [...subjects].sort((a, b) => a.subjectId - b.subjectId);
+    const subjectScoreHashes: Record<string, string> = {};
+    for (const s of sortedSubjectsForSig) {
+      subjectScoreHashes[String(s.subjectId)] = s.hash;
+    }
+
+    const isAllSatisfied =
+      Boolean(params.isAllSubjectsBatch) &&
+      subjects.length > 1 &&
+      (totalSubjectsThreshold === 0 || subjects.length >= totalSubjectsThreshold);
+
+    const formatted = formatPublishedGradesNotificationText({
+      examName: group.examName,
+      subjectNames: subjects.map((s) => s.subjectName),
+      allSubjectsPublished: isAllSatisfied,
+    });
+
+    const sigRaw = `${formatted.publishMode}|e:${group.examId}|${sortedSubjectsForSig
+      .map((s) => `${s.subjectId}:${s.hash}`)
+      .join('|')}`;
+    const scoreSignature = hashCanonicalString(sigRaw);
+
+    const safeStuKey = buildSafeGradeNotificationStudentKey(group.studentNationalId);
+    const isSinglePublish = !params.isAllSubjectsBatch && subjects.length === 1;
+    const deterministicId = isSinglePublish
+      ? `ntf_g_${safeStuKey}_e${group.examId}_s${subjects[0].subjectId}`
+      : `ntf_g_${safeStuKey}_e${group.examId}_batch`;
+
+    const matchingExistingForStudentExam = existingList
+      .filter(
+        (n) =>
+          n.recipientKey === group.studentNationalId &&
+          n.category === 'grade_published' &&
+          Number(n.navigationMeta?.examId) === group.examId
+      )
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+    // Check if an exact matching notification (by signature) or covering latest per-subject hashes already exists
+    const existingTargetDoc = matchingExistingForStudentExam.find(
+      (n) => n.id === deterministicId
+    );
+
+    let alreadyNotifiedUnchanged = false;
+    if (existingTargetDoc?.navigationMeta?.scoreSignature === scoreSignature) {
+      alreadyNotifiedUnchanged = true;
+    } else if (sortedSubjectsForSig.length === 1) {
+      const targetSubKey = String(sortedSubjectsForSig[0].subjectId);
+      const targetHash = sortedSubjectsForSig[0].hash;
+      const latestCoveringSubject = matchingExistingForStudentExam.find((n) => {
+        const hashes = n.navigationMeta?.subjectScoreHashes as
+          | Record<string, string>
+          | undefined;
+        return Boolean(hashes && typeof hashes[targetSubKey] === 'string');
+      });
+      if (latestCoveringSubject) {
+        const latestHashes = latestCoveringSubject.navigationMeta
+          ?.subjectScoreHashes as Record<string, string>;
+        if (latestHashes[targetSubKey] === targetHash) {
+          alreadyNotifiedUnchanged = true;
+        }
+      }
+    } else if (matchingExistingForStudentExam.length > 0) {
+      // Multi-subject: if existing notification covers the exact same subjectIds + exact same hashes + same mode
+      const exactSameSubjectsAndScores = matchingExistingForStudentExam.find((n) => {
+        const meta = n.navigationMeta;
+        if (!meta || meta.publishMode !== formatted.publishMode) return false;
+        const hashes = meta.subjectScoreHashes as Record<string, string> | undefined;
+        if (!hashes) return false;
+        const keys = Object.keys(hashes);
+        if (keys.length !== sortedSubjectsForSig.length) return false;
+        return sortedSubjectsForSig.every((s) => hashes[String(s.subjectId)] === s.hash);
+      });
+      if (exactSameSubjectsAndScores) {
+        alreadyNotifiedUnchanged = true;
+      }
+    }
+
+    if (alreadyNotifiedUnchanged) {
+      continue;
+    }
+
+    const notification: AppNotification = {
+      id: deterministicId,
+      recipientKey: group.studentNationalId,
+      recipientRole: 'student',
+      targetKeys: [`student:${group.studentNationalId}`],
+      category: 'grade_published',
+      title: formatted.title,
+      body: formatted.body,
+      isRead: false,
+      navigationTarget: 'grades',
+      navigationMeta: {
+        examId: group.examId,
+        examName: group.examName,
+        subjectId: subjects.length === 1 ? subjects[0].subjectId : null,
+        subjectIds: sortedSubjectsForSig.map((s) => s.subjectId),
+        subjectNames: subjects.map((s) => s.subjectName),
+        publishMode: formatted.publishMode,
+        scoreSignature,
+        subjectScoreHashes,
+      },
+      createdBy: params.actorName || 'إدارة المدرسة',
+      createdAt,
+    };
+
+    planned.push({
+      operation: existingTargetDoc ? 'update' : 'create',
+      notification,
+    });
+  }
+
+  return planned;
 }
 
 export function buildObjectionNotificationDraft(params: {

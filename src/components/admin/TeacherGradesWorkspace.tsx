@@ -26,6 +26,7 @@ import type {
   DailyStudentEvaluationEntry,
   Exam,
   GradeStatus,
+  PublishedGradeNotificationItem,
   SchoolClass,
   Section,
   Student,
@@ -41,7 +42,6 @@ import {
   buildRosterEntriesForSheet,
   subscribeToStaffDailyEvaluations,
 } from '../../lib/dailyEvaluationService.ts';
-import { saveGradesToFirestore } from '../../lib/firestoreService.ts';
 import {
   isSubjectExcludedForClass,
   roundIraqiHalfUp,
@@ -76,11 +76,18 @@ import {
 } from '../../lib/offlineCache.ts';
 import {
   buildLocalDraftKey,
+  clearLocalDraftEntries,
   clearLocalDraftEntryIfMatches,
+  clearLocalDraftKey,
+  flushLocalDraftSnapshot,
   readLocalDraftMap,
+  rehydrateLocalDraftMapFromIndexedDB,
   writeLocalDraftBatch,
   writeLocalDraftEntry,
+  type StoredDraftRecord,
 } from '../../lib/silentLocalDrafts.ts';
+import { useUnsavedDraftProtection } from '../../lib/useUnsavedDraftProtection.ts';
+import { PendingDraftBanner } from './PendingDraftBanner.tsx';
 
 interface BatchGradeRow {
   studentId: number;
@@ -324,14 +331,17 @@ export function TeacherGradesWorkspace({
     message: string;
   } | null>(null);
 
+  const [restoredFromStorage, setRestoredFromStorage] = useState(false);
+
   const activeReqRef = useRef('');
   const loadedScopeKeyRef = useRef('');
   const isSavingRef = useRef(false);
-  const pendingResaveRef = useRef(false);
-  const autoSaveTimerRef = useRef<number | null>(null);
   const editsRef = useRef<Record<number, EditableRowState>>({});
   const batchRowsRef = useRef<BatchGradeRow[]>([]);
   const draftStorageKeyRef = useRef('');
+  const savedEditSnapshotRef = useRef<
+    Record<number, { rawInput: string; finalInput: string; cleanNotes: string }>
+  >({});
 
   useEffect(() => {
     editsRef.current = edits;
@@ -342,15 +352,6 @@ export function TeacherGradesWorkspace({
   useEffect(() => {
     draftStorageKeyRef.current = draftStorageKey;
   }, [draftStorageKey]);
-
-  // Cleanup pending timer on unmount
-  useEffect(() => {
-    return () => {
-      if (autoSaveTimerRef.current !== null) {
-        window.clearTimeout(autoSaveTimerRef.current);
-      }
-    };
-  }, []);
 
   // Subscribe to staff daily evaluations (reuse existing data)
   useEffect(() => {
@@ -382,17 +383,19 @@ export function TeacherGradesWorkspace({
       const reqKey = `${scopeKey}_${Date.now()}`;
       activeReqRef.current = reqKey;
 
-      const applyLocalDraftsOntoEdits = (
+      type TeacherDraftPayload = {
+        rawInput: string;
+        finalInput?: string;
+        cleanNotes: string;
+        pendingCalculatedScore?: number | null;
+        calcAppliedLocally?: boolean;
+      };
+
+      const mergeDraftRecordsOntoEdits = (
         baseEdits: Record<number, EditableRowState>,
-        targetDraftKey: string
+        storedDrafts: Record<string, StoredDraftRecord<TeacherDraftPayload>>,
+        snapshotMap: Record<number, { rawInput: string; finalInput: string; cleanNotes: string }>
       ): { merged: Record<number, EditableRowState>; restoredCount: number } => {
-        const storedDrafts = readLocalDraftMap<{
-          rawInput: string;
-          finalInput?: string;
-          cleanNotes: string;
-          pendingCalculatedScore?: number | null;
-          calcAppliedLocally?: boolean;
-        }>(targetDraftKey);
         const merged: Record<number, EditableRowState> = { ...baseEdits };
         let restoredCount = 0;
         for (const [sidStr, rec] of Object.entries(storedDrafts)) {
@@ -406,20 +409,74 @@ export function TeacherGradesWorkspace({
             pendingCalculatedScore: null,
             calcAppliedLocally: false,
           };
+          const nextRaw = String(rec.value.rawInput ?? prevBase.rawInput);
+          const nextFinal =
+            rec.value.finalInput !== undefined
+              ? String(rec.value.finalInput)
+              : prevBase.finalInput;
+          const nextNotes = String(rec.value.cleanNotes ?? prevBase.cleanNotes);
+          const calcApplied = Boolean(rec.value.calcAppliedLocally);
+          const snap = snapshotMap[sid];
+          const matchesSnap =
+            !calcApplied &&
+            Boolean(snap) &&
+            nextRaw === snap.rawInput &&
+            nextFinal === snap.finalInput &&
+            nextNotes === snap.cleanNotes;
+          if (matchesSnap) continue;
           merged[sid] = {
-            rawInput: String(rec.value.rawInput ?? prevBase.rawInput),
-            finalInput:
-              rec.value.finalInput !== undefined
-                ? String(rec.value.finalInput)
-                : prevBase.finalInput,
-            cleanNotes: String(rec.value.cleanNotes ?? prevBase.cleanNotes),
+            rawInput: nextRaw,
+            finalInput: nextFinal,
+            cleanNotes: nextNotes,
             pendingCalculatedScore: rec.value.pendingCalculatedScore ?? null,
-            calcAppliedLocally: Boolean(rec.value.calcAppliedLocally),
+            calcAppliedLocally: calcApplied,
             dirty: true,
           };
           restoredCount += 1;
         }
         return { merged, restoredCount };
+      };
+
+      const applyLocalDraftsOntoEdits = (
+        baseEdits: Record<number, EditableRowState>,
+        targetDraftKey: string,
+        snapshotMap: Record<number, { rawInput: string; finalInput: string; cleanNotes: string }>
+      ): { merged: Record<number, EditableRowState>; restoredCount: number } => {
+        const storedDrafts = readLocalDraftMap<TeacherDraftPayload>(targetDraftKey);
+        return mergeDraftRecordsOntoEdits(baseEdits, storedDrafts, snapshotMap);
+      };
+
+      const triggerIndexedDbDraftRehydrate = (
+        baseEdits: Record<number, EditableRowState>,
+        targetDraftKey: string,
+        snapshotMap: Record<number, { rawInput: string; finalInput: string; cleanNotes: string }>
+      ) => {
+        if (!targetDraftKey) return;
+        void rehydrateLocalDraftMapFromIndexedDB<TeacherDraftPayload>(targetDraftKey).then(
+          (idbDrafts) => {
+            if (activeReqRef.current !== reqKey || Object.keys(idbDrafts).length === 0) return;
+            const { merged: idbMerged, restoredCount: idbCount } = mergeDraftRecordsOntoEdits(
+              baseEdits,
+              idbDrafts,
+              snapshotMap
+            );
+            if (idbCount > 0) {
+              setEdits((prev) => {
+                const combined = { ...prev };
+                for (const [sidStr, entry] of Object.entries(idbMerged)) {
+                  const sid = Number(sidStr);
+                  if (entry.dirty && !prev[sid]?.dirty) {
+                    combined[sid] = entry;
+                  }
+                }
+                return combined;
+              });
+              setRestoredFromStorage(true);
+              setAutoSaveState('offline');
+              setAutoSaveMessage(`تمت استعادة ${idbCount} تعديل من المسودة المحلية`);
+            }
+          }
+        );
       };
 
       // Hydrate immediately from local cache when entering a new scope (prevents blank spinner flash)
@@ -433,6 +490,7 @@ export function TeacherGradesWorkspace({
         setMaxScore(cached.maxScore || selectedSubjectMaxScore || 100);
         setBatchRows(sortedCached);
         const baseCachedEdits: Record<number, EditableRowState> = {};
+        const cachedSnapshot: Record<number, { rawInput: string; finalInput: string; cleanNotes: string }> = {};
         for (const r of sortedCached) {
           const rawVal =
             workType === 'monthly' ? resolveRawMonthlyExamScore(r.score, r.notes) : r.score;
@@ -444,17 +502,26 @@ export function TeacherGradesWorkspace({
             r.score !== undefined
               ? String(r.score)
               : '';
+          const rawStr = rawVal === null || rawVal === undefined ? '' : String(rawVal);
+          const cleanStr = stripCalcMetaFromNotes(r.notes);
+          cachedSnapshot[r.studentId] = { rawInput: rawStr, finalInput: initialFinal, cleanNotes: cleanStr };
           baseCachedEdits[r.studentId] = {
-            rawInput: rawVal === null || rawVal === undefined ? '' : String(rawVal),
+            rawInput: rawStr,
             finalInput: initialFinal,
-            cleanNotes: stripCalcMetaFromNotes(r.notes),
+            cleanNotes: cleanStr,
             dirty: false,
             pendingCalculatedScore: null,
             calcAppliedLocally: false,
           };
         }
-        const { merged } = applyLocalDraftsOntoEdits(baseCachedEdits, draftStorageKey);
+        savedEditSnapshotRef.current = cachedSnapshot;
+        const { merged, restoredCount: cachedRestored } = applyLocalDraftsOntoEdits(
+          baseCachedEdits,
+          draftStorageKey,
+          cachedSnapshot
+        );
         setEdits(merged);
+        setRestoredFromStorage(cachedRestored > 0);
         loadedScopeKeyRef.current = scopeKey;
         setLoading(false);
       } else if ((!isSameScope || opts?.forceSpinner) && batchRowsRef.current.length === 0) {
@@ -510,6 +577,7 @@ export function TeacherGradesWorkspace({
           }
 
           const nextEdits: Record<number, EditableRowState> = {};
+          const nextSnapshot: Record<number, { rawInput: string; finalInput: string; cleanNotes: string }> = {};
           for (const r of sorted) {
             const rawScore = resolveRawMonthlyExamScore(r.score, r.notes);
             const metaLoaded = parseGradeCalcMeta(r.notes);
@@ -519,27 +587,41 @@ export function TeacherGradesWorkspace({
               r.score !== undefined
                 ? String(r.score)
                 : '';
+            const rawStr = rawScore === null ? '' : String(rawScore);
+            const cleanStr = stripCalcMetaFromNotes(r.notes);
+            nextSnapshot[r.studentId] = { rawInput: rawStr, finalInput: initialFinal, cleanNotes: cleanStr };
             const liveEdit = isSameScope ? editsRef.current[r.studentId] : undefined;
             if (liveEdit && liveEdit.dirty) {
               nextEdits[r.studentId] = liveEdit;
             } else {
               nextEdits[r.studentId] = {
-                rawInput: rawScore === null ? '' : String(rawScore),
+                rawInput: rawStr,
                 finalInput: initialFinal,
-                cleanNotes: stripCalcMetaFromNotes(r.notes),
+                cleanNotes: cleanStr,
                 dirty: false,
                 pendingCalculatedScore: null,
                 calcAppliedLocally: false,
               };
             }
           }
-          const { merged, restoredCount } = applyLocalDraftsOntoEdits(nextEdits, draftStorageKey);
+          savedEditSnapshotRef.current = nextSnapshot;
+          const { merged, restoredCount } = applyLocalDraftsOntoEdits(
+            nextEdits,
+            draftStorageKey,
+            nextSnapshot
+          );
           setEdits(merged);
           loadedScopeKeyRef.current = scopeKey;
           if (!isSameScope && restoredCount > 0) {
+            setRestoredFromStorage(true);
             setAutoSaveState('offline');
-            setAutoSaveMessage(`تمت استعادة ${restoredCount} تعديل محفوظ محلياً`);
+            setAutoSaveMessage(`تمت استعادة ${restoredCount} تعديل من المسودة المحلية`);
+          } else if (!isSameScope) {
+            setRestoredFromStorage(false);
+            setAutoSaveState('idle');
+            setAutoSaveMessage('');
           }
+          triggerIndexedDbDraftRehydrate(nextEdits, draftStorageKey, nextSnapshot);
         } else {
           const [effortRes, m1Res, m2Res] = await Promise.all([
             fetchBatch(activeExamId),
@@ -560,28 +642,43 @@ export function TeacherGradesWorkspace({
           }
 
           const nextEdits: Record<number, EditableRowState> = {};
+          const nextSnapshot: Record<number, { rawInput: string; finalInput: string; cleanNotes: string }> = {};
           for (const r of sorted) {
+            const rawStr = r.score === null ? '' : String(r.score);
+            const cleanStr = stripCalcMetaFromNotes(r.notes);
+            nextSnapshot[r.studentId] = { rawInput: rawStr, finalInput: '', cleanNotes: cleanStr };
             const liveEdit = isSameScope ? editsRef.current[r.studentId] : undefined;
             if (liveEdit && liveEdit.dirty) {
               nextEdits[r.studentId] = liveEdit;
             } else {
               nextEdits[r.studentId] = {
-                rawInput: r.score === null ? '' : String(r.score),
+                rawInput: rawStr,
                 finalInput: '',
-                cleanNotes: stripCalcMetaFromNotes(r.notes),
+                cleanNotes: cleanStr,
                 dirty: false,
                 pendingCalculatedScore: null,
                 calcAppliedLocally: false,
               };
             }
           }
-          const { merged, restoredCount } = applyLocalDraftsOntoEdits(nextEdits, draftStorageKey);
+          savedEditSnapshotRef.current = nextSnapshot;
+          const { merged, restoredCount } = applyLocalDraftsOntoEdits(
+            nextEdits,
+            draftStorageKey,
+            nextSnapshot
+          );
           setEdits(merged);
           loadedScopeKeyRef.current = scopeKey;
           if (!isSameScope && restoredCount > 0) {
+            setRestoredFromStorage(true);
             setAutoSaveState('offline');
-            setAutoSaveMessage(`تمت استعادة ${restoredCount} تعديل محفوظ محلياً`);
+            setAutoSaveMessage(`تمت استعادة ${restoredCount} تعديل من المسودة المحلية`);
+          } else if (!isSameScope) {
+            setRestoredFromStorage(false);
+            setAutoSaveState('idle');
+            setAutoSaveMessage('');
           }
+          triggerIndexedDbDraftRehydrate(nextEdits, draftStorageKey, nextSnapshot);
         }
       } catch (err: any) {
         if (activeReqRef.current !== reqKey) return;
@@ -899,7 +996,7 @@ export function TeacherGradesWorkspace({
     viewRowsRef.current = viewRows;
   }, [viewRows]);
 
-  // Core persist function (mutex-guarded — NEVER duplicates saves, updates batchRows in-place)
+  // Explicit atomic batch save (ONLY dirty/modified rows — ZERO background auto-save!)
   const persistDirtyEntries = useCallback(
     async (
       options: {
@@ -915,12 +1012,9 @@ export function TeacherGradesWorkspace({
           }
         >;
       } = {}
-    ) => {
-      if (!canEdit || !activeExamId || !selectedSubjectName) return;
-      if (isSavingRef.current) {
-        pendingResaveRef.current = true;
-        return;
-      }
+    ): Promise<boolean> => {
+      if (!canEdit || !activeExamId || !selectedSubjectName) return false;
+      if (isSavingRef.current) return false;
 
       const currentRows = viewRowsRef.current;
       const entriesToSave: Array<{
@@ -951,7 +1045,7 @@ export function TeacherGradesWorkspace({
           }
           setAutoSaveState('error');
           setAutoSaveMessage(`درجة غير صالحة (${v.row.fullName})`);
-          return;
+          return false;
         }
         const effParsedRaw =
           effRawInput.trim() !== '' && rawCheck.score !== null ? rawCheck.score : null;
@@ -971,7 +1065,7 @@ export function TeacherGradesWorkspace({
           }
           setAutoSaveState('error');
           setAutoSaveMessage(`درجة نهائية غير صالحة (${v.row.fullName})`);
-          return;
+          return false;
         }
         const effParsedFinal =
           effFinalInput.trim() !== '' && finCheck.score !== null ? finCheck.score : null;
@@ -991,7 +1085,7 @@ export function TeacherGradesWorkspace({
           Boolean(forced) || v.edit.dirty || effCalcApplied || isModeConversion;
         if (!shouldInclude) continue;
 
-        // Auto-save & unified Save ALWAYS keep 'draft' (never auto-approve or auto-publish!)
+        // Explicit batch Save ALWAYS keeps 'draft' (notifications fire ONLY on explicit Publish!)
         const targetStatus: GradeStatus = 'draft';
 
         if (workType === 'monthly') {
@@ -1023,7 +1117,6 @@ export function TeacherGradesWorkspace({
                   notes: buildMonthlyMergedNotes(v.edit.cleanNotes, effParsedRaw, v.dailyScaled),
                 });
               } else {
-                // Only raw exam entered — keep suggested final muted, do NOT save merged final yet
                 entriesToSave.push({
                   studentId: v.row.studentId,
                   fullName: v.row.fullName,
@@ -1037,7 +1130,6 @@ export function TeacherGradesWorkspace({
                 });
               }
             } else {
-              // Never save a merged final score if either exam or daily evaluation is missing
               entriesToSave.push({
                 studentId: v.row.studentId,
                 fullName: v.row.fullName,
@@ -1100,13 +1192,38 @@ export function TeacherGradesWorkspace({
         if (options.isManual) {
           setFeedback({ type: 'info', message: 'جميع الدرجات محفوظة بالفعل.' });
         }
-        return;
+        return true;
       }
 
       isSavingRef.current = true;
-      setAutoSaveState('saving');
-      setAutoSaveMessage(`جارٍ الحفظ (${entriesToSave.length})...`);
       const reqKeyAtStart = activeReqRef.current;
+      const prevBatchRowsSnapshot = batchRowsRef.current;
+      const savedMap = new Map(entriesToSave.map((e) => [e.studentId, e]));
+      const nowIso = new Date().toISOString();
+
+      setAutoSaveState('saving');
+      setAutoSaveMessage(`جاري حفظ ${entriesToSave.length} سجل...`);
+
+      // Optimistic local UI + cache update
+      setBatchRows((prev) => {
+        const nextRows = prev.map((row) => {
+          const saved = savedMap.get(row.studentId);
+          if (!saved) return row;
+          return {
+            ...row,
+            gradeId: saved.score !== null ? (row.gradeId ?? Date.now() + row.studentId) : null,
+            score: saved.score,
+            status: saved.score !== null ? saved.status : 'draft',
+            notes: saved.notes,
+            updatedBy: admin.username,
+            updatedAt: nowIso,
+          };
+        });
+        if (sheetCacheKey) {
+          saveOfflineScopedData(sheetCacheKey, { maxScore, rows: nextRows });
+        }
+        return nextRows;
+      });
 
       try {
         const res = await saveWithOfflineFallback<{
@@ -1127,58 +1244,10 @@ export function TeacherGradesWorkspace({
               notes: e.notes,
             })),
           },
-          `${options.isManual ? 'حفظ' : 'حفظ تلقائي'} (${entriesToSave.length} طالب)`
+          `حفظ جماعي (${entriesToSave.length} طالب)`
         );
 
-        if (!res.queued) {
-          try {
-            await saveGradesToFirestore(
-              entriesToSave.map((e) => ({
-                inquiryCode: e.inquiryCode,
-                studentName: e.fullName,
-                academicYearId: selectedYearId ?? 1,
-                subjectId,
-                subjectName: selectedSubjectName,
-                examId: activeExamId,
-                examName: activeExamName,
-                score: e.score,
-                status: e.status,
-                notes: e.notes,
-                updatedBy: admin.username,
-              }))
-            );
-          } catch {
-            // Backend REST already synced
-          }
-        }
-
-        // Only update local state if user didn't switch class/subject/exam mid-flight
         if (activeReqRef.current === reqKeyAtStart) {
-          const savedMap = new Map(entriesToSave.map((e) => [e.studentId, e]));
-          const nowIso = new Date().toISOString();
-
-          // Update batchRows in-place AND persist updated sheet cache locally
-          setBatchRows((prev) => {
-            const nextRows = prev.map((row) => {
-              const saved = savedMap.get(row.studentId);
-              if (!saved) return row;
-              return {
-                ...row,
-                gradeId: saved.score !== null ? (row.gradeId ?? Date.now() + row.studentId) : null,
-                score: saved.score,
-                status: saved.score !== null ? saved.status : 'draft',
-                notes: saved.notes,
-                updatedBy: admin.username,
-                updatedAt: nowIso,
-              };
-            });
-            if (sheetCacheKey) {
-              saveOfflineScopedData(sheetCacheKey, { maxScore, rows: nextRows });
-            }
-            return nextRows;
-          });
-
-          // Update linked monthly map too if saving monthly exam
           if (workType === 'monthly') {
             const updateMonthly = (prev: BatchGradeRow[]) =>
               prev.map((row) => {
@@ -1196,10 +1265,18 @@ export function TeacherGradesWorkspace({
             if (month === 'm2') setM2Rows(updateMonthly);
           }
 
-          // Clear dirty flag AND local draft entry ONLY if user hasn't typed something newer during save
+          for (const saved of entriesToSave) {
+            savedEditSnapshotRef.current[saved.studentId] = {
+              rawInput: saved.rawInputSaved,
+              finalInput: saved.finalInputSaved,
+              cleanNotes: saved.cleanNotesSaved,
+            };
+          }
+
           const currentDraftKey = draftStorageKeyRef.current;
           setEdits((prev) => {
             const next = { ...prev };
+            let remainingDirty = 0;
             for (const saved of entriesToSave) {
               if (currentDraftKey) {
                 clearLocalDraftEntryIfMatches<{
@@ -1230,6 +1307,13 @@ export function TeacherGradesWorkspace({
                 };
               }
             }
+            for (const val of Object.values(next)) {
+              if (val.dirty) remainingDirty += 1;
+            }
+            if (remainingDirty === 0 && currentDraftKey) {
+              clearLocalDraftKey(currentDraftKey);
+              setRestoredFromStorage(false);
+            }
             return next;
           });
 
@@ -1249,32 +1333,29 @@ export function TeacherGradesWorkspace({
               });
             }
           }
-          // Silent background cloud backup — NEVER triggers full-page reload or loses focus!
           onChanged({ silent: true });
         }
+        return true;
       } catch (err: any) {
-        setAutoSaveState('offline');
-        const msg = err?.message || 'محفوظ محلياً — ستتم المزامنة لاحقاً';
-        setAutoSaveMessage('محفوظ محلياً');
+        if (activeReqRef.current === reqKeyAtStart) {
+          setBatchRows(prevBatchRowsSnapshot);
+          if (sheetCacheKey) {
+            saveOfflineScopedData(sheetCacheKey, { maxScore, rows: prevBatchRowsSnapshot });
+          }
+        }
+        setAutoSaveState('error');
+        const msg = err?.message || 'محفوظ محلياً — تعذر الاتصال بالخادم';
+        setAutoSaveMessage('فشل الإرسال (محفوظ بالمسودة)');
         if (options.isManual) {
           setFeedback({ type: 'error', message: msg });
         }
+        return false;
       } finally {
         isSavingRef.current = false;
-        if (pendingResaveRef.current) {
-          pendingResaveRef.current = false;
-          if (autoSaveTimerRef.current !== null) {
-            window.clearTimeout(autoSaveTimerRef.current);
-          }
-          autoSaveTimerRef.current = window.setTimeout(() => {
-            void persistDirtyEntries({ isManual: false });
-          }, 400);
-        }
       }
     },
     [
       activeExamId,
-      activeExamName,
       admin.username,
       canEdit,
       maxScore,
@@ -1289,48 +1370,36 @@ export function TeacherGradesWorkspace({
     ]
   );
 
-  // Silent debounced auto-save watcher on any dirty edit (never interrupts typing)
-  useEffect(() => {
-    if (!canEdit || loading || !activeExamId) return;
-    if (counts.dirty === 0) return;
-
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
-    }
-    autoSaveTimerRef.current = window.setTimeout(() => {
-      void persistDirtyEntries({ isManual: false });
-    }, 900);
-
-    return () => {
-      if (autoSaveTimerRef.current !== null) {
-        window.clearTimeout(autoSaveTimerRef.current);
+  // Protect unsaved drafts against refresh/close/tab switch — flushes ONLY to IndexedDB + localStorage (never Firestore!)
+  useUnsavedDraftProtection({
+    hasPendingDrafts: canEdit && counts.dirty > 0 && Boolean(draftStorageKey),
+    onFlushLocalDraft: () => {
+      const key = draftStorageKeyRef.current;
+      if (!key) return;
+      const snapshot: Record<
+        string,
+        {
+          rawInput: string;
+          finalInput: string;
+          cleanNotes: string;
+          pendingCalculatedScore: number | null;
+          calcAppliedLocally: boolean;
+        }
+      > = {};
+      for (const [sidStr, entry] of Object.entries(editsRef.current)) {
+        if (entry.dirty) {
+          snapshot[sidStr] = {
+            rawInput: entry.rawInput,
+            finalInput: entry.finalInput,
+            cleanNotes: entry.cleanNotes,
+            pendingCalculatedScore: entry.pendingCalculatedScore,
+            calcAppliedLocally: entry.calcAppliedLocally,
+          };
+        }
       }
-    };
-  }, [activeExamId, canEdit, counts.dirty, edits, loading, persistDirtyEntries]);
-
-  // Flush pending local drafts silently when closing tab / app goes to background
-  useEffect(() => {
-    if (!canEdit || !activeExamId) return;
-    const flushSilent = () => {
-      if (autoSaveTimerRef.current !== null) {
-        window.clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      const hasDirty = Object.values(editsRef.current).some((e) => e.dirty);
-      if (hasDirty) {
-        void persistDirtyEntries({ isManual: false });
-      }
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') flushSilent();
-    };
-    window.addEventListener('pagehide', flushSilent);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.removeEventListener('pagehide', flushSilent);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [activeExamId, canEdit, persistDirtyEntries]);
+      flushLocalDraftSnapshot(key, snapshot);
+    },
+  });
 
   const handleSelectMonthlyMode = (next: MonthlyCalcMode) => {
     setMonthlyMode(next);
@@ -1383,29 +1452,54 @@ export function TeacherGradesWorkspace({
       sanitizedPatch.pendingCalculatedScore = null;
     }
 
-    const nextEntry: EditableRowState = { ...prevCurr, ...sanitizedPatch, dirty: true };
-    // Persist locally immediately (synchronous, zero latency, survives app close/logout)
+    const mergedCandidate: EditableRowState = { ...prevCurr, ...sanitizedPatch, dirty: true };
+    const snap = savedEditSnapshotRef.current[studentId];
+    const matchesSaved =
+      !mergedCandidate.calcAppliedLocally &&
+      Boolean(snap) &&
+      mergedCandidate.rawInput === snap.rawInput &&
+      mergedCandidate.finalInput === snap.finalInput &&
+      mergedCandidate.cleanNotes === snap.cleanNotes;
+
+    const nextEntry: EditableRowState = {
+      ...mergedCandidate,
+      dirty: !matchesSaved,
+    };
+
     if (draftStorageKeyRef.current) {
-      writeLocalDraftEntry(draftStorageKeyRef.current, studentId, {
-        rawInput: nextEntry.rawInput,
-        finalInput: nextEntry.finalInput,
-        cleanNotes: nextEntry.cleanNotes,
-        pendingCalculatedScore: nextEntry.pendingCalculatedScore,
-        calcAppliedLocally: nextEntry.calcAppliedLocally,
-      });
+      if (matchesSaved) {
+        clearLocalDraftEntries(draftStorageKeyRef.current, [studentId]);
+      } else {
+        writeLocalDraftEntry(draftStorageKeyRef.current, studentId, {
+          rawInput: nextEntry.rawInput,
+          finalInput: nextEntry.finalInput,
+          cleanNotes: nextEntry.cleanNotes,
+          pendingCalculatedScore: nextEntry.pendingCalculatedScore,
+          calcAppliedLocally: nextEntry.calcAppliedLocally,
+        });
+      }
     }
-    setEdits((prev) => ({
-      ...prev,
-      [studentId]: nextEntry,
-    }));
+
+    setEdits((prev) => {
+      const updatedMap = { ...prev, [studentId]: nextEntry };
+      const anyDirty = Object.values(updatedMap).some((e) => e.dirty);
+      if (anyDirty) {
+        setAutoSaveState('pending');
+        setAutoSaveMessage('مسودة محلية (غير محفوظة)');
+      } else {
+        setRestoredFromStorage(false);
+        setAutoSaveState('idle');
+        setAutoSaveMessage('');
+      }
+      return updatedMap;
+    });
   };
 
-  const handleCalculatePreview = async () => {
+  const handleCalculatePreview = () => {
     if (!canEdit) return;
     let readyCount = 0;
     let skippedSynced = 0;
     let skippedMissing = 0;
-    let reviewPublished = 0;
     const draftBatch: Record<
       string,
       {
@@ -1416,15 +1510,6 @@ export function TeacherGradesWorkspace({
         calcAppliedLocally: boolean;
       }
     > = {};
-    const forcedOverrides = new Map<
-      number,
-      {
-        rawInput: string;
-        finalInput: string;
-        pendingCalculatedScore: number | null;
-        calcAppliedLocally: boolean;
-      }
-    >();
 
     setEdits((prev) => {
       const next = { ...prev };
@@ -1438,7 +1523,6 @@ export function TeacherGradesWorkspace({
             skippedSynced += 1;
             continue;
           }
-          if (v.recorded && v.effectiveStatus === 'published') reviewPublished += 1;
           readyCount += 1;
           const computedStr = String(v.computedAvg);
           const updated: EditableRowState = {
@@ -1449,12 +1533,6 @@ export function TeacherGradesWorkspace({
             dirty: true,
           };
           next[v.row.studentId] = updated;
-          forcedOverrides.set(v.row.studentId, {
-            rawInput: updated.rawInput,
-            finalInput: computedStr,
-            pendingCalculatedScore: v.computedAvg,
-            calcAppliedLocally: true,
-          });
           draftBatch[String(v.row.studentId)] = {
             rawInput: updated.rawInput,
             finalInput: updated.finalInput,
@@ -1471,7 +1549,6 @@ export function TeacherGradesWorkspace({
             skippedSynced += 1;
             continue;
           }
-          if (v.recorded && v.effectiveStatus === 'published') reviewPublished += 1;
           readyCount += 1;
           const computedStr = String(v.effortCalc.computedScore);
           const updated: EditableRowState = {
@@ -1482,12 +1559,6 @@ export function TeacherGradesWorkspace({
             dirty: true,
           };
           next[v.row.studentId] = updated;
-          forcedOverrides.set(v.row.studentId, {
-            rawInput: computedStr,
-            finalInput: updated.finalInput,
-            pendingCalculatedScore: v.effortCalc.computedScore,
-            calcAppliedLocally: true,
-          });
           draftBatch[String(v.row.studentId)] = {
             rawInput: updated.rawInput,
             finalInput: updated.finalInput,
@@ -1521,24 +1592,48 @@ export function TeacherGradesWorkspace({
       return;
     }
 
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-    }
-    await persistDirtyEntries({
-      isManual: true,
-      includeModeConversions: true,
-      forcedOverrides,
-    });
-
-    const pubNote =
-      reviewPublished > 0
-        ? ` (${reviewPublished} نتيجة منشورة عادت لمسودة للمراجعة ثم إعادة النشر).`
-        : '';
+    setAutoSaveState('pending');
+    setAutoSaveMessage('مسودة محلية (تنتظر الحفظ)');
     setFeedback({
       type: 'success',
-      message: `تم احتساب وحفظ ${readyCount} نتيجة بنجاح${skippedMissing > 0 ? ` وتخطي ${skippedMissing} غير مكتمل` : ''}${pubNote}`,
+      message: `تم احتساب ${readyCount} درجة في المسودة المحلية${skippedMissing > 0 ? ` وتخطي ${skippedMissing} غير مكتمل` : ''} — اضغط «حفظ الدرجات» أو «حفظ ونشر الآن» لاعتمادها.`,
     });
+  };
+
+  const handleDiscardDraft = () => {
+    if (draftStorageKeyRef.current) {
+      clearLocalDraftKey(draftStorageKeyRef.current);
+    }
+    const restored: Record<number, EditableRowState> = {};
+    for (const r of batchRowsRef.current) {
+      const snap = savedEditSnapshotRef.current[r.studentId];
+      restored[r.studentId] = {
+        rawInput: snap?.rawInput ?? '',
+        finalInput: snap?.finalInput ?? '',
+        cleanNotes: snap?.cleanNotes ?? '',
+        dirty: false,
+        pendingCalculatedScore: null,
+        calcAppliedLocally: false,
+      };
+    }
+    setEdits(restored);
+    setRestoredFromStorage(false);
+    setAutoSaveState('idle');
+    setAutoSaveMessage('');
+    setFeedback({
+      type: 'info',
+      message: 'تم تجاهل المسودة المحلية واستعادة آخر نسخة محفوظة.',
+    });
+  };
+
+  const handleSaveAndPublishNow = async () => {
+    if (counts.dirty > 0) {
+      const ok = await persistDirtyEntries({ isManual: true, includeModeConversions: true });
+      if (!ok) return;
+    }
+    if (canPublish) {
+      await handleStatusChange('published');
+    }
   };
 
   // Independent Publish / Withdraw Action
@@ -1551,7 +1646,10 @@ export function TeacherGradesWorkspace({
     setPublishing(true);
     setFeedback(null);
     try {
-      const res = await apiFetch<{ updatedCount: number }>('/api/admin/grades/status', {
+      const res = await apiFetch<{
+        updatedCount: number;
+        publishedItems?: PublishedGradeNotificationItem[];
+      }>('/api/admin/grades/status', {
         method: 'POST',
         body: JSON.stringify({
           ...(selectedYearId ? { yearId: selectedYearId } : {}),
@@ -1564,20 +1662,28 @@ export function TeacherGradesWorkspace({
       });
 
       if (status === 'published' && res.updatedCount > 0) {
-        const scoredRows = batchRowsRef.current.filter((r) => hasRecordedScore(r));
+        const notifyItems =
+          Array.isArray(res.publishedItems) && res.publishedItems.length > 0
+            ? res.publishedItems.map((it) => ({
+                ...it,
+                status: 'published' as const,
+              }))
+            : batchRowsRef.current
+                .filter((r) => hasRecordedScore(r))
+                .map((r) => ({
+                  studentNationalId: r.inquiryCode,
+                  studentName: r.fullName,
+                  subjectId,
+                  subjectName: selectedSubject?.name || 'المادة',
+                  examId: activeExam.id,
+                  examName: activeExam.name,
+                  score: r.score,
+                  status: 'published' as const,
+                }));
         void emitStudentGradeNotifications({
           actorName: admin.fullName,
           action: 'published',
-          items: scoredRows.map((r) => ({
-            studentNationalId: r.inquiryCode,
-            studentName: r.fullName,
-            subjectId,
-            subjectName: selectedSubject?.name || 'المادة',
-            examId: activeExam.id,
-            examName: activeExam.name,
-            score: r.score,
-            status: 'published',
-          })),
+          items: notifyItems,
         });
       }
 
@@ -1874,7 +1980,17 @@ export function TeacherGradesWorkspace({
         </div>
       )}
 
-      {/* STEP 3: Toolbar + Auto-Save Status + Merged Save Button + Independent Publish */}
+      {/* Pending Local Draft Banner (IndexedDB + localStorage) */}
+      <PendingDraftBanner
+        pendingCount={counts.dirty}
+        restoredFromStorage={restoredFromStorage}
+        canPublish={canPublish}
+        busy={publishing || autoSaveState === 'saving'}
+        onSaveAndPublishNow={() => void handleSaveAndPublishNow()}
+        onDiscardDraft={handleDiscardDraft}
+      />
+
+      {/* STEP 3: Toolbar + Draft Status + Merged Save Button + Independent Publish */}
       <section className="bg-white dark:bg-[#0D1E35] border border-slate-200 dark:border-slate-700/80 rounded-xl p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="relative flex-1 min-w-[160px]">
@@ -1889,25 +2005,27 @@ export function TeacherGradesWorkspace({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Live Auto-Save Status Indicator */}
+            {/* Local Draft / Cloud Save Status Indicator */}
             {autoSaveState !== 'idle' && (
               <span
                 role="status"
                 className={`h-9 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 ${
-                  autoSaveState === 'saving' || autoSaveState === 'pending'
+                  autoSaveState === 'saving'
                     ? 'bg-blue-50 border-blue-200 text-[#1E4E8C] dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-200'
                     : autoSaveState === 'saved'
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-200'
-                      : autoSaveState === 'offline'
+                      : autoSaveState === 'pending' || autoSaveState === 'offline'
                         ? 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200'
                         : 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-200'
                 }`}
               >
-                {(autoSaveState === 'saving' || autoSaveState === 'pending') && (
+                {autoSaveState === 'saving' && (
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 )}
                 {autoSaveState === 'saved' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
-                {autoSaveState === 'offline' && <CloudOff className="w-3.5 h-3.5 shrink-0" />}
+                {(autoSaveState === 'pending' || autoSaveState === 'offline') && (
+                  <CloudOff className="w-3.5 h-3.5 shrink-0" />
+                )}
                 {autoSaveState === 'error' && <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
                 <span>{autoSaveMessage}</span>
               </span>
@@ -1940,14 +2058,14 @@ export function TeacherGradesWorkspace({
               !activeExam ||
               (workType === 'monthly' && monthlyMode === 'exam_only')
             }
-            onClick={() => void handleCalculatePreview()}
+            onClick={() => handleCalculatePreview()}
             className="h-9 px-2 rounded-lg border border-[#1E4E8C]/30 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 text-[#1E4E8C] dark:text-blue-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
           >
             <Calculator className="w-3.5 h-3.5 shrink-0" />
             <span>{workType === 'term_effort' ? 'حساب السعي' : 'احتساب'}</span>
           </button>
 
-          {/* Merged Single Save Button (never disables during silent background auto-save!) */}
+          {/* Explicit Batch Save Button (saves dirty records only) */}
           <button
             type="button"
             disabled={!canEdit || publishing || loading || !activeExam}
@@ -1955,7 +2073,9 @@ export function TeacherGradesWorkspace({
             className="h-9 px-2 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed truncate"
           >
             <Save className="w-3.5 h-3.5 shrink-0 text-[#E3B946]" />
-            <span className="truncate">حفظ الدرجات</span>
+            <span className="truncate">
+              حفظ الدرجات{counts.dirty > 0 ? ` (${counts.dirty})` : ''}
+            </span>
           </button>
 
           {canPublish && (

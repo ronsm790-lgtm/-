@@ -34,7 +34,6 @@ import {
 } from 'lucide-react';
 import { apiDownload, apiFetch } from '../../lib/api.ts';
 import { getClassColorTheme } from '../../lib/classColors.ts';
-import { saveGradesToFirestore } from '../../lib/firestoreService.ts';
 import {
   isSubjectExcludedForClass,
   isTeacherAllowedExamName,
@@ -50,15 +49,24 @@ import {
 } from '../../lib/offlineCache.ts';
 import {
   buildLocalDraftKey,
+  clearLocalDraftEntries,
   clearLocalDraftEntryIfMatches,
+  clearLocalDraftKey,
+  diffModifiedAdminGradeRows,
+  diffModifiedExemptRows,
+  diffModifiedQualRows,
+  flushLocalDraftSnapshot,
   readLocalDraftMap,
+  rehydrateLocalDraftMapFromIndexedDB,
   writeLocalDraftBatch,
   writeLocalDraftEntry,
 } from '../../lib/silentLocalDrafts.ts';
+import { useUnsavedDraftProtection } from '../../lib/useUnsavedDraftProtection.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
 import { emitStudentGradeNotifications } from '../../lib/notificationsService.ts';
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
 import { useUndo } from '../../lib/undoManager.tsx';
+import { PendingDraftBanner } from './PendingDraftBanner.tsx';
 import {
   MINISTERIAL_QUAL_EXAM_ID,
   buildExemptionRegisterRows,
@@ -96,6 +104,7 @@ import {
   type GradeStatus,
   type ImportPreviewResponse,
   type MinisterialDecision,
+  type PublishedGradeNotificationItem,
   type SchoolClass,
   type SchoolSettings,
   type Section,
@@ -422,14 +431,39 @@ export function GradesTab({
 
   const [qualAutoState, setQualAutoState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [exemptAutoState, setExemptAutoState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [manualRestoredDraft, setManualRestoredDraft] = useState(false);
+  const [qualRestoredDraft, setQualRestoredDraft] = useState(false);
+  const [exemptRestoredDraft, setExemptRestoredDraft] = useState(false);
   const qualEditVersionRef = useRef(0);
   const exemptEditVersionRef = useRef(0);
   const qualRowsRef = useRef<QualGridRow[]>([]);
   qualRowsRef.current = qualRows;
   const qualSubjectsRef = useRef<Subject[]>([]);
   qualSubjectsRef.current = qualSubjects;
+  const qualSavedSnapshotRef = useRef<
+    Record<
+      number,
+      {
+        studentId: number;
+        overallDecision: MinisterialDecision | null;
+        overallNotes: string;
+        subjectDecisions: Record<number, MinisterialDecision | null>;
+      }
+    >
+  >({});
   const exemptRowsRef = useRef<ExemptionGridRow[]>([]);
   exemptRowsRef.current = exemptRows;
+  const exemptSavedSnapshotRef = useRef<
+    Record<
+      number,
+      {
+        studentId: number;
+        overallDecision: ExemptionDecision | null;
+        subjectDecisions: Record<number, ExemptionDecision | null>;
+        subjectTypes: Record<number, 'individual' | 'general'>;
+      }
+    >
+  >({});
 
   const selectedExamObj = useMemo(
     () => allowedExams.find((e) => String(e.id) === examId) ?? null,
@@ -554,13 +588,13 @@ export function GradesTab({
         rows: BatchRow[];
       }>(cacheKey);
 
-      const mergeLocalDrafts = (baseRows: BatchRow[]): { merged: BatchRow[]; dirtyIds: number[] } => {
-        const stored = readLocalDraftMap<{ score: string; status: GradeStatus; notes: string }>(draftKey);
-        const dirtyIds: number[] = [];
+      const mergeLocalDraftMap = (
+        baseRows: BatchRow[],
+        stored: Record<string, { value: { score: string; status: GradeStatus; notes: string }; updatedAt: number }>
+      ): { merged: BatchRow[]; dirtyIds: number[] } => {
         const merged = baseRows.map((r) => {
           const d = stored[String(r.studentId)]?.value;
           if (!d) return r;
-          dirtyIds.push(r.studentId);
           return {
             ...r,
             score: d.score ?? r.score,
@@ -568,6 +602,11 @@ export function GradesTab({
             notes: d.notes ?? r.notes,
           };
         });
+        const snapById: Record<number, SavedRowSnapshot> = {};
+        for (const r of baseRows) {
+          snapById[r.studentId] = { score: r.score, status: r.status, notes: r.notes };
+        }
+        const dirtyIds = diffModifiedAdminGradeRows(merged, snapById).map((r) => r.studentId);
         return { merged, dirtyIds };
       };
 
@@ -579,6 +618,7 @@ export function GradesTab({
         setFeedback(null);
         setAutoSaveStatus('idle');
         setAutoSaveNote(null);
+        setManualRestoredDraft(false);
       }
       if (cachedSheet && !preserveFeedback) {
         setMaxScore(cachedSheet.maxScore);
@@ -587,9 +627,11 @@ export function GradesTab({
           snap[r.studentId] = { score: r.score, status: r.status, notes: r.notes };
         }
         savedSnapshotRef.current = snap;
-        const { merged, dirtyIds } = mergeLocalDrafts(cachedSheet.rows);
+        const lsStored = readLocalDraftMap<{ score: string; status: GradeStatus; notes: string }>(draftKey);
+        const { merged, dirtyIds } = mergeLocalDraftMap(cachedSheet.rows, lsStored);
         setRows(merged);
         setDirtyStudentIds(dirtyIds);
+        if (dirtyIds.length > 0) setManualRestoredDraft(true);
       }
 
       try {
@@ -626,12 +668,21 @@ export function GradesTab({
           maxScore: data.subject.maxScore,
           rows: mapped,
         });
-        const { merged, dirtyIds } = mergeLocalDrafts(mapped);
+        const mergedDraftStored = await rehydrateLocalDraftMapFromIndexedDB<{
+          score: string;
+          status: GradeStatus;
+          notes: string;
+        }>(draftKey);
+        if (activeContextRef.current !== ctxKey) return;
+        const { merged, dirtyIds } = mergeLocalDraftMap(mapped, mergedDraftStored);
         setRows(merged);
         setDirtyStudentIds(dirtyIds);
-        if (dirtyIds.length > 0 && !preserveFeedback) {
+        if (dirtyIds.length > 0) {
+          setManualRestoredDraft(true);
           setAutoSaveStatus('offline');
-          setAutoSaveNote(`تمت استعادة ${dirtyIds.length} تعديل محفوظ محلياً`);
+          setAutoSaveNote(`مسودة محلية (${dirtyIds.length})`);
+        } else {
+          setManualRestoredDraft(false);
         }
       } catch (err: any) {
         if (cachedSheet) {
@@ -680,11 +731,23 @@ export function GradesTab({
     async (preserveFeedback = false) => {
       if (isTeacher || !classId) {
         setQualRows([]);
+        qualSavedSnapshotRef.current = {};
+        setQualDirty(false);
         return;
       }
       setQualLoading(true);
-      if (!preserveFeedback) setFeedback(null);
+      if (!preserveFeedback) {
+        setFeedback(null);
+        setQualRestoredDraft(false);
+      }
       setQualDirty(false);
+      const qualDraftKey = buildLocalDraftKey({
+        kind: 'qual',
+        owner: admin.username,
+        yearId: selectedYearId,
+        classId,
+        sectionId: effectiveSectionId || 'all',
+      });
       try {
         const qs = new URLSearchParams({
           ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
@@ -720,26 +783,57 @@ export function GradesTab({
             bonus: data.academicYear.grade6DecisionBonus,
           });
         }
-        setQualRows(
-          sortStudentsAlphabetically(data.rows ?? []).map((r, idx) => {
-            const subMap: Record<number, MinisterialDecision | null> = {};
-            for (const sub of data.subjects ?? []) {
-              subMap[sub.id] = r.subjectQualificationBySubject?.[sub.id]?.decision ?? null;
-            }
-            return {
-              sequence: idx + 1,
-              studentId: r.studentId,
-              fullName: r.fullName,
-              inquiryCode: r.inquiryCode,
-              sectionName: r.sectionName,
-              annualEffortBySubject: r.annualEffortBySubject ?? {},
-              subjectDecisions: subMap,
-              overallDecision: r.overallQualification?.decision ?? null,
-              overallStatus: r.overallQualification?.status ?? 'draft',
-              overallNotes: r.overallQualification?.notes ?? '',
-            };
-          })
-        );
+        const mappedRows: QualGridRow[] = sortStudentsAlphabetically(data.rows ?? []).map((r, idx) => {
+          const subMap: Record<number, MinisterialDecision | null> = {};
+          for (const sub of data.subjects ?? []) {
+            subMap[sub.id] = r.subjectQualificationBySubject?.[sub.id]?.decision ?? null;
+          }
+          return {
+            sequence: idx + 1,
+            studentId: r.studentId,
+            fullName: r.fullName,
+            inquiryCode: r.inquiryCode,
+            sectionName: r.sectionName,
+            annualEffortBySubject: r.annualEffortBySubject ?? {},
+            subjectDecisions: subMap,
+            overallDecision: r.overallQualification?.decision ?? null,
+            overallStatus: r.overallQualification?.status ?? 'draft',
+            overallNotes: r.overallQualification?.notes ?? '',
+          };
+        });
+        const qualSnap: typeof qualSavedSnapshotRef.current = {};
+        for (const r of mappedRows) {
+          qualSnap[r.studentId] = {
+            studentId: r.studentId,
+            overallDecision: r.overallDecision,
+            overallNotes: r.overallNotes,
+            subjectDecisions: { ...r.subjectDecisions },
+          };
+        }
+        qualSavedSnapshotRef.current = qualSnap;
+
+        const restoredDrafts = await rehydrateLocalDraftMapFromIndexedDB<{
+          overallDecision: MinisterialDecision | null;
+          overallNotes: string;
+          subjectDecisions: Record<number, MinisterialDecision | null>;
+        }>(qualDraftKey);
+
+        const mergedRows = mappedRows.map((r) => {
+          const d = restoredDrafts[String(r.studentId)]?.value;
+          if (!d) return r;
+          return {
+            ...r,
+            overallDecision: d.overallDecision !== undefined ? d.overallDecision : r.overallDecision,
+            overallNotes: d.overallNotes !== undefined ? d.overallNotes : r.overallNotes,
+            subjectDecisions: d.subjectDecisions
+              ? { ...r.subjectDecisions, ...d.subjectDecisions }
+              : r.subjectDecisions,
+          };
+        });
+        const hasDiff = diffModifiedQualRows(mergedRows, qualSnap).length > 0;
+        setQualRows(mergedRows);
+        setQualDirty(hasDiff);
+        setQualRestoredDraft(hasDiff);
       } catch (err: any) {
         setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل التأهيل الوزاري.' });
         setQualRows([]);
@@ -747,7 +841,7 @@ export function GradesTab({
         setQualLoading(false);
       }
     },
-    [classId, effectiveSectionId, isTeacher, selectedYearId]
+    [admin.username, classId, effectiveSectionId, isTeacher, selectedYearId]
   );
 
   useEffect(() => {
@@ -761,11 +855,23 @@ export function GradesTab({
     async (preserveFeedback = false) => {
       if (isTeacher || !classId) {
         setExemptRows([]);
+        exemptSavedSnapshotRef.current = {};
+        setExemptDirty(false);
         return;
       }
       setExemptLoading(true);
-      if (!preserveFeedback) setFeedback(null);
+      if (!preserveFeedback) {
+        setFeedback(null);
+        setExemptRestoredDraft(false);
+      }
       setExemptDirty(false);
+      const exemptDraftKey = buildLocalDraftKey({
+        kind: 'exemptions',
+        owner: admin.username,
+        yearId: selectedYearId,
+        classId,
+        sectionId: effectiveSectionId || 'all',
+      });
       try {
         const qs = new URLSearchParams({
           ...(selectedYearId ? { yearId: String(selectedYearId) } : {}),
@@ -782,12 +888,45 @@ export function GradesTab({
         setExemptIsMinisterial(Boolean(data.isMinisterial));
         if (data.rules) setExemptRules(data.rules);
         setExemptSubjects(data.subjects ?? []);
-        setExemptRows(
-          sortStudentsAlphabetically(data.rows ?? []).map((r, idx) => ({
+        const mappedRows = sortStudentsAlphabetically(data.rows ?? []).map((r, idx) => ({
+          ...r,
+          sequence: idx + 1,
+        }));
+        const exSnap: typeof exemptSavedSnapshotRef.current = {};
+        for (const r of mappedRows) {
+          exSnap[r.studentId] = {
+            studentId: r.studentId,
+            overallDecision: r.overallDecision,
+            subjectDecisions: { ...r.subjectDecisions },
+            subjectTypes: { ...r.subjectTypes },
+          };
+        }
+        exemptSavedSnapshotRef.current = exSnap;
+
+        const restoredDrafts = await rehydrateLocalDraftMapFromIndexedDB<{
+          overallDecision: ExemptionDecision | null;
+          subjectDecisions: Record<number, ExemptionDecision | null>;
+          subjectTypes: Record<number, 'individual' | 'general'>;
+        }>(exemptDraftKey);
+
+        const mergedRows = mappedRows.map((r) => {
+          const d = restoredDrafts[String(r.studentId)]?.value;
+          if (!d) return r;
+          return {
             ...r,
-            sequence: idx + 1,
-          }))
-        );
+            overallDecision: d.overallDecision !== undefined ? d.overallDecision : r.overallDecision,
+            subjectDecisions: d.subjectDecisions
+              ? { ...r.subjectDecisions, ...d.subjectDecisions }
+              : r.subjectDecisions,
+            subjectTypes: d.subjectTypes
+              ? { ...r.subjectTypes, ...d.subjectTypes }
+              : r.subjectTypes,
+          };
+        });
+        const hasDiff = diffModifiedExemptRows(mergedRows, exSnap).length > 0;
+        setExemptRows(mergedRows);
+        setExemptDirty(hasDiff);
+        setExemptRestoredDraft(hasDiff);
       } catch (err: any) {
         setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الإعفاء الفردي والعام.' });
         setExemptRows([]);
@@ -795,7 +934,7 @@ export function GradesTab({
         setExemptLoading(false);
       }
     },
-    [classId, effectiveSectionId, isTeacher, selectedYearId]
+    [admin.username, classId, effectiveSectionId, isTeacher, selectedYearId]
   );
 
   useEffect(() => {
@@ -1293,10 +1432,16 @@ export function GradesTab({
       fgEval?.isLocked && patch.score !== undefined
         ? { ...patch, score: String(fgEval.computedFinalGrade) }
         : patch;
-    setDirtyStudentIds((prev) => (prev.includes(studentId) ? prev : [...prev, studentId]));
     setRows((prev) => {
       const next = prev.map((r) => (r.studentId === studentId ? { ...r, ...safePatch } : r));
       const updated = next.find((r) => r.studentId === studentId);
+      const snap = savedSnapshotRef.current[studentId];
+      const differsFromSaved = updated
+        ? !snap ||
+          String(updated.score ?? '').trim() !== String(snap.score ?? '').trim() ||
+          updated.status !== snap.status ||
+          String(updated.notes ?? '').trim() !== String(snap.notes ?? '').trim()
+        : false;
       if (updated && classId && effectiveSectionId && subjectId && examId) {
         const draftKey = buildLocalDraftKey({
           kind: 'admin_grades',
@@ -1307,11 +1452,27 @@ export function GradesTab({
           subjectId,
           examId,
         });
-        writeLocalDraftEntry(draftKey, studentId, {
-          score: updated.score,
-          status: updated.status,
-          notes: updated.notes,
-        });
+        if (differsFromSaved) {
+          writeLocalDraftEntry(draftKey, studentId, {
+            score: updated.score,
+            status: updated.status,
+            notes: updated.notes,
+          });
+        } else {
+          clearLocalDraftEntries(draftKey, [studentId]);
+        }
+      }
+      const nextDirtyIds = diffModifiedAdminGradeRows(next, savedSnapshotRef.current).map(
+        (r) => r.studentId
+      );
+      setDirtyStudentIds(nextDirtyIds);
+      if (nextDirtyIds.length > 0) {
+        setAutoSaveStatus('offline');
+        setAutoSaveNote(`مسودة محلية (${nextDirtyIds.length})`);
+      } else {
+        setAutoSaveStatus('idle');
+        setAutoSaveNote(null);
+        setManualRestoredDraft(false);
       }
       return next;
     });
@@ -1323,7 +1484,6 @@ export function GradesTab({
       .filter((r) => r.score.trim() !== '')
       .map((r) => r.studentId);
     if (affectedIds.length === 0) return;
-    setDirtyStudentIds((prev) => Array.from(new Set([...prev, ...affectedIds])));
     setRows((prev) => {
       const next = prev.map((r) => (r.score.trim() !== '' ? { ...r, status: nextStatus } : r));
       if (classId && effectiveSectionId && subjectId && examId) {
@@ -1337,13 +1497,17 @@ export function GradesTab({
           examId,
         });
         const batch: Record<string, { score: string; status: GradeStatus; notes: string }> = {};
-        for (const r of next) {
-          if (r.score.trim() !== '') {
-            batch[String(r.studentId)] = { score: r.score, status: r.status, notes: r.notes };
-          }
+        for (const r of diffModifiedAdminGradeRows(next, savedSnapshotRef.current)) {
+          batch[String(r.studentId)] = { score: r.score, status: r.status, notes: r.notes };
         }
-        writeLocalDraftBatch(draftKey, batch);
+        if (Object.keys(batch).length > 0) {
+          writeLocalDraftBatch(draftKey, batch);
+        }
       }
+      const nextDirtyIds = diffModifiedAdminGradeRows(next, savedSnapshotRef.current).map(
+        (r) => r.studentId
+      );
+      setDirtyStudentIds(nextDirtyIds);
       return next;
     });
   };
@@ -1359,15 +1523,29 @@ export function GradesTab({
   };
 
   const saveManualEntries = useCallback(
-    async (idsToSave: number[], isManualButton = false) => {
-      if (!subjectId || !examId || idsToSave.length === 0) return;
+    async (idsToSave: number[], isManualButton = false, publishNow = false) => {
+      if (!subjectId || !examId) return;
       const ctxAtSchedule = buildBatchContextKey();
       const targetSubjectId = Number(subjectId);
       const targetExamId = Number(examId);
       const targetYearId = selectedYearId;
       const currentRows = rowsRef.current;
-      const dirtyRows = currentRows.filter((r) => idsToSave.includes(r.studentId));
-      if (dirtyRows.length === 0) return;
+
+      // Strictly filter down to ONLY records that actually changed vs the saved snapshot
+      const scopeRows =
+        idsToSave.length > 0
+          ? currentRows.filter((r) => idsToSave.includes(r.studentId))
+          : currentRows;
+      const dirtyRows = diffModifiedAdminGradeRows(scopeRows, savedSnapshotRef.current).map(
+        (r) => (publishNow && canPublish ? { ...r, status: 'published' as GradeStatus } : r)
+      );
+
+      if (dirtyRows.length === 0) {
+        if (isManualButton && !publishNow) {
+          setFeedback({ type: 'success', message: 'لا توجد تعديلات جديدة للحفظ.' });
+        }
+        return;
+      }
 
       const parsedScores = new Map<number, number | null>();
       const entryIssues: ValidationIssue[] = [];
@@ -1458,8 +1636,18 @@ export function GradesTab({
         };
       });
 
+      const prevSnapshotsById: Record<number, { score: string; status: GradeStatus; notes: string }> = {};
+      for (const p of previousEntries) {
+        prevSnapshotsById[p.studentId] = {
+          score: p.scoreStr,
+          status: p.status,
+          notes: p.notes,
+        };
+      }
+
+      setSaving(true);
       setAutoSaveStatus('saving');
-      setAutoSaveNote(isManualButton ? 'جاري الحفظ في السحابة...' : 'جاري الحفظ...');
+      setAutoSaveNote(`جاري حفظ ${dirtyRows.length} تعديل...`);
       try {
         const result = await saveWithOfflineFallback<{
           savedCount: number;
@@ -1474,33 +1662,10 @@ export function GradesTab({
             ...(manualOverrideReason.trim() ? { overrideReason: manualOverrideReason.trim() } : {}),
             entries: entriesToSave,
           },
-          `حفظ ${isManualButton ? 'يدوي' : 'تلقائي'} (${dirtyRows.length} طالب)`
+          `حفظ جماعي (${dirtyRows.length} طالب)`
         );
 
         if (activeContextRef.current !== ctxAtSchedule) return;
-
-        // Direct Cloud Firestore sync (non-blocking if offline or client-rule gated)
-        if (!result.queued) {
-          try {
-            await saveGradesToFirestore(
-              dirtyRows.map((r) => ({
-                inquiryCode: r.inquiryCode,
-                studentName: r.fullName,
-                academicYearId: targetYearId ?? 1,
-                subjectId: targetSubjectId,
-                subjectName: selectedSubjectObj?.name || '',
-                examId: targetExamId,
-                examName: selectedExamObj?.name || '',
-                score: parsedScores.get(r.studentId) ?? null,
-                status: r.status,
-                notes: r.notes,
-                updatedBy: admin.username,
-              }))
-            );
-          } catch {
-            // Backend REST already synced to Cloud Firestore
-          }
-        }
 
         const reverted = !result.queued && (result.response?.revertedCount ?? 0) > 0;
         const nextRowsPatch = new Map<number, GradeStatus>();
@@ -1510,7 +1675,7 @@ export function GradesTab({
             prevSnap &&
             (prevSnap.score !== r.score || prevSnap.notes.trim() !== r.notes.trim());
           const effectiveStatus: GradeStatus =
-            !result.queued && prevSnap?.status === 'published' && changed
+            !result.queued && !publishNow && prevSnap?.status === 'published' && changed
               ? 'draft'
               : r.status;
           savedSnapshotRef.current[r.studentId] = {
@@ -1518,7 +1683,7 @@ export function GradesTab({
             status: effectiveStatus,
             notes: r.notes,
           };
-          if (effectiveStatus !== r.status) {
+          if (effectiveStatus !== r.status || publishNow) {
             nextRowsPatch.set(r.studentId, effectiveStatus);
           }
         }
@@ -1550,11 +1715,24 @@ export function GradesTab({
               savedDraftKey,
               r.studentId,
               (d) =>
-                d.score === r.score &&
-                d.status === r.status &&
-                d.notes === r.notes
+                String(d.score ?? '') === String(r.score ?? '') &&
+                String(d.notes ?? '') === String(r.notes ?? '')
             );
           }
+        }
+
+        const remainingDirtyIds = diffModifiedAdminGradeRows(
+          rowsRef.current.map((row) =>
+            nextRowsPatch.has(row.studentId)
+              ? { ...row, status: nextRowsPatch.get(row.studentId)! }
+              : row
+          ),
+          savedSnapshotRef.current
+        ).map((r) => r.studentId);
+        setDirtyStudentIds(remainingDirtyIds);
+        if (remainingDirtyIds.length === 0) {
+          setManualRestoredDraft(false);
+          if (savedDraftKey) clearLocalDraftKey(savedDraftKey);
         }
 
         if (classId && effectiveSectionId && targetSubjectId && targetExamId) {
@@ -1575,36 +1753,54 @@ export function GradesTab({
           });
         }
 
-        setDirtyStudentIds((prev) => prev.filter((id) => !idsToSave.includes(id)));
-
         if (result.queued) {
           setAutoSaveStatus('offline');
           setAutoSaveNote('محفوظ محلياً (دون إنترنت)');
+          if (isManualButton) {
+            setFeedback({
+              type: 'success',
+              message: `تم حفظ ${dirtyRows.length} درجة في قائمة الانتظار المحلية وستُرفع تلقائياً فور عودة الاتصال.`,
+            });
+          }
         } else {
           setAutoSaveStatus('saved');
           setManualOverrideReason('');
           void loadYearSnapshot();
           const msg = reverted
-            ? 'تم الحفظ (أُعيدت الدرجات المنشورة المعدلة لمسودة)'
-            : `تم حفظ ${dirtyRows.length} درجة في Cloud Firestore بنجاح`;
+            ? 'تم الحفظ (أُعيدت الدرجات المنشورة المعدلة لمسودة للمراجعة)'
+            : publishNow
+              ? `تم حفظ ونشر ${dirtyRows.length} درجة معدلة دفعة واحدة بنجاح.`
+              : `تم حفظ ${dirtyRows.length} تعديل في Cloud Firestore بنجاح.`;
           setAutoSaveNote(msg);
           if (isManualButton) {
             setFeedback({ type: 'success', message: msg });
           }
-          void emitStudentGradeNotifications({
-            actorName: admin.fullName,
-            action: dirtyRows.some((r) => r.status === 'published') ? 'published' : 'saved',
-            items: dirtyRows.map((r) => ({
-              studentNationalId: r.inquiryCode,
-              studentName: r.fullName,
-              subjectId: targetSubjectId,
-              subjectName: selectedSubjectObj?.name || 'المادة',
-              examId: targetExamId,
-              examName: selectedExamObj?.name || 'الامتحان',
-              score: parsedScores.get(r.studentId) ?? null,
-              status: nextRowsPatch.get(r.studentId) ?? r.status,
-            })),
-          });
+
+          // Strict Rule #4: Never send or emit student notifications unless explicitly published
+          if (publishNow && canPublish) {
+            const publishedNotifyItems = dirtyRows
+              .filter((r) => {
+                const sc = parsedScores.get(r.studentId);
+                return sc !== null && sc !== undefined && Number.isFinite(sc);
+              })
+              .map((r) => ({
+                studentNationalId: r.inquiryCode,
+                studentName: r.fullName,
+                subjectId: targetSubjectId,
+                subjectName: selectedSubjectObj?.name || 'المادة',
+                examId: targetExamId,
+                examName: selectedExamObj?.name || 'الامتحان',
+                score: Number(parsedScores.get(r.studentId)),
+                status: 'published' as const,
+              }));
+            if (publishedNotifyItems.length > 0) {
+              void emitStudentGradeNotifications({
+                actorName: admin.fullName,
+                action: 'published',
+                items: publishedNotifyItems,
+              });
+            }
+          }
           onChanged({ silent: !isManualButton });
         }
 
@@ -1635,12 +1831,24 @@ export function GradesTab({
           }
         );
       } catch (err: any) {
+        if (activeContextRef.current === ctxAtSchedule) {
+          for (const [sid, snap] of Object.entries(prevSnapshotsById)) {
+            savedSnapshotRef.current[Number(sid)] = snap;
+          }
+          setDirtyStudentIds(
+            diffModifiedAdminGradeRows(rowsRef.current, savedSnapshotRef.current).map(
+              (r) => r.studentId
+            )
+          );
+        }
         setAutoSaveStatus('error');
         const msg = err?.message || 'تعذر حفظ الدرجات.';
         setAutoSaveNote(msg);
         if (isManualButton) {
           setFeedback({ type: 'error', message: msg });
         }
+      } finally {
+        setSaving(false);
       }
     },
     [
@@ -1649,6 +1857,8 @@ export function GradesTab({
       admin.username,
       buildBatchContextKey,
       canPublish,
+      classId,
+      effectiveSectionId,
       examId,
       exams,
       finalGradeEvalByStudentId,
@@ -1667,139 +1877,179 @@ export function GradesTab({
     ]
   );
 
-  // Debounced live auto-save (pauses automatically when validation/consistency gate requires explicit override)
-  useEffect(() => {
-    if (
-      entryMode !== 'manual' ||
-      !canEdit ||
-      loading ||
-      !subjectId ||
-      !examId ||
-      dirtyStudentIds.length === 0
-    ) {
-      return;
+  const handleSaveAndPublishManualNow = async () => {
+    const dirtyIds = diffModifiedAdminGradeRows(rowsRef.current, savedSnapshotRef.current).map(
+      (r) => r.studentId
+    );
+    if (dirtyIds.length > 0) {
+      await saveManualEntries(dirtyIds, true, canPublish);
     }
+    if (canPublish) {
+      await handleBatchStatus('published');
+    }
+  };
 
-    if (!dirtyValidation.gate.canSave) {
-      setAutoSaveStatus('error');
-      setAutoSaveNote(
-        dirtyValidation.gate.blockingMessage ||
-          'الحفظ متوقف مؤقتاً بانتظار معالجة التنبيه أو كتابة سبب التجاوز.'
+  const handleDiscardManualDraft = () => {
+    if (classId && effectiveSectionId && subjectId && examId) {
+      clearLocalDraftKey(
+        buildLocalDraftKey({
+          kind: 'admin_grades',
+          owner: admin.username,
+          yearId: selectedYearId,
+          classId,
+          sectionId: effectiveSectionId,
+          subjectId,
+          examId,
+        })
       );
-      return;
     }
+    setRows((prev) =>
+      prev.map((r) => {
+        const snap = savedSnapshotRef.current[r.studentId];
+        if (!snap) return r;
+        return {
+          ...r,
+          score: snap.score,
+          status: snap.status,
+          notes: snap.notes,
+        };
+      })
+    );
+    setDirtyStudentIds([]);
+    setManualRestoredDraft(false);
+    setAutoSaveStatus('idle');
+    setAutoSaveNote(null);
+    setFeedback({
+      type: 'success',
+      message: 'تم تجاهل المسودة المحلية واستعادة آخر نسخة محفوظة.',
+    });
+  };
 
-    const ctxAtSchedule = buildBatchContextKey();
-    const idsToSave = [...dirtyStudentIds];
+  const manualPendingCount = useMemo(
+    () => diffModifiedAdminGradeRows(rows, savedSnapshotRef.current).length,
+    [rows]
+  );
+  const qualPendingCount = useMemo(
+    () => diffModifiedQualRows(qualRows, qualSavedSnapshotRef.current).length,
+    [qualRows]
+  );
+  const exemptPendingCount = useMemo(
+    () => diffModifiedExemptRows(exemptRows, exemptSavedSnapshotRef.current).length,
+    [exemptRows]
+  );
 
-    const timer = window.setTimeout(() => {
-      if (activeContextRef.current !== ctxAtSchedule) return;
-      void saveManualEntries(idsToSave, false);
-    }, 850);
-
-    return () => window.clearTimeout(timer);
+  const flushActiveLocalDraftOnly = useCallback(() => {
+    if (entryMode === 'manual' && !isMinisterialQualSelected && classId && effectiveSectionId && subjectId && examId) {
+      const modified = diffModifiedAdminGradeRows(rowsRef.current, savedSnapshotRef.current);
+      if (modified.length > 0) {
+        const payload: Record<string, { score: string; status: GradeStatus; notes: string }> = {};
+        for (const r of modified) {
+          payload[String(r.studentId)] = { score: r.score, status: r.status, notes: r.notes };
+        }
+        flushLocalDraftSnapshot(
+          buildLocalDraftKey({
+            kind: 'admin_grades',
+            owner: admin.username,
+            yearId: selectedYearId,
+            classId,
+            sectionId: effectiveSectionId,
+            subjectId,
+            examId,
+          }),
+          payload
+        );
+      }
+    }
+    if ((entryMode === 'qual' || isMinisterialQualSelected) && classId) {
+      const modifiedQual = diffModifiedQualRows(qualRowsRef.current, qualSavedSnapshotRef.current);
+      if (modifiedQual.length > 0) {
+        const payload: Record<
+          string,
+          {
+            overallDecision: MinisterialDecision | null;
+            overallNotes: string;
+            subjectDecisions: Record<number, MinisterialDecision | null>;
+          }
+        > = {};
+        for (const r of modifiedQual) {
+          payload[String(r.studentId)] = {
+            overallDecision: r.overallDecision,
+            overallNotes: r.overallNotes,
+            subjectDecisions: r.subjectDecisions,
+          };
+        }
+        flushLocalDraftSnapshot(
+          buildLocalDraftKey({
+            kind: 'qual',
+            owner: admin.username,
+            yearId: selectedYearId,
+            classId,
+            sectionId: effectiveSectionId || 'all',
+          }),
+          payload
+        );
+      }
+    }
+    if (entryMode === 'exemptions' && classId) {
+      const modifiedExempt = diffModifiedExemptRows(exemptRowsRef.current, exemptSavedSnapshotRef.current);
+      if (modifiedExempt.length > 0) {
+        const payload: Record<
+          string,
+          {
+            overallDecision: ExemptionDecision | null;
+            subjectDecisions: Record<number, ExemptionDecision | null>;
+            subjectTypes: Record<number, 'individual' | 'general'>;
+          }
+        > = {};
+        for (const r of modifiedExempt) {
+          payload[String(r.studentId)] = {
+            overallDecision: r.overallDecision,
+            subjectDecisions: r.subjectDecisions,
+            subjectTypes: r.subjectTypes,
+          };
+        }
+        flushLocalDraftSnapshot(
+          buildLocalDraftKey({
+            kind: 'exemptions',
+            owner: admin.username,
+            yearId: selectedYearId,
+            classId,
+            sectionId: effectiveSectionId || 'all',
+          }),
+          payload
+        );
+      }
+    }
   }, [
-    buildBatchContextKey,
-    canEdit,
-    dirtyStudentIds,
-    dirtyValidation.gate.blockingMessage,
-    dirtyValidation.gate.canSave,
+    admin.username,
+    classId,
+    effectiveSectionId,
     entryMode,
     examId,
-    loading,
-    saveManualEntries,
+    isMinisterialQualSelected,
+    selectedYearId,
     subjectId,
   ]);
 
-  // Debounced auto-save for Grade 6 Ministerial Qualification drafts
-  useEffect(() => {
-    if ((entryMode !== 'qual' && !isMinisterialQualSelected) || isTeacher || !canEdit || qualLoading || !qualDirty) return;
-    const rowsSnap = qualRowsRef.current;
-    const subjectsSnap = qualSubjectsRef.current;
-    if (rowsSnap.length === 0) return;
-
-    const verAtSchedule = qualEditVersionRef.current;
-    const yearSnap = selectedYearId;
-    const timer = window.setTimeout(async () => {
-      setQualAutoState('saving');
-      try {
-        const entries = qualRowsRef.current.map((r) => ({
-          studentId: r.studentId,
-          overallDecision: r.overallDecision,
-          overallNotes: r.overallNotes,
-          subjectDecisions: subjectsSnap.map((sub) => ({
-            subjectId: sub.id,
-            decision: r.subjectDecisions[sub.id] ?? null,
-          })),
-        }));
-        await apiFetch('/api/admin/grade6-qualification/save', {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(yearSnap ? { yearId: yearSnap } : {}),
-            entries,
-            status: 'draft',
-          }),
-        });
-        if (qualEditVersionRef.current === verAtSchedule) {
-          setQualDirty(false);
-          setQualAutoState('saved');
-          onChanged({ silent: true });
-        }
-      } catch (err: any) {
-        setQualAutoState('error');
-        setFeedback({ type: 'error', message: err?.message || 'تعذر الحفظ التلقائي لمسودة التأهيل.' });
-      }
-    }, 650);
-    return () => window.clearTimeout(timer);
-  }, [entryMode, isMinisterialQualSelected, isTeacher, canEdit, qualLoading, qualDirty, qualRows, selectedYearId, onChanged]);
-
-  // Debounced auto-save for Non-Ministerial Exemptions drafts
-  useEffect(() => {
-    if (entryMode !== 'exemptions' || isTeacher || !canEdit || exemptLoading || !exemptDirty) return;
-    if (exemptRowsRef.current.length === 0 || !classId) return;
-
-    const verAtSchedule = exemptEditVersionRef.current;
-    const yearSnap = selectedYearId;
-    const classSnap = Number(classId);
-    const timer = window.setTimeout(async () => {
-      setExemptAutoState('saving');
-      try {
-        const entries = exemptRowsRef.current.map((r) => ({
-          studentId: r.studentId,
-          overallDecision: r.overallDecision,
-          annualAverage: r.annualAverage,
-          subjectDecisions: { ...r.subjectDecisions },
-          subjectTypes: { ...r.subjectTypes },
-        }));
-        await saveWithOfflineFallback(
-          '/api/admin/exemptions/save',
-          'POST',
-          {
-            ...(yearSnap ? { yearId: yearSnap } : {}),
-            classId: classSnap,
-            entries,
-            status: 'draft',
-          },
-          'حفظ تلقائي لمسودة الإعفاءات'
-        );
-        if (exemptEditVersionRef.current === verAtSchedule) {
-          setExemptDirty(false);
-          setExemptAutoState('saved');
-          onChanged({ silent: true });
-        }
-      } catch (err: any) {
-        setExemptAutoState('error');
-        setFeedback({ type: 'error', message: err?.message || 'تعذر الحفظ التلقائي لمسودة الإعفاء.' });
-      }
-    }, 650);
-    return () => window.clearTimeout(timer);
-  }, [entryMode, isTeacher, canEdit, exemptLoading, exemptDirty, exemptRows, classId, selectedYearId, onChanged]);
+  // Warn on closing/refreshing & flush local draft ONLY (zero Firestore writes) on backgrounding
+  useUnsavedDraftProtection({
+    hasPendingDrafts:
+      canEdit && (manualPendingCount > 0 || qualPendingCount > 0 || exemptPendingCount > 0),
+    onFlushLocalDraft: flushActiveLocalDraftOnly,
+  });
 
   const handleBatchStatus = async (status: GradeStatus) => {
     setFeedback(null);
     setSaving(true);
+    const prevRowsSnapshot = rowsRef.current;
+    setRows((prev) =>
+      prev.map((row) => (row.score.trim() !== '' ? { ...row, status } : row))
+    );
     try {
-      const res = await apiFetch<{ updatedCount: number }>('/api/admin/grades/status', {
+      const res = await apiFetch<{
+        updatedCount: number;
+        publishedItems?: PublishedGradeNotificationItem[];
+      }>('/api/admin/grades/status', {
         method: 'POST',
         body: JSON.stringify({
           ...(selectedYearId ? { yearId: selectedYearId } : {}),
@@ -1818,25 +2068,34 @@ export function GradesTab({
             : `تم تحديث حالة ${res.updatedCount} درجة مرصودة إلى "${GRADE_STATUS_LABELS[status]}".`,
       });
       if (status === 'published' && res.updatedCount > 0) {
-        const scoredRows = rowsRef.current.filter((r) => r.score.trim() !== '');
+        const notifyItems =
+          Array.isArray(res.publishedItems) && res.publishedItems.length > 0
+            ? res.publishedItems.map((it) => ({
+                ...it,
+                status: 'published' as const,
+              }))
+            : prevRowsSnapshot
+                .filter((r) => r.score.trim() !== '' && Number.isFinite(Number(r.score)))
+                .map((r) => ({
+                  studentNationalId: r.inquiryCode,
+                  studentName: r.fullName,
+                  subjectId: Number(subjectId),
+                  subjectName: selectedSubjectObj?.name || 'المادة',
+                  examId: Number(examId),
+                  examName: selectedExamObj?.name || 'الامتحان',
+                  score: Number(r.score),
+                  status: 'published' as const,
+                }));
         void emitStudentGradeNotifications({
           actorName: admin.fullName,
           action: 'published',
-          items: scoredRows.map((r) => ({
-            studentNationalId: r.inquiryCode,
-            studentName: r.fullName,
-            subjectId: Number(subjectId),
-            subjectName: selectedSubjectObj?.name || 'المادة',
-            examId: Number(examId),
-            examName: selectedExamObj?.name || 'الامتحان',
-            score: Number.isFinite(Number(r.score)) ? Number(r.score) : null,
-            status: 'published',
-          })),
+          items: notifyItems,
         });
       }
-      await loadBatch(true);
-      onChanged();
+      void loadBatch(true);
+      onChanged({ silent: true });
     } catch (err: any) {
+      setRows(prevRowsSnapshot);
       setFeedback({ type: 'error', message: err?.message || 'تعذر تحديث الحالة.' });
     } finally {
       setSaving(false);
@@ -1848,19 +2107,21 @@ export function GradesTab({
     setFeedback(null);
     setSaving(true);
     try {
-      const res = await apiFetch<{ updatedCount: number; subjectCount: number }>(
-        '/api/admin/grades/publish-all-subjects',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...(selectedYearId ? { yearId: selectedYearId } : {}),
-            classId: Number(classId),
-            sectionId: effectiveSectionId === 'all' ? 'all' : Number(effectiveSectionId),
-            examId: Number(examId),
-            status: 'published',
-          }),
-        }
-      );
+      const res = await apiFetch<{
+        updatedCount: number;
+        subjectCount: number;
+        publishedSubjectCount?: number;
+        publishedItems?: PublishedGradeNotificationItem[];
+      }>('/api/admin/grades/publish-all-subjects', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(selectedYearId ? { yearId: selectedYearId } : {}),
+          classId: Number(classId),
+          sectionId: effectiveSectionId === 'all' ? 'all' : Number(effectiveSectionId),
+          examId: Number(examId),
+          status: 'published',
+        }),
+      });
       setFeedback({
         type: 'success',
         message:
@@ -1868,19 +2129,19 @@ export function GradesTab({
             ? `تم نشر جميع المواد دفعة واحدة لهذا الامتحان (${res.subjectCount} مادة — ${res.updatedCount} درجة معتمدة). يمكنك الآن إنشاء رابط النشرة من قسم "الإعلانات والاعتراضات".`
             : 'لا توجد درجات مسجلة لنشرها في هذا الامتحان وهذا الصف حتى الآن.',
       });
-      if (res.updatedCount > 0 && rowsRef.current.length > 0) {
+      if (
+        res.updatedCount > 0 &&
+        Array.isArray(res.publishedItems) &&
+        res.publishedItems.length > 0
+      ) {
         void emitStudentGradeNotifications({
           actorName: admin.fullName,
           action: 'published',
-          items: rowsRef.current.map((r) => ({
-            studentNationalId: r.inquiryCode,
-            studentName: r.fullName,
-            subjectId: Number(subjectId) || 0,
-            subjectName: 'جميع المواد',
-            examId: Number(examId),
-            examName: selectedExamObj?.name || 'الامتحان',
-            score: null,
-            status: 'published',
+          isAllSubjectsBatch: true,
+          publishedSubjectCount: res.publishedSubjectCount ?? res.subjectCount,
+          items: res.publishedItems.map((it) => ({
+            ...it,
+            status: 'published' as const,
           })),
         });
       }
@@ -1929,19 +2190,20 @@ export function GradesTab({
             ? `تم حساب ${res.targetExamNames.join('، ')}: ${res.calculatedCount} درجة (${res.status === 'published' ? 'منشورة' : 'مسودة'})، غير مكتمل: ${res.skippedIncompleteCount}.`
             : `لا توجد درجات مكتملة للحساب في هذا النطاق (غير مكتمل: ${res.skippedIncompleteCount}).`,
       });
-      if (res.calculatedCount > 0 && rowsRef.current.length > 0) {
+      if (
+        res.calculatedCount > 0 &&
+        res.status === 'published' &&
+        Array.isArray(res.publishedItems) &&
+        res.publishedItems.length > 0
+      ) {
         void emitStudentGradeNotifications({
           actorName: admin.fullName,
-          action: res.status === 'published' ? 'published' : 'calculated',
-          items: rowsRef.current.map((r) => ({
-            studentNationalId: r.inquiryCode,
-            studentName: r.fullName,
-            subjectId: Number(subjectId) || 0,
-            subjectName: isTeacher || calcSubjectScope === 'selected' ? selectedSubjectObj?.name || 'المادة' : 'معدلات السعي',
-            examId: Number(examId) || 0,
-            examName: res.targetExamNames.join(' / ') || 'السعي',
-            score: null,
-            status: res.status === 'published' ? 'published' : 'draft',
+          action: 'published',
+          isAllSubjectsBatch: !isTeacher && calcSubjectScope !== 'selected',
+          publishedSubjectCount: res.publishedSubjectCount,
+          items: res.publishedItems.map((it) => ({
+            ...it,
+            status: 'published' as const,
           })),
         });
       }
@@ -2203,22 +2465,58 @@ export function GradesTab({
     }
   };
 
-  // Grade 6 Ministerial Qualification handlers
+  // Grade 6 Ministerial Qualification handlers (local draft only until explicit Batch Save)
+  const syncQualDraftLocal = (nextRows: QualGridRow[]) => {
+    if (!classId) return;
+    const qualDraftKey = buildLocalDraftKey({
+      kind: 'qual',
+      owner: admin.username,
+      yearId: selectedYearId,
+      classId,
+      sectionId: effectiveSectionId || 'all',
+    });
+    const modified = diffModifiedQualRows(nextRows, qualSavedSnapshotRef.current);
+    setQualDirty(modified.length > 0);
+    if (modified.length === 0) {
+      clearLocalDraftKey(qualDraftKey);
+      setQualRestoredDraft(false);
+      setQualAutoState('idle');
+      return;
+    }
+    const payload: Record<
+      string,
+      {
+        overallDecision: MinisterialDecision | null;
+        overallNotes: string;
+        subjectDecisions: Record<number, MinisterialDecision | null>;
+      }
+    > = {};
+    for (const r of modified) {
+      payload[String(r.studentId)] = {
+        overallDecision: r.overallDecision,
+        overallNotes: r.overallNotes,
+        subjectDecisions: r.subjectDecisions,
+      };
+    }
+    flushLocalDraftSnapshot(qualDraftKey, payload);
+  };
+
   const updateQualRowSubject = (
     studentId: number,
     subjId: number,
     val: MinisterialDecision | null
   ) => {
     qualEditVersionRef.current += 1;
-    setQualDirty(true);
     setQualAutoState('idle');
-    setQualRows((prev) =>
-      prev.map((r) =>
+    setQualRows((prev) => {
+      const next = prev.map((r) =>
         r.studentId === studentId
           ? { ...r, subjectDecisions: { ...r.subjectDecisions, [subjId]: val } }
           : r
-      )
-    );
+      );
+      syncQualDraftLocal(next);
+      return next;
+    });
   };
 
   const updateQualRowOverall = (
@@ -2227,10 +2525,9 @@ export function GradesTab({
     notes?: string
   ) => {
     qualEditVersionRef.current += 1;
-    setQualDirty(true);
     setQualAutoState('idle');
-    setQualRows((prev) =>
-      prev.map((r) =>
+    setQualRows((prev) => {
+      const next = prev.map((r) =>
         r.studentId === studentId
           ? {
               ...r,
@@ -2238,16 +2535,32 @@ export function GradesTab({
               ...(notes !== undefined ? { overallNotes: notes } : {}),
             }
           : r
-      )
-    );
+      );
+      syncQualDraftLocal(next);
+      return next;
+    });
   };
 
   const handleSaveQualification = async (targetStatus: 'draft' | 'published') => {
     if (isTeacher || qualRows.length === 0) return;
+    const modifiedRows = diffModifiedQualRows(qualRows, qualSavedSnapshotRef.current);
+    const targetRows =
+      targetStatus === 'published'
+        ? qualRows.filter(
+            (r) =>
+              modifiedRows.some((m) => m.studentId === r.studentId) ||
+              r.overallStatus !== 'published'
+          )
+        : modifiedRows;
+    if (targetRows.length === 0) {
+      setFeedback({ type: 'success', message: 'جميع قرارات التأهيل الوزاري محفوظة بالفعل.' });
+      return;
+    }
     setFeedback(null);
     setQualSaving(true);
+    setQualAutoState('saving');
     try {
-      const entries = qualRows.map((r) => ({
+      const entries = targetRows.map((r) => ({
         studentId: r.studentId,
         overallDecision: r.overallDecision,
         overallNotes: r.overallNotes,
@@ -2268,20 +2581,65 @@ export function GradesTab({
           status: targetStatus,
         }),
       });
+      if (classId) {
+        clearLocalDraftKey(
+          buildLocalDraftKey({
+            kind: 'qual',
+            owner: admin.username,
+            yearId: selectedYearId,
+            classId,
+            sectionId: effectiveSectionId || 'all',
+          })
+        );
+      }
+      setQualDirty(false);
+      setQualRestoredDraft(false);
+      setQualAutoState('saved');
       setFeedback({
         type: 'success',
         message:
           res.status === 'published'
-            ? `تم اعتماد ونشر التأهيل الوزاري للسادس بنجاح (${res.savedSubjects} تأهيل مادة، ${res.savedOverall} قرار عام).`
-            : `تم حفظ مسودة التأهيل الوزاري (${res.savedSubjects} مادة، ${res.savedOverall} قرار عام).`,
+            ? `تم اعتماد ونشر التأهيل الوزاري لـ ${targetRows.length} طالب بنجاح (${res.savedSubjects} تأهيل مادة، ${res.savedOverall} قرار عام).`
+            : `تم حفظ مسودة التأهيل الوزاري لـ ${targetRows.length} طالب معدّل (${res.savedSubjects} مادة، ${res.savedOverall} قرار عام).`,
       });
       await loadQualificationGrid(true);
       onChanged();
     } catch (err: any) {
+      setQualAutoState('error');
       setFeedback({ type: 'error', message: err?.message || 'تعذر حفظ التأهيل الوزاري.' });
     } finally {
       setQualSaving(false);
     }
+  };
+
+  const handleDiscardQualDraft = () => {
+    if (classId) {
+      clearLocalDraftKey(
+        buildLocalDraftKey({
+          kind: 'qual',
+          owner: admin.username,
+          yearId: selectedYearId,
+          classId,
+          sectionId: effectiveSectionId || 'all',
+        })
+      );
+    }
+    setQualRows((prev) =>
+      prev.map((r) => {
+        const snap = qualSavedSnapshotRef.current[r.studentId];
+        if (!snap) return r;
+        return {
+          ...r,
+          overallDecision: snap.overallDecision,
+          overallNotes: snap.overallNotes,
+          subjectDecisions: { ...snap.subjectDecisions },
+        };
+      })
+    );
+    setQualDirty(false);
+    setQualRestoredDraft(false);
+    setQualAutoState('idle');
+    setFeedback({ type: 'success', message: 'تم تجاهل مسودة التأهيل المحلية.' });
   };
 
   const handleCalculateQualification = async () => {
@@ -2405,34 +2763,72 @@ export function GradesTab({
     }
   };
 
-  // Non-Ministerial Iraqi Exemptions handlers
+  // Non-Ministerial Iraqi Exemptions handlers (local draft only until explicit Batch Save)
+  const syncExemptDraftLocal = (nextRows: ExemptionGridRow[]) => {
+    if (!classId) return;
+    const exemptDraftKey = buildLocalDraftKey({
+      kind: 'exemptions',
+      owner: admin.username,
+      yearId: selectedYearId,
+      classId,
+      sectionId: effectiveSectionId || 'all',
+    });
+    const modified = diffModifiedExemptRows(nextRows, exemptSavedSnapshotRef.current);
+    setExemptDirty(modified.length > 0);
+    if (modified.length === 0) {
+      clearLocalDraftKey(exemptDraftKey);
+      setExemptRestoredDraft(false);
+      setExemptAutoState('idle');
+      return;
+    }
+    const payload: Record<
+      string,
+      {
+        overallDecision: ExemptionDecision | null;
+        subjectDecisions: Record<number, ExemptionDecision | null>;
+        subjectTypes: Record<number, 'individual' | 'general'>;
+      }
+    > = {};
+    for (const r of modified) {
+      payload[String(r.studentId)] = {
+        overallDecision: r.overallDecision,
+        subjectDecisions: r.subjectDecisions,
+        subjectTypes: r.subjectTypes,
+      };
+    }
+    flushLocalDraftSnapshot(exemptDraftKey, payload);
+  };
+
   const updateExemptionSubject = (
     studentId: number,
     subjId: number,
     val: ExemptionDecision | null
   ) => {
     exemptEditVersionRef.current += 1;
-    setExemptDirty(true);
     setExemptAutoState('idle');
-    setExemptRows((prev) =>
-      prev.map((r) =>
+    setExemptRows((prev) => {
+      const next = prev.map((r) =>
         r.studentId === studentId
           ? {
               ...r,
               subjectDecisions: { ...r.subjectDecisions, [subjId]: val },
-              subjectTypes: { ...r.subjectTypes, [subjId]: r.overallDecision === 'exempt' ? 'general' : 'individual' },
+              subjectTypes: {
+                ...r.subjectTypes,
+                [subjId]: r.overallDecision === 'exempt' ? ('general' as const) : ('individual' as const),
+              },
             }
           : r
-      )
-    );
+      );
+      syncExemptDraftLocal(next);
+      return next;
+    });
   };
 
   const updateExemptionOverall = (studentId: number, val: ExemptionDecision | null) => {
     exemptEditVersionRef.current += 1;
-    setExemptDirty(true);
     setExemptAutoState('idle');
-    setExemptRows((prev) =>
-      prev.map((r) => {
+    setExemptRows((prev) => {
+      const next = prev.map((r) => {
         if (r.studentId !== studentId) return r;
         const nextSubjDecisions = { ...r.subjectDecisions };
         const nextSubjTypes = { ...r.subjectTypes };
@@ -2448,15 +2844,31 @@ export function GradesTab({
           subjectDecisions: nextSubjDecisions,
           subjectTypes: nextSubjTypes,
         };
-      })
-    );
+      });
+      syncExemptDraftLocal(next);
+      return next;
+    });
   };
 
   const handleSaveExemptions = async (targetStatus: 'draft' | 'published') => {
     if (isTeacher || exemptRows.length === 0) return;
+    const modifiedRows = diffModifiedExemptRows(exemptRows, exemptSavedSnapshotRef.current);
+    const targetRows =
+      targetStatus === 'published'
+        ? exemptRows.filter(
+            (r) =>
+              modifiedRows.some((m) => m.studentId === r.studentId) ||
+              r.overallStatus !== 'published'
+          )
+        : modifiedRows;
+    if (targetRows.length === 0) {
+      setFeedback({ type: 'success', message: 'جميع قرارات الإعفاء محفوظة بالفعل.' });
+      return;
+    }
     setFeedback(null);
     setExemptSaving(true);
-    const snapshot = exemptRows.map((r) => ({
+    setExemptAutoState('saving');
+    const snapshot = targetRows.map((r) => ({
       studentId: r.studentId,
       overallDecision: r.overallDecision,
       annualAverage: r.annualAverage,
@@ -2480,6 +2892,18 @@ export function GradesTab({
         'حفظ قرارات الإعفاء'
       );
 
+      if (classId) {
+        clearLocalDraftKey(
+          buildLocalDraftKey({
+            kind: 'exemptions',
+            owner: admin.username,
+            yearId: selectedYearId,
+            classId,
+            sectionId: effectiveSectionId || 'all',
+          })
+        );
+      }
+
       if (res.queued) {
         setFeedback({
           type: 'success',
@@ -2491,17 +2915,50 @@ export function GradesTab({
           message:
             res.response?.status === 'published'
               ? `تم اعتماد ونشر قرارات الإعفاء الفردي والعام (${res.response?.savedCount ?? snapshot.length} طالب).`
-              : `تم حفظ مسودة قرارات الإعفاء (${res.response?.savedCount ?? snapshot.length} طالب).`,
+              : `تم حفظ مسودة قرارات الإعفاء لـ ${res.response?.savedCount ?? snapshot.length} طالب معدّل.`,
         });
         await loadExemptionsGrid(true);
         onChanged();
       }
       setExemptDirty(false);
+      setExemptRestoredDraft(false);
+      setExemptAutoState('saved');
     } catch (err: any) {
+      setExemptAutoState('error');
       setFeedback({ type: 'error', message: err?.message || 'تعذر حفظ قرارات الإعفاء.' });
     } finally {
       setExemptSaving(false);
     }
+  };
+
+  const handleDiscardExemptDraft = () => {
+    if (classId) {
+      clearLocalDraftKey(
+        buildLocalDraftKey({
+          kind: 'exemptions',
+          owner: admin.username,
+          yearId: selectedYearId,
+          classId,
+          sectionId: effectiveSectionId || 'all',
+        })
+      );
+    }
+    setExemptRows((prev) =>
+      prev.map((r) => {
+        const snap = exemptSavedSnapshotRef.current[r.studentId];
+        if (!snap) return r;
+        return {
+          ...r,
+          overallDecision: snap.overallDecision,
+          subjectDecisions: { ...snap.subjectDecisions },
+          subjectTypes: { ...snap.subjectTypes },
+        };
+      })
+    );
+    setExemptDirty(false);
+    setExemptRestoredDraft(false);
+    setExemptAutoState('idle');
+    setFeedback({ type: 'success', message: 'تم تجاهل مسودة الإعفاء المحلية.' });
   };
 
   const handleCalculateExemptions = async () => {
@@ -3066,6 +3523,28 @@ export function GradesTab({
             </p>
           </div>
         </div>
+      )}
+
+      {/* Pending Safe Local Draft Banner (Manual Grades or Grade 6 Qualification) */}
+      {entryMode === 'manual' && !isMinisterialQualSelected && canEdit && manualPendingCount > 0 && (
+        <PendingDraftBanner
+          pendingCount={manualPendingCount}
+          restoredFromStorage={manualRestoredDraft}
+          canPublish={canPublish}
+          busy={saving}
+          onSaveAndPublishNow={() => void handleSaveAndPublishManualNow()}
+          onDiscardDraft={handleDiscardManualDraft}
+        />
+      )}
+      {entryMode === 'manual' && isMinisterialQualSelected && canEdit && qualPendingCount > 0 && (
+        <PendingDraftBanner
+          pendingCount={qualPendingCount}
+          restoredFromStorage={qualRestoredDraft}
+          canPublish={canPublish}
+          busy={qualSaving}
+          onSaveAndPublishNow={() => void handleSaveQualification(canPublish ? 'published' : 'draft')}
+          onDiscardDraft={handleDiscardQualDraft}
+        />
       )}
 
       {/* Non-blocking Advisory Consistency Alert */}
@@ -4622,7 +5101,7 @@ export function GradesTab({
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold ${
-                        exemptAutoState === 'saving' || exemptDirty
+                        exemptAutoState === 'saving' || exemptPendingCount > 0
                           ? 'bg-amber-50 border-amber-200 text-amber-900'
                           : exemptAutoState === 'saved'
                             ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -4631,13 +5110,30 @@ export function GradesTab({
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>
-                        {exemptAutoState === 'saving' || exemptDirty
-                          ? 'جاري الحفظ تلقائياً...'
-                          : exemptAutoState === 'saved'
-                            ? 'تم حفظ المسودة تلقائياً'
-                            : 'حفظ تلقائي للمسودات'}
+                        {exemptAutoState === 'saving'
+                          ? 'جاري الحفظ الجماعي...'
+                          : exemptPendingCount > 0
+                            ? `مسودة محلية (${exemptPendingCount})`
+                            : exemptAutoState === 'saved'
+                              ? 'تم الحفظ في السحابة'
+                              : 'محفوظ محلياً عند التعديل'}
                       </span>
                     </span>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        disabled={exemptSaving || exemptRows.length === 0}
+                        onClick={() => void handleSaveExemptions('draft')}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5 text-[#C59B27]" />
+                        <span>
+                          {exemptPendingCount > 0
+                            ? `حفظ الإعفاء (${exemptPendingCount})`
+                            : 'حفظ الإعفاء'}
+                        </span>
+                      </button>
+                    )}
                     {canPublish && (
                       <ActionMenu
                         label="أوامر اعتماد الإعفاء"
@@ -4663,6 +5159,19 @@ export function GradesTab({
                     )}
                   </div>
                 </div>
+
+                {canEdit && exemptPendingCount > 0 && (
+                  <PendingDraftBanner
+                    pendingCount={exemptPendingCount}
+                    restoredFromStorage={exemptRestoredDraft}
+                    canPublish={canPublish}
+                    busy={exemptSaving}
+                    onSaveAndPublishNow={() =>
+                      void handleSaveExemptions(canPublish ? 'published' : 'draft')
+                    }
+                    onDiscardDraft={handleDiscardExemptDraft}
+                  />
+                )}
 
                 {exemptCalcSummary && (
                   <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -5034,7 +5543,7 @@ export function GradesTab({
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold ${
-                    qualAutoState === 'saving' || qualDirty
+                    qualAutoState === 'saving' || qualPendingCount > 0
                       ? 'bg-amber-50 border-amber-200 text-amber-900'
                       : qualAutoState === 'saved'
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -5043,13 +5552,30 @@ export function GradesTab({
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>
-                    {qualAutoState === 'saving' || qualDirty
-                      ? 'جاري الحفظ تلقائياً...'
-                      : qualAutoState === 'saved'
-                        ? 'تم حفظ المسودة تلقائياً'
-                        : 'حفظ تلقائي للمسودات'}
+                    {qualAutoState === 'saving'
+                      ? 'جاري الحفظ الجماعي...'
+                      : qualPendingCount > 0
+                        ? `مسودة محلية (${qualPendingCount})`
+                        : qualAutoState === 'saved'
+                          ? 'تم الحفظ في السحابة'
+                          : 'محفوظ محلياً عند التعديل'}
                   </span>
                 </span>
+                {canEdit && (
+                  <button
+                    type="button"
+                    disabled={qualSaving || qualRows.length === 0}
+                    onClick={() => void handleSaveQualification('draft')}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5 text-[#C59B27]" />
+                    <span>
+                      {qualPendingCount > 0
+                        ? `حفظ التأهيل (${qualPendingCount})`
+                        : 'حفظ التأهيل'}
+                    </span>
+                  </button>
+                )}
                 {canPublish && (
                   <ActionMenu
                     label="أوامر اعتماد التأهيل الوزاري"
@@ -5075,6 +5601,19 @@ export function GradesTab({
                 )}
               </div>
             </div>
+
+            {canEdit && qualPendingCount > 0 && (
+              <PendingDraftBanner
+                pendingCount={qualPendingCount}
+                restoredFromStorage={qualRestoredDraft}
+                canPublish={canPublish}
+                busy={qualSaving}
+                onSaveAndPublishNow={() =>
+                  void handleSaveQualification(canPublish ? 'published' : 'draft')
+                }
+                onDiscardDraft={handleDiscardQualDraft}
+              />
+            )}
 
             {qualCalcSummary && (
               <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 flex flex-wrap items-center justify-between gap-3">

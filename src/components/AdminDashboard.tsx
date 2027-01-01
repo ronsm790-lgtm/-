@@ -81,7 +81,7 @@ import {
   setupForegroundPushListener,
 } from "../lib/notificationsService.ts";
 import { countUnreadNotifications } from "../lib/notificationRules.ts";
-import { fetchPrivateInquiries } from "../lib/inquiriesService.ts";
+import { subscribeToStaffInquiries } from "../lib/inquiriesService.ts";
 import { listAccountChangeRequests } from "../lib/superAppService.ts";
 import { getStaffAvatarFromFirestore } from "../lib/staffAvatarService.ts";
 import { subscribeToSyncMeta } from "../lib/syncMetaService.ts";
@@ -356,31 +356,23 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			targetKeys: [isTeacher ? `teacher:${admin.username}` : "admin"],
 			onNotifications: setNotifications
 		});
-		const refreshInquiryCount = () => {
-			fetchPrivateInquiries(isTeacher ? {
-				kind: "teacher",
-				role: "teacher",
-				fullName: admin.fullName,
-				username: admin.username
-			} : {
-				kind: "management",
-				role: admin.role === "supervisor" ? "supervisor" : "owner",
-				fullName: admin.fullName,
-				username: admin.username
-			}).then((list) => {
-				setOpenInquiriesCount(list.filter((i) => i.unreadByRecipient || i.unreadForRecipient || i.status === "new").length);
-			}).catch(() => {});
+		const staffInqActor = isTeacher ? {
+			kind: "teacher",
+			role: "teacher",
+			fullName: admin.fullName,
+			username: admin.username
+		} : {
+			kind: "management",
+			role: admin.role === "supervisor" ? "supervisor" : "owner",
+			fullName: admin.fullName,
+			username: admin.username
 		};
-		refreshInquiryCount();
-		let prevInqTs = "";
+		const unsubStaffInq = subscribeToStaffInquiries(staffInqActor, (list) => {
+			setOpenInquiriesCount(list.filter((i) => i.unreadByRecipient || i.unreadForRecipient || i.status === "new").length);
+		});
 		let prevStructTs = "";
 		let prevSettingsTs = "";
 		const unsubMetaInq = subscribeToSyncMeta((meta) => {
-			const nextInqTs = meta.sections?.inquiries || "";
-			if (nextInqTs && nextInqTs !== prevInqTs) {
-				if (prevInqTs) refreshInquiryCount();
-				prevInqTs = nextInqTs;
-			}
 			const nextStructTs = meta.sections?.structure || "";
 			const nextSettingsTs = meta.sections?.settings || "";
 			if ((nextStructTs && prevStructTs && nextStructTs !== prevStructTs) || (nextSettingsTs && prevSettingsTs && nextSettingsTs !== prevSettingsTs)) {
@@ -389,13 +381,12 @@ function AdminDashboardInner({ admin, settings, onAdminUpdated, onSettingsUpdate
 			if (nextStructTs) prevStructTs = nextStructTs;
 			if (nextSettingsTs) prevSettingsTs = nextSettingsTs;
 		});
-		window.addEventListener("almuntadhar_private_inquiries_changed", refreshInquiryCount);
 		return () => {
 			unsubWeekly();
 			unsubExams();
 			unsubNotifs();
+			unsubStaffInq();
 			unsubMetaInq();
-			window.removeEventListener("almuntadhar_private_inquiries_changed", refreshInquiryCount);
 		};
 	}, [
 		admin.fullName,

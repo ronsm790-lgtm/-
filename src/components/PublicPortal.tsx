@@ -39,7 +39,10 @@ import {
   fetchAttendanceForStudentFromFirestore,
   fetchGradesForStudentFromFirestore,
   getStudentFromFirestore,
+  subscribeToStudentAttendance,
+  subscribeToStudentPublishedGrades,
 } from '../lib/firestoreService.ts';
+import { areValuesStructurallyEqual } from '../lib/realtimeListenerManager.ts';
 import { loadSchoolStructure } from '../lib/firestoreStore.ts';
 import { formatFirebaseAuthErrorArabic } from '../lib/pwaAuthRules.ts';
 import {
@@ -1203,12 +1206,21 @@ export function PublicPortal({
     await clearAllLocalRoleCaches();
   };
 
+  const reportRef = useRef(report);
+  reportRef.current = report;
+  const allReportRef = useRef(allReport);
+  allReportRef.current = allReport;
+  const attendanceReportRef = useRef(attendanceReport);
+  attendanceReportRef.current = attendanceReport;
+  const objectionNoticesRef = useRef(objectionNotices);
+  objectionNoticesRef.current = objectionNotices;
+
   const silentRefreshActiveInquiry = useCallback(async () => {
     const code = inquiryCode.trim();
     if (!code) return;
 
     try {
-      if (attendanceReport) {
+      if (attendanceReportRef.current || inquiryMode === 'attendance') {
         const data = await apiFetch<{
           report: PublicAttendanceReport;
           yearId?: number;
@@ -1219,11 +1231,15 @@ export function PublicPortal({
             ...(selectedYearId ? { yearId: selectedYearId } : {}),
           }),
         });
-        setAttendanceReport(data.report);
-        setResultYearId(data.yearId ?? selectedYearId ?? null);
-        setSyncNotice('تمت مزامنة أحدث تحديثات الغيابات والإنذارات تلقائياً.');
-      } else if (report || allReport) {
-        const isAll = allReport !== null || selectedValue === 'all';
+        const changed = !areValuesStructurallyEqual(attendanceReportRef.current, data.report);
+        if (changed) {
+          setAttendanceReport(data.report);
+          setResultYearId(data.yearId ?? selectedYearId ?? null);
+          saveOfflineStudentAttendance(code, data.yearId ?? selectedYearId, data.report);
+          setSyncNotice('تمت مزامنة أحدث تحديثات الغيابات والإنذارات تلقائياً.');
+        }
+      } else if (reportRef.current || allReportRef.current || parentSessionActive) {
+        const isAll = allReportRef.current !== null || selectedValue === 'all';
         const usePublishSlug =
           !isAll && activeLink && String(activeLink.examId) === selectedValue
             ? activeLink.slug
@@ -1244,30 +1260,93 @@ export function PublicPortal({
             ...(usePublishSlug ? { publishSlug: usePublishSlug } : {}),
           }),
         });
-        setObjectionNotices(data.objectionNotices || []);
+        let changed = false;
+        const nextNotices = data.objectionNotices || [];
+        if (!areValuesStructurallyEqual(objectionNoticesRef.current, nextNotices)) {
+          setObjectionNotices(nextNotices);
+          changed = true;
+        }
         setResultYearId(data.yearId ?? selectedYearId ?? null);
         if (data.mode === 'all' && data.allReport) {
-          setAllReport(data.allReport);
-          setReport(null);
+          if (!areValuesStructurallyEqual(allReportRef.current, data.allReport)) {
+            setAllReport(data.allReport);
+            changed = true;
+          }
+          if (reportRef.current !== null) setReport(null);
+          saveOfflineStudentResults(code, data.yearId ?? selectedYearId, 'all', data);
         } else if (data.report) {
-          setReport(data.report);
-          setAllReport(null);
+          if (!areValuesStructurallyEqual(reportRef.current, data.report)) {
+            setReport(data.report);
+            changed = true;
+          }
+          if (allReportRef.current !== null) setAllReport(null);
           setReportExamId(data.examId ?? (isAll ? null : Number(selectedValue)));
+          saveOfflineStudentResults(
+            code,
+            data.yearId ?? selectedYearId,
+            isAll ? 'all' : String(selectedValue),
+            data
+          );
         }
-        setSyncNotice('تمت مزامنة أحدث تحديثات النتائج والدرجات تلقائياً.');
+        if (changed) {
+          setSyncNotice('تمت مزامنة أحدث تحديثات النتائج والدرجات تلقائياً.');
+        }
       }
     } catch {
       // If all published grades were withdrawn, reload inquiry normally to show empty notice
-      if (report || allReport) {
+      if (reportRef.current || allReportRef.current) {
         setReport(null);
         setAllReport(null);
         setError('تم سحب أو تعديل النتائج المنشورة مؤخراً من قبل الإدارة.');
       }
     }
-  }, [activeLink, allReport, attendanceReport, inquiryCode, report, selectedValue, selectedYearId]);
+  }, [activeLink, inquiryCode, inquiryMode, parentSessionActive, selectedValue, selectedYearId]);
 
   const silentRefreshRef = useRef(silentRefreshActiveInquiry);
   silentRefreshRef.current = silentRefreshActiveInquiry;
+
+  // Direct Firestore real-time listeners for active parent inquiry (grades or attendance)
+  useEffect(() => {
+    const code = normalizeCompactId(inquiryCode);
+    if (!parentSessionActive || !code) return;
+    const activeYear = resultYearId ?? selectedYearId ?? null;
+
+    let seenInitialGrades = false;
+    let seenInitialAttendance = false;
+
+    const unsubGrades =
+      inquiryMode === 'grades'
+        ? subscribeToStudentPublishedGrades(code, activeYear, () => {
+            if (!seenInitialGrades) {
+              seenInitialGrades = true;
+              if (!reportRef.current && !allReportRef.current) {
+                void silentRefreshRef.current();
+              }
+              return;
+            }
+            void silentRefreshRef.current();
+          })
+        : () => {};
+
+    const unsubAtt =
+      inquiryMode === 'attendance'
+        ? subscribeToStudentAttendance(code, activeYear, () => {
+            if (!seenInitialAttendance) {
+              seenInitialAttendance = true;
+              if (!attendanceReportRef.current) {
+                void silentRefreshRef.current();
+              }
+              return;
+            }
+            void silentRefreshRef.current();
+          })
+        : () => {};
+
+    return () => {
+      unsubGrades();
+      unsubAtt();
+    };
+  }, [inquiryCode, inquiryMode, parentSessionActive, resultYearId, selectedYearId]);
 
   const handleIncomingSyncSignal = useCallback(
     (signal: Pick<SyncEvent, 'academicYearId' | 'category' | 'action' | 'isPublished' | 'examId'>) => {

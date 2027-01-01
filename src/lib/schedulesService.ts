@@ -3,6 +3,9 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
+  onSnapshot,
+  orderBy,
   query,
   setDoc,
   where,
@@ -26,11 +29,12 @@ import {
   hasAnyStoredRoleSession,
   setLocalKv,
 } from './localDbCache.ts';
+import { bumpSyncMetaSection } from './syncMetaService.ts';
 import {
-  bumpSyncMetaSection,
-  subscribeToSyncMeta,
-  syncCollectionWithDelta,
-} from './syncMetaService.ts';
+  areValuesStructurallyEqual,
+  executeOptimisticMutation,
+  realtimeListeners,
+} from './realtimeListenerManager.ts';
 import { buildScheduleNotificationDraft } from './notificationRules.ts';
 import { emitAppNotification } from './notificationsService.ts';
 import {
@@ -139,15 +143,40 @@ export function buildWeeklySlotId(params: {
   return `wk_y${params.academicYearId}_c${params.classId}_s${params.sectionId ?? 'all'}_${params.dayOfWeek}_p${params.periodNumber}`;
 }
 
+export interface ScheduleSubscriptionOptions {
+  yearId?: number | null;
+  activeOnly?: boolean;
+}
+
 export function subscribeToWeeklySchedules(
-  onData: (items: WeeklyScheduleEntry[]) => void
+  onData: (items: WeeklyScheduleEntry[]) => void,
+  options?: ScheduleSubscriptionOptions
 ): Unsubscribe {
   let disposed = false;
+  let lastEmitted: WeeklyScheduleEntry[] | null = null;
+  const scopedYearId = typeof options?.yearId === 'number' && options.yearId > 0 ? options.yearId : null;
+
+  const filterForConsumer = (items: WeeklyScheduleEntry[]) => {
+    const deleted = readDeletedIds(DELETED_WEEKLY_KEY);
+    return sortWeeklyScheduleEntries(
+      items.filter((it) => {
+        if (deleted.has(it.id)) return false;
+        if (scopedYearId && it.academicYearId !== scopedYearId) return false;
+        return true;
+      })
+    );
+  };
+
+  const deliverIfChanged = (items: WeeklyScheduleEntry[]) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, items)) return;
+    lastEmitted = items;
+    onData(items);
+  };
 
   const emitLocal = () => {
     const localItems = loadOfflineWeeklySchedules() ?? [];
-    const deleted = readDeletedIds(DELETED_WEEKLY_KEY);
-    onData(sortWeeklyScheduleEntries(localItems.filter((it) => !deleted.has(it.id))));
+    deliverIfChanged(filterForConsumer(localItems));
   };
 
   emitLocal();
@@ -156,43 +185,56 @@ export function subscribeToWeeklySchedules(
     window.addEventListener(WEEKLY_EVENT, onLocal);
   }
 
-  let syncing = false;
-  const runSync = async () => {
-    if (disposed || syncing || isClientOffline()) return;
-    const user = await waitForFirebaseAuthUser(2000);
-    if (disposed || !user) return;
-    const epoch = getLocalCacheEpoch();
-    syncing = true;
-    try {
-      const list = await syncCollectionWithDelta<WeeklyScheduleEntry>({
-        section: 'schedules',
-        bucketKey: 'weekly_schedules',
-        collectionName: 'weekly_schedules',
-        scopeSuffix: 'weekly_schedules',
-        getId: (docId, data) => String(data.id || docId),
-        itemId: (it) => it.id,
-        normalize: (_docId, data) => data as unknown as WeeklyScheduleEntry,
-        sortFn: (a, b) => sortWeeklyScheduleEntries([a, b])[0].id === a.id ? -1 : 1,
-      });
-      if (!disposed && epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
-        const deleted = readDeletedIds(DELETED_WEEKLY_KEY);
-        const filtered = sortWeeklyScheduleEntries(list.filter((it) => !deleted.has(it.id)));
-        saveOfflineWeeklySchedules(filtered);
-        onData(filtered);
-      }
-    } catch {
-      // keep local cache
-    } finally {
-      syncing = false;
-    }
-  };
+  const channelKey = scopedYearId
+    ? `schedules:weekly:y${scopedYearId}`
+    : 'schedules:weekly:all';
 
-  void runSync();
-  const unsubAuth = onAuthStateChanged(auth, (u) => {
-    if (u && !disposed) void runSync();
-  });
-  const unsubMeta = subscribeToSyncMeta(() => {
-    void runSync();
+  const unsubLive = realtimeListeners.subscribe<WeeklyScheduleEntry[]>({
+    key: channelKey,
+    enabled: !isClientOffline(),
+    attach: ({ onData: pushRemote, onError }) => {
+      const q = scopedYearId
+        ? query(
+            collection(db, 'weekly_schedules'),
+            where('academicYearId', '==', scopedYearId),
+            limit(400)
+          )
+        : query(collection(db, 'weekly_schedules'), limit(400));
+      return onSnapshot(
+        q,
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const items: WeeklyScheduleEntry[] = [];
+          snap.forEach((d) => {
+            items.push(d.data() as WeeklyScheduleEntry);
+          });
+          pushRemote(items);
+        },
+        (err) => onError(err)
+      );
+    },
+    onData: (remoteItems) => {
+      if (disposed) return;
+      const epoch = getLocalCacheEpoch();
+      const deleted = readDeletedIds(DELETED_WEEKLY_KEY);
+      const cleanRemote = remoteItems.filter((it) => !deleted.has(it.id));
+      if (epoch === getLocalCacheEpoch()) {
+        if (scopedYearId) {
+          const existingOtherYears = (loadOfflineWeeklySchedules() ?? []).filter(
+            (it) => it.academicYearId !== scopedYearId && !deleted.has(it.id)
+          );
+          saveOfflineWeeklySchedules(
+            sortWeeklyScheduleEntries([...existingOtherYears, ...cleanRemote])
+          );
+        } else {
+          saveOfflineWeeklySchedules(sortWeeklyScheduleEntries(cleanRemote));
+        }
+      }
+      deliverIfChanged(filterForConsumer(cleanRemote));
+    },
+    onError: () => {
+      // keep cached schedules cleanly
+    },
   });
 
   return () => {
@@ -200,20 +242,41 @@ export function subscribeToWeeklySchedules(
     if (typeof window !== 'undefined') {
       window.removeEventListener(WEEKLY_EVENT, onLocal);
     }
-    unsubAuth();
-    unsubMeta();
+    unsubLive();
   };
 }
 
 export function subscribeToExamSchedules(
-  onData: (items: ExamScheduleEntry[]) => void
+  onData: (items: ExamScheduleEntry[]) => void,
+  options?: ScheduleSubscriptionOptions
 ): Unsubscribe {
   let disposed = false;
+  let lastEmitted: ExamScheduleEntry[] | null = null;
+  const scopedYearId = typeof options?.yearId === 'number' && options.yearId > 0 ? options.yearId : null;
+  const activeOnly = Boolean(options?.activeOnly);
+
+  const filterForConsumer = (items: ExamScheduleEntry[]) => {
+    const deleted = readDeletedIds(DELETED_EXAMS_KEY);
+    return sortExamScheduleEntries(
+      items.filter((it) => {
+        if (deleted.has(it.id)) return false;
+        if (scopedYearId && it.academicYearId !== scopedYearId) return false;
+        if (activeOnly && it.isArchived) return false;
+        return true;
+      })
+    );
+  };
+
+  const deliverIfChanged = (items: ExamScheduleEntry[]) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, items)) return;
+    lastEmitted = items;
+    onData(items);
+  };
 
   const emitLocal = () => {
     const localItems = loadOfflineExamSchedules() ?? [];
-    const deleted = readDeletedIds(DELETED_EXAMS_KEY);
-    onData(sortExamScheduleEntries(localItems.filter((it) => !deleted.has(it.id))));
+    deliverIfChanged(filterForConsumer(localItems));
   };
 
   emitLocal();
@@ -222,43 +285,67 @@ export function subscribeToExamSchedules(
     window.addEventListener(EXAMS_EVENT, onLocal);
   }
 
-  let syncing = false;
-  const runSync = async () => {
-    if (disposed || syncing || isClientOffline()) return;
-    const user = await waitForFirebaseAuthUser(2000);
-    if (disposed || !user) return;
-    const epoch = getLocalCacheEpoch();
-    syncing = true;
-    try {
-      const list = await syncCollectionWithDelta<ExamScheduleEntry>({
-        section: 'schedules',
-        bucketKey: 'exam_schedules',
-        collectionName: 'exam_schedules',
-        scopeSuffix: 'exam_schedules',
-        getId: (docId, data) => String(data.id || docId),
-        itemId: (it) => it.id,
-        normalize: (_docId, data) => data as unknown as ExamScheduleEntry,
-        sortFn: (a, b) => (a.examDate || '').localeCompare(b.examDate || ''),
-      });
-      if (!disposed && epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
-        const deleted = readDeletedIds(DELETED_EXAMS_KEY);
-        const filtered = sortExamScheduleEntries(list.filter((it) => !deleted.has(it.id)));
-        saveOfflineExamSchedules(filtered);
-        onData(filtered);
-      }
-    } catch {
-      // keep local cache
-    } finally {
-      syncing = false;
-    }
-  };
+  const channelKey = scopedYearId
+    ? `schedules:exams:y${scopedYearId}`
+    : activeOnly
+      ? 'schedules:exams:active'
+      : 'schedules:exams:all';
 
-  void runSync();
-  const unsubAuth = onAuthStateChanged(auth, (u) => {
-    if (u && !disposed) void runSync();
-  });
-  const unsubMeta = subscribeToSyncMeta(() => {
-    void runSync();
+  const unsubLive = realtimeListeners.subscribe<ExamScheduleEntry[]>({
+    key: channelKey,
+    enabled: !isClientOffline(),
+    attach: ({ onData: pushRemote, onError }) => {
+      const q = scopedYearId
+        ? query(
+            collection(db, 'exam_schedules'),
+            where('academicYearId', '==', scopedYearId),
+            limit(400)
+          )
+        : activeOnly
+          ? query(
+              collection(db, 'exam_schedules'),
+              where('isArchived', '==', false),
+              limit(300)
+            )
+          : query(collection(db, 'exam_schedules'), limit(400));
+      return onSnapshot(
+        q,
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const items: ExamScheduleEntry[] = [];
+          snap.forEach((d) => {
+            items.push(d.data() as ExamScheduleEntry);
+          });
+          pushRemote(items);
+        },
+        (err) => onError(err)
+      );
+    },
+    onData: (remoteItems) => {
+      if (disposed) return;
+      const epoch = getLocalCacheEpoch();
+      const deleted = readDeletedIds(DELETED_EXAMS_KEY);
+      const cleanRemote = remoteItems.filter((it) => !deleted.has(it.id));
+      if (epoch === getLocalCacheEpoch()) {
+        if (scopedYearId) {
+          const existingOther = (loadOfflineExamSchedules() ?? []).filter(
+            (it) => it.academicYearId !== scopedYearId && !deleted.has(it.id)
+          );
+          saveOfflineExamSchedules(sortExamScheduleEntries([...existingOther, ...cleanRemote]));
+        } else if (activeOnly) {
+          const existingArchived = (loadOfflineExamSchedules() ?? []).filter(
+            (it) => Boolean(it.isArchived) && !deleted.has(it.id)
+          );
+          saveOfflineExamSchedules(sortExamScheduleEntries([...existingArchived, ...cleanRemote]));
+        } else {
+          saveOfflineExamSchedules(sortExamScheduleEntries(cleanRemote));
+        }
+      }
+      deliverIfChanged(filterForConsumer(cleanRemote));
+    },
+    onError: () => {
+      // keep local cache on error
+    },
   });
 
   return () => {
@@ -266,8 +353,7 @@ export function subscribeToExamSchedules(
     if (typeof window !== 'undefined') {
       window.removeEventListener(EXAMS_EVENT, onLocal);
     }
-    unsubAuth();
-    unsubMeta();
+    unsubLive();
   };
 }
 
@@ -275,13 +361,22 @@ export function subscribeToScheduleRevisions(
   onData: (items: ScheduleRevisionLog[]) => void
 ): Unsubscribe {
   let disposed = false;
+  let lastEmitted: ScheduleRevisionLog[] | null = null;
+  let unsubLive: Unsubscribe | null = null;
+
+  const deliverIfChanged = (items: ScheduleRevisionLog[]) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, items)) return;
+    lastEmitted = items;
+    onData(items);
+  };
 
   const emitLocal = () => {
     const localItems = loadOfflineScheduleRevisions() ?? [];
     const sorted = [...localItems].sort((a, b) =>
       (b.createdAt || '').localeCompare(a.createdAt || '')
     );
-    onData(sorted);
+    deliverIfChanged(sorted);
   };
 
   emitLocal();
@@ -290,43 +385,50 @@ export function subscribeToScheduleRevisions(
     window.addEventListener(REVISIONS_EVENT, onLocal);
   }
 
-  let syncing = false;
-  const runSync = async () => {
-    if (disposed || syncing || isClientOffline()) return;
-    const user = await waitForFirebaseAuthUser(2000);
-    if (disposed || !user) return;
-    const epoch = getLocalCacheEpoch();
-    syncing = true;
-    try {
-      const list = await syncCollectionWithDelta<ScheduleRevisionLog>({
-        section: 'schedules',
-        bucketKey: 'schedule_revisions',
-        collectionName: 'schedule_revisions',
-        scopeSuffix: 'schedule_revisions',
-        buildDeltaQuery: (cursor) =>
-          query(collection(db, 'schedule_revisions'), where('createdAt', '>', cursor)),
-        getId: (docId, data) => String(data.id || docId),
-        itemId: (it) => it.id,
-        normalize: (_docId, data) => data as unknown as ScheduleRevisionLog,
-        sortFn: (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
-      });
-      if (!disposed && epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
-        saveOfflineScheduleRevisions(list);
-        onData(list);
-      }
-    } catch {
-      // keep local cache
-    } finally {
-      syncing = false;
+  const syncLiveAttachment = (hasUser: boolean) => {
+    if (disposed) return;
+    if (!hasUser || isClientOffline()) {
+      unsubLive?.();
+      unsubLive = null;
+      return;
     }
+    if (unsubLive) return;
+    unsubLive = realtimeListeners.subscribe<ScheduleRevisionLog[]>({
+      key: 'schedules:revisions:100',
+      attach: ({ onData: pushRemote, onError }) =>
+        onSnapshot(
+          query(
+            collection(db, 'schedule_revisions'),
+            orderBy('createdAt', 'desc'),
+            limit(100)
+          ),
+          (snap) => {
+            if (snap.metadata.fromCache && snap.empty) return;
+            const list: ScheduleRevisionLog[] = [];
+            snap.forEach((d) => {
+              list.push(d.data() as ScheduleRevisionLog);
+            });
+            list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+            pushRemote(list);
+          },
+          (err) => onError(err)
+        ),
+      onData: (list) => {
+        if (disposed) return;
+        if (hasAnyStoredRoleSession()) {
+          saveOfflineScheduleRevisions(list);
+        }
+        deliverIfChanged(list);
+      },
+      onError: () => {
+        // non-blocking fallback for non-admin sessions
+      },
+    });
   };
 
-  void runSync();
+  syncLiveAttachment(Boolean(auth.currentUser));
   const unsubAuth = onAuthStateChanged(auth, (u) => {
-    if (u && !disposed) void runSync();
-  });
-  const unsubMeta = subscribeToSyncMeta(() => {
-    void runSync();
+    syncLiveAttachment(Boolean(u));
   });
 
   return () => {
@@ -335,7 +437,8 @@ export function subscribeToScheduleRevisions(
       window.removeEventListener(REVISIONS_EVENT, onLocal);
     }
     unsubAuth();
-    unsubMeta();
+    unsubLive?.();
+    unsubLive = null;
   };
 }
 
@@ -415,25 +518,38 @@ export async function upsertWeeklyScheduleSlot(params: {
   };
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حفظ الحصة الأسبوعية');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      const clean = sanitizeForFirestore(prepareWeeklyScheduleForFirestore(saved));
-      await firestoreCommitOfflineSafe(setDoc(doc(db, 'weekly_schedules', id), clean, { merge: true }));
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
+  await executeOptimisticMutation({
+    snapshotPrev: () => ({
+      items: loadOfflineWeeklySchedules() ?? [],
+      wasDeleted: readDeletedIds(DELETED_WEEKLY_KEY).has(id),
+    }),
+    applyOptimistic: () => {
+      removeDeletedId(DELETED_WEEKLY_KEY, id);
+      const existing = loadOfflineWeeklySchedules() ?? [];
+      saveOfflineWeeklySchedules(existing.filter((w) => w.id !== id).concat(saved));
+      dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        const clean = sanitizeForFirestore(prepareWeeklyScheduleForFirestore(saved));
+        await firestoreCommitOfflineSafe(setDoc(doc(db, 'weekly_schedules', id), clean, { merge: true }));
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, `weekly_schedules/${id}`);
+        }
       }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `weekly_schedules/${id}`);
-      }
-    }
-  }
-
-  removeDeletedId(DELETED_WEEKLY_KEY, id);
-  const existing = loadOfflineWeeklySchedules() ?? [];
-  const next = existing.filter((w) => w.id !== id).concat(saved);
-  saveOfflineWeeklySchedules(next);
-  dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    rollback: (prev) => {
+      if (prev.wasDeleted) addDeletedId(DELETED_WEEKLY_KEY, id);
+      saveOfflineWeeklySchedules(prev.items);
+      dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const dayLabel = DAY_OF_WEEK_LABELS[saved.dayOfWeek];
   const scopeText = `${saved.className}${saved.sectionName ? ` - شعبة ${saved.sectionName}` : ' - كل الشعب'}`;
@@ -541,26 +657,36 @@ export async function publishWeeklyScheduleForScope(params: {
   );
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('نشر الجدول الأسبوعي');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      const batch = writeBatch(db);
-      for (const item of matchingUpdated) {
-        const clean = sanitizeForFirestore(prepareWeeklyScheduleForFirestore(item));
-        batch.set(doc(db, 'weekly_schedules', item.id), clean, { merge: true });
+  await executeOptimisticMutation({
+    snapshotPrev: () => existing,
+    applyOptimistic: () => {
+      saveOfflineWeeklySchedules(updatedList);
+      dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        const batch = writeBatch(db);
+        for (const item of matchingUpdated) {
+          const clean = sanitizeForFirestore(prepareWeeklyScheduleForFirestore(item));
+          batch.set(doc(db, 'weekly_schedules', item.id), clean, { merge: true });
+        }
+        await firestoreCommitOfflineSafe(batch.commit());
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, `weekly_schedules/scope_c${params.classId}`);
+        }
       }
-      await firestoreCommitOfflineSafe(batch.commit());
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
-      }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `weekly_schedules/scope_c${params.classId}`);
-      }
-    }
-  }
-
-  saveOfflineWeeklySchedules(updatedList);
-  dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    rollback: (prev) => {
+      saveOfflineWeeklySchedules(prev);
+      dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const scopeText = `${params.className}${params.sectionName ? ` - شعبة ${params.sectionName}` : ' - كل الشعب'}`;
   await appendScheduleRevision({
@@ -609,23 +735,34 @@ export async function deleteWeeklyScheduleSlot(params: {
   notifyStudents?: boolean;
 }): Promise<void> {
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حذف الحصة الأسبوعية');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'weekly_schedules', params.slot.id)));
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules', [params.slot.id]);
+  await executeOptimisticMutation({
+    snapshotPrev: () => loadOfflineWeeklySchedules() ?? [],
+    applyOptimistic: () => {
+      addDeletedId(DELETED_WEEKLY_KEY, params.slot.id);
+      const existing = loadOfflineWeeklySchedules() ?? [];
+      saveOfflineWeeklySchedules(existing.filter((w) => w.id !== params.slot.id));
+      dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'weekly_schedules', params.slot.id)));
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules', [params.slot.id]).catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.DELETE, `weekly_schedules/${params.slot.id}`);
+        }
       }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.DELETE, `weekly_schedules/${params.slot.id}`);
-      }
-    }
-  }
-
-  addDeletedId(DELETED_WEEKLY_KEY, params.slot.id);
-  const existing = loadOfflineWeeklySchedules() ?? [];
-  saveOfflineWeeklySchedules(existing.filter((w) => w.id !== params.slot.id));
-  dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    rollback: (prev) => {
+      removeDeletedId(DELETED_WEEKLY_KEY, params.slot.id);
+      saveOfflineWeeklySchedules(prev);
+      dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const dayLabel = DAY_OF_WEEK_LABELS[params.slot.dayOfWeek];
   await appendScheduleRevision({
@@ -709,25 +846,38 @@ export async function upsertExamScheduleEntry(params: {
   };
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حفظ موعد الامتحان');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(saved));
-      await firestoreCommitOfflineSafe(setDoc(doc(db, 'exam_schedules', id), clean, { merge: true }));
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
+  await executeOptimisticMutation({
+    snapshotPrev: () => ({
+      items: loadOfflineExamSchedules() ?? [],
+      wasDeleted: readDeletedIds(DELETED_EXAMS_KEY).has(id),
+    }),
+    applyOptimistic: () => {
+      removeDeletedId(DELETED_EXAMS_KEY, id);
+      const existing = loadOfflineExamSchedules() ?? [];
+      saveOfflineExamSchedules(existing.filter((e) => e.id !== id).concat(saved));
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(saved));
+        await firestoreCommitOfflineSafe(setDoc(doc(db, 'exam_schedules', id), clean, { merge: true }));
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, `exam_schedules/${id}`);
+        }
       }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `exam_schedules/${id}`);
-      }
-    }
-  }
-
-  removeDeletedId(DELETED_EXAMS_KEY, id);
-  const existing = loadOfflineExamSchedules() ?? [];
-  const next = existing.filter((e) => e.id !== id).concat(saved);
-  saveOfflineExamSchedules(next);
-  dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    rollback: (prev) => {
+      if (prev.wasDeleted) addDeletedId(DELETED_EXAMS_KEY, id);
+      saveOfflineExamSchedules(prev.items);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const scopeText = `${saved.className}${saved.sectionName ? ` - شعبة ${saved.sectionName}` : ' - كل الشعب'}`;
   const revAction: ScheduleRevisionAction = params.isEdit
@@ -804,25 +954,35 @@ export async function postponeOrCancelExamSchedule(params: {
   };
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('تحديث حالة الامتحان');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(updated));
-      await firestoreCommitOfflineSafe(
-        setDoc(doc(db, 'exam_schedules', updated.id), clean, { merge: true })
-      );
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
+  await executeOptimisticMutation({
+    snapshotPrev: () => loadOfflineExamSchedules() ?? [],
+    applyOptimistic: () => {
+      const existing = loadOfflineExamSchedules() ?? [];
+      saveOfflineExamSchedules(existing.map((e) => (e.id === updated.id ? updated : e)));
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(updated));
+        await firestoreCommitOfflineSafe(
+          setDoc(doc(db, 'exam_schedules', updated.id), clean, { merge: true })
+        );
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, `exam_schedules/${updated.id}`);
+        }
       }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `exam_schedules/${updated.id}`);
-      }
-    }
-  }
-
-  const existing = loadOfflineExamSchedules() ?? [];
-  saveOfflineExamSchedules(existing.map((e) => (e.id === updated.id ? updated : e)));
-  dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    rollback: (prev) => {
+      saveOfflineExamSchedules(prev);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const scopeText = `${updated.className}${updated.sectionName ? ` - شعبة ${updated.sectionName}` : ' - كل الشعب'}`;
   await appendScheduleRevision({
@@ -886,25 +1046,35 @@ export async function toggleExamSchedulePublish(params: {
   };
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('تغيير حالة نشر الامتحان');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(updated));
-      await firestoreCommitOfflineSafe(
-        setDoc(doc(db, 'exam_schedules', updated.id), clean, { merge: true })
-      );
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
+  await executeOptimisticMutation({
+    snapshotPrev: () => loadOfflineExamSchedules() ?? [],
+    applyOptimistic: () => {
+      const existing = loadOfflineExamSchedules() ?? [];
+      saveOfflineExamSchedules(existing.map((e) => (e.id === updated.id ? updated : e)));
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(updated));
+        await firestoreCommitOfflineSafe(
+          setDoc(doc(db, 'exam_schedules', updated.id), clean, { merge: true })
+        );
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, `exam_schedules/${updated.id}`);
+        }
       }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `exam_schedules/${updated.id}`);
-      }
-    }
-  }
-
-  const existing = loadOfflineExamSchedules() ?? [];
-  saveOfflineExamSchedules(existing.map((e) => (e.id === updated.id ? updated : e)));
-  dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    rollback: (prev) => {
+      saveOfflineExamSchedules(prev);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   await appendScheduleRevision({
     academicYearId: updated.academicYearId,
@@ -953,23 +1123,34 @@ export async function deleteExamScheduleEntry(params: {
   notifyStudents?: boolean;
 }): Promise<void> {
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حذف موعد الامتحان');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'exam_schedules', params.entry.id)));
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules', [params.entry.id]);
+  await executeOptimisticMutation({
+    snapshotPrev: () => loadOfflineExamSchedules() ?? [],
+    applyOptimistic: () => {
+      addDeletedId(DELETED_EXAMS_KEY, params.entry.id);
+      const existing = loadOfflineExamSchedules() ?? [];
+      saveOfflineExamSchedules(existing.filter((e) => e.id !== params.entry.id));
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        await firestoreCommitOfflineSafe(deleteDoc(doc(db, 'exam_schedules', params.entry.id)));
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules', [params.entry.id]).catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.DELETE, `exam_schedules/${params.entry.id}`);
+        }
       }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.DELETE, `exam_schedules/${params.entry.id}`);
-      }
-    }
-  }
-
-  addDeletedId(DELETED_EXAMS_KEY, params.entry.id);
-  const existing = loadOfflineExamSchedules() ?? [];
-  saveOfflineExamSchedules(existing.filter((e) => e.id !== params.entry.id));
-  dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    rollback: (prev) => {
+      removeDeletedId(DELETED_EXAMS_KEY, params.entry.id);
+      saveOfflineExamSchedules(prev);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   await appendScheduleRevision({
     academicYearId: params.entry.academicYearId,
@@ -1005,9 +1186,18 @@ export function subscribeToWeeklyScheduleConfigs(
   onData: (items: WeeklyScheduleConfig[]) => void
 ): Unsubscribe {
   let disposed = false;
+  let lastEmitted: WeeklyScheduleConfig[] | null = null;
+  let unsubLive: Unsubscribe | null = null;
+
+  const deliverIfChanged = (items: WeeklyScheduleConfig[]) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, items)) return;
+    lastEmitted = items;
+    onData(items);
+  };
 
   const emitLocal = () => {
-    onData(loadOfflineWeeklyScheduleConfigs() ?? []);
+    deliverIfChanged(loadOfflineWeeklyScheduleConfigs() ?? []);
   };
 
   emitLocal();
@@ -1016,40 +1206,45 @@ export function subscribeToWeeklyScheduleConfigs(
     window.addEventListener(WEEKLY_CONFIGS_EVENT, onLocal);
   }
 
-  let syncing = false;
-  const runSync = async () => {
-    if (disposed || syncing || isClientOffline()) return;
-    const user = await waitForFirebaseAuthUser(2000);
-    if (disposed || !user) return;
-    const epoch = getLocalCacheEpoch();
-    syncing = true;
-    try {
-      const list = await syncCollectionWithDelta<WeeklyScheduleConfig>({
-        section: 'schedules',
-        bucketKey: 'weekly_schedule_configs',
-        collectionName: 'weekly_schedule_configs',
-        scopeSuffix: 'weekly_schedule_configs',
-        getId: (docId, data) => String(data.id || docId),
-        itemId: (it) => it.id,
-        normalize: (_docId, data) => data as unknown as WeeklyScheduleConfig,
-      });
-      if (!disposed && epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
-        saveOfflineWeeklyScheduleConfigs(list);
-        onData(list);
-      }
-    } catch {
-      // keep local cache
-    } finally {
-      syncing = false;
+  const syncLiveAttachment = (hasUser: boolean) => {
+    if (disposed) return;
+    if (!hasUser || isClientOffline()) {
+      unsubLive?.();
+      unsubLive = null;
+      return;
     }
+    if (unsubLive) return;
+    unsubLive = realtimeListeners.subscribe<WeeklyScheduleConfig[]>({
+      key: 'schedules:weekly_configs',
+      attach: ({ onData: pushRemote, onError }) =>
+        onSnapshot(
+          query(collection(db, 'weekly_schedule_configs'), limit(150)),
+          (snap) => {
+            if (snap.metadata.fromCache && snap.empty) return;
+            const list: WeeklyScheduleConfig[] = [];
+            snap.forEach((d) => {
+              list.push(d.data() as WeeklyScheduleConfig);
+            });
+            pushRemote(list);
+          },
+          (err) => onError(err)
+        ),
+      onData: (list) => {
+        if (disposed) return;
+        if (hasAnyStoredRoleSession()) {
+          saveOfflineWeeklyScheduleConfigs(list);
+        }
+        deliverIfChanged(list);
+      },
+      onError: () => {
+        // keep cached configs
+      },
+    });
   };
 
-  void runSync();
+  syncLiveAttachment(Boolean(auth.currentUser));
   const unsubAuth = onAuthStateChanged(auth, (u) => {
-    if (u && !disposed) void runSync();
-  });
-  const unsubMeta = subscribeToSyncMeta(() => {
-    void runSync();
+    syncLiveAttachment(Boolean(u));
   });
 
   return () => {
@@ -1058,7 +1253,8 @@ export function subscribeToWeeklyScheduleConfigs(
       window.removeEventListener(WEEKLY_CONFIGS_EVENT, onLocal);
     }
     unsubAuth();
-    unsubMeta();
+    unsubLive?.();
+    unsubLive = null;
   };
 }
 
@@ -1203,35 +1399,50 @@ export async function saveWeeklyScheduleBatch(params: {
   });
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حفظ دفعة الحصص الأسبوعية');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      for (let i = 0; i < savedItems.length; i += 400) {
-        const chunk = savedItems.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const item of chunk) {
-          const clean = sanitizeForFirestore(prepareWeeklyScheduleForFirestore(item));
-          batch.set(doc(db, 'weekly_schedules', item.id), clean, { merge: true });
+  await executeOptimisticMutation({
+    snapshotPrev: () => ({
+      items: loadOfflineWeeklySchedules() ?? [],
+      deletedBefore: readDeletedIds(DELETED_WEEKLY_KEY),
+    }),
+    applyOptimistic: () => {
+      for (const item of savedItems) {
+        removeDeletedId(DELETED_WEEKLY_KEY, item.id);
+      }
+      const savedById = new Map(savedItems.map((s) => [s.id, s]));
+      const existing = loadOfflineWeeklySchedules() ?? [];
+      saveOfflineWeeklySchedules(existing.filter((w) => !savedById.has(w.id)).concat(savedItems));
+      dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        for (let i = 0; i < savedItems.length; i += 400) {
+          const chunk = savedItems.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            const clean = sanitizeForFirestore(prepareWeeklyScheduleForFirestore(item));
+            batch.set(doc(db, 'weekly_schedules', item.id), clean, { merge: true });
+          }
+          await firestoreCommitOfflineSafe(batch.commit());
         }
-        await firestoreCommitOfflineSafe(batch.commit());
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, 'weekly_schedules/batch');
+        }
       }
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
+    },
+    rollback: (prev) => {
+      for (const item of savedItems) {
+        if (prev.deletedBefore.has(item.id)) addDeletedId(DELETED_WEEKLY_KEY, item.id);
       }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, 'weekly_schedules/batch');
-      }
-    }
-  }
-
-  for (const item of savedItems) {
-    removeDeletedId(DELETED_WEEKLY_KEY, item.id);
-  }
-  const savedById = new Map(savedItems.map((s) => [s.id, s]));
-  const existing = loadOfflineWeeklySchedules() ?? [];
-  const merged = existing.filter((w) => !savedById.has(w.id)).concat(savedItems);
-  saveOfflineWeeklySchedules(merged);
-  dispatchScheduleEvent(WEEKLY_EVENT);
+      saveOfflineWeeklySchedules(prev.items);
+      dispatchScheduleEvent(WEEKLY_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const head = savedItems[0];
   await appendScheduleRevision({
@@ -1325,35 +1536,50 @@ export async function saveExamScheduleBatch(params: {
   });
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حفظ جدول الامتحانات');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      for (let i = 0; i < savedItems.length; i += 400) {
-        const chunk = savedItems.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const item of chunk) {
-          const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(item));
-          batch.set(doc(db, 'exam_schedules', item.id), clean, { merge: true });
+  await executeOptimisticMutation({
+    snapshotPrev: () => ({
+      items: loadOfflineExamSchedules() ?? [],
+      deletedBefore: readDeletedIds(DELETED_EXAMS_KEY),
+    }),
+    applyOptimistic: () => {
+      for (const item of savedItems) {
+        removeDeletedId(DELETED_EXAMS_KEY, item.id);
+      }
+      const savedById = new Map(savedItems.map((s) => [s.id, s]));
+      const existing = loadOfflineExamSchedules() ?? [];
+      saveOfflineExamSchedules(existing.filter((e) => !savedById.has(e.id)).concat(savedItems));
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        for (let i = 0; i < savedItems.length; i += 400) {
+          const chunk = savedItems.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(item));
+            batch.set(doc(db, 'exam_schedules', item.id), clean, { merge: true });
+          }
+          await firestoreCommitOfflineSafe(batch.commit());
         }
-        await firestoreCommitOfflineSafe(batch.commit());
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, 'exam_schedules/batch');
+        }
       }
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
+    },
+    rollback: (prev) => {
+      for (const item of savedItems) {
+        if (prev.deletedBefore.has(item.id)) addDeletedId(DELETED_EXAMS_KEY, item.id);
       }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, 'exam_schedules/batch');
-      }
-    }
-  }
-
-  for (const item of savedItems) {
-    removeDeletedId(DELETED_EXAMS_KEY, item.id);
-  }
-  const savedById = new Map(savedItems.map((s) => [s.id, s]));
-  const existing = loadOfflineExamSchedules() ?? [];
-  const merged = existing.filter((e) => !savedById.has(e.id)).concat(savedItems);
-  saveOfflineExamSchedules(merged);
-  dispatchScheduleEvent(EXAMS_EVENT);
+      saveOfflineExamSchedules(prev.items);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const head = savedItems[0];
   await appendScheduleRevision({
@@ -1444,26 +1670,36 @@ export async function publishExamScheduleGroup(params: {
   if (changed.length === 0) return 0;
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('نشر أو إخفاء جدول الامتحان');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      const batch = writeBatch(db);
-      for (const item of changed) {
-        const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(item));
-        batch.set(doc(db, 'exam_schedules', item.id), clean, { merge: true });
+  await executeOptimisticMutation({
+    snapshotPrev: () => existing,
+    applyOptimistic: () => {
+      saveOfflineExamSchedules(next);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        const batch = writeBatch(db);
+        for (const item of changed) {
+          const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(item));
+          batch.set(doc(db, 'exam_schedules', item.id), clean, { merge: true });
+        }
+        await firestoreCommitOfflineSafe(batch.commit());
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, `exam_schedules/publish_c${params.classId}`);
+        }
       }
-      await firestoreCommitOfflineSafe(batch.commit());
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
-      }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `exam_schedules/publish_c${params.classId}`);
-      }
-    }
-  }
-
-  saveOfflineExamSchedules(next);
-  dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    rollback: (prev) => {
+      saveOfflineExamSchedules(prev);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const scopeText = `${params.className}${params.sectionName ? ` - شعبة ${params.sectionName}` : ' - كل الشعب'}`;
   await appendScheduleRevision({
@@ -1511,9 +1747,18 @@ export function subscribeToExamScheduleConfigs(
   onData: (items: ExamScheduleConfig[]) => void
 ): Unsubscribe {
   let disposed = false;
+  let lastEmitted: ExamScheduleConfig[] | null = null;
+  let unsubLive: Unsubscribe | null = null;
+
+  const deliverIfChanged = (items: ExamScheduleConfig[]) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, items)) return;
+    lastEmitted = items;
+    onData(items);
+  };
 
   const emitLocal = () => {
-    onData(loadOfflineExamScheduleConfigs() ?? []);
+    deliverIfChanged(loadOfflineExamScheduleConfigs() ?? []);
   };
 
   emitLocal();
@@ -1522,40 +1767,45 @@ export function subscribeToExamScheduleConfigs(
     window.addEventListener(EXAM_CONFIGS_EVENT, onLocal);
   }
 
-  let syncing = false;
-  const runSync = async () => {
-    if (disposed || syncing || isClientOffline()) return;
-    const user = await waitForFirebaseAuthUser(2000);
-    if (disposed || !user) return;
-    const epoch = getLocalCacheEpoch();
-    syncing = true;
-    try {
-      const list = await syncCollectionWithDelta<ExamScheduleConfig>({
-        section: 'schedules',
-        bucketKey: 'exam_schedule_configs',
-        collectionName: 'exam_schedule_configs',
-        scopeSuffix: 'exam_schedule_configs',
-        getId: (docId, data) => String(data.id || docId),
-        itemId: (it) => it.id,
-        normalize: (_docId, data) => data as unknown as ExamScheduleConfig,
-      });
-      if (!disposed && epoch === getLocalCacheEpoch() && hasAnyStoredRoleSession()) {
-        saveOfflineExamScheduleConfigs(list);
-        onData(list);
-      }
-    } catch {
-      // keep local cache
-    } finally {
-      syncing = false;
+  const syncLiveAttachment = (hasUser: boolean) => {
+    if (disposed) return;
+    if (!hasUser || isClientOffline()) {
+      unsubLive?.();
+      unsubLive = null;
+      return;
     }
+    if (unsubLive) return;
+    unsubLive = realtimeListeners.subscribe<ExamScheduleConfig[]>({
+      key: 'schedules:exam_configs',
+      attach: ({ onData: pushRemote, onError }) =>
+        onSnapshot(
+          query(collection(db, 'exam_schedule_configs'), limit(150)),
+          (snap) => {
+            if (snap.metadata.fromCache && snap.empty) return;
+            const list: ExamScheduleConfig[] = [];
+            snap.forEach((d) => {
+              list.push(d.data() as ExamScheduleConfig);
+            });
+            pushRemote(list);
+          },
+          (err) => onError(err)
+        ),
+      onData: (list) => {
+        if (disposed) return;
+        if (hasAnyStoredRoleSession()) {
+          saveOfflineExamScheduleConfigs(list);
+        }
+        deliverIfChanged(list);
+      },
+      onError: () => {
+        // keep cached configs
+      },
+    });
   };
 
-  void runSync();
+  syncLiveAttachment(Boolean(auth.currentUser));
   const unsubAuth = onAuthStateChanged(auth, (u) => {
-    if (u && !disposed) void runSync();
-  });
-  const unsubMeta = subscribeToSyncMeta(() => {
-    void runSync();
+    syncLiveAttachment(Boolean(u));
   });
 
   return () => {
@@ -1564,7 +1814,8 @@ export function subscribeToExamScheduleConfigs(
       window.removeEventListener(EXAM_CONFIGS_EVENT, onLocal);
     }
     unsubAuth();
-    unsubMeta();
+    unsubLive?.();
+    unsubLive = null;
   };
 }
 
@@ -1664,26 +1915,36 @@ export async function archiveExamScheduleGroup(params: {
   if (changed.length === 0) return 0;
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('أرشفة أو استعادة جدول الامتحان');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      const batch = writeBatch(db);
-      for (const item of changed) {
-        const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(item));
-        batch.set(doc(db, 'exam_schedules', item.id), clean, { merge: true });
+  await executeOptimisticMutation({
+    snapshotPrev: () => existing,
+    applyOptimistic: () => {
+      saveOfflineExamSchedules(next);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        const batch = writeBatch(db);
+        for (const item of changed) {
+          const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(item));
+          batch.set(doc(db, 'exam_schedules', item.id), clean, { merge: true });
+        }
+        await firestoreCommitOfflineSafe(batch.commit());
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, `exam_schedules/archive_c${params.classId}`);
+        }
       }
-      await firestoreCommitOfflineSafe(batch.commit());
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
-      }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `exam_schedules/archive_c${params.classId}`);
-      }
-    }
-  }
-
-  saveOfflineExamSchedules(next);
-  dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    rollback: (prev) => {
+      saveOfflineExamSchedules(prev);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const scopeText = `${params.className}${params.sectionName ? ` - شعبة ${params.sectionName}` : ' - كل الشعب'}`;
   await appendScheduleRevision({
@@ -1745,27 +2006,36 @@ export async function updateExamScheduleGroupMaterials(params: {
   if (changed.length === 0) return [];
 
   const onlineAuthenticated = await requireOnlineFirebaseAuthOrThrow('حفظ المادة الداخلة في الامتحان');
-  if (onlineAuthenticated || isClientOffline()) {
-    try {
-      const batch = writeBatch(db);
-      for (const item of changed) {
-        const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(item));
-        batch.set(doc(db, 'exam_schedules', item.id), clean, { merge: true });
+  await executeOptimisticMutation({
+    snapshotPrev: () => existing,
+    applyOptimistic: () => {
+      saveOfflineExamSchedules(Array.from(existingById.values()));
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    commit: async () => {
+      if (!onlineAuthenticated && !isClientOffline()) return;
+      try {
+        const batch = writeBatch(db);
+        for (const item of changed) {
+          const clean = sanitizeForFirestore(prepareExamScheduleForFirestore(item));
+          batch.set(doc(db, 'exam_schedules', item.id), clean, { merge: true });
+        }
+        await firestoreCommitOfflineSafe(batch.commit());
+        if (onlineAuthenticated) {
+          void bumpSyncMetaSection('schedules').catch(() => {});
+        }
+      } catch (err) {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, 'exam_schedules/materials_batch');
+        }
       }
-      await firestoreCommitOfflineSafe(batch.commit());
-      if (onlineAuthenticated) {
-        await bumpSyncMetaSection('schedules');
-      }
-    } catch (err) {
-      if (!isFirestoreOfflineError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, 'exam_schedules/materials_batch');
-      }
-    }
-  }
-
-  const merged = Array.from(existingById.values());
-  saveOfflineExamSchedules(merged);
-  dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    rollback: (prev) => {
+      saveOfflineExamSchedules(prev);
+      dispatchScheduleEvent(EXAMS_EVENT);
+    },
+    shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+  });
 
   const head = changed[0];
   const scopeText = `${head.className}${head.sectionName ? ` - شعبة ${head.sectionName}` : ' - كل الشعب'}`;

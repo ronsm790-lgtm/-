@@ -38,6 +38,7 @@ import {
   type SyncMetaState,
   type SyncSectionKey,
 } from './smartSyncEngine.ts';
+import { realtimeListeners } from './realtimeListenerManager.ts';
 
 const SYNC_META_COLLECTION = 'school_state';
 const SYNC_META_DOC_ID = 'sync_meta';
@@ -156,30 +157,40 @@ export async function fetchSyncMetaFromFirestore(maxAgeMs = 1500): Promise<SyncM
   return inFlightMetaPromise;
 }
 
+const SYNC_META_CHANNEL_KEY = 'school_state:sync_meta';
+
 export function subscribeToSyncMeta(listener: (meta: SyncMetaState) => void): Unsubscribe {
   syncMetaListeners.add(listener);
-  let unsubSnapshot: (() => void) | null = null;
 
-  try {
-    unsubSnapshot = onSnapshot(
-      doc(db, SYNC_META_COLLECTION, SYNC_META_DOC_ID),
-      (snap) => {
-        if (snap.exists()) {
-          const normalized = normalizeSyncMeta(snap.data() as Record<string, unknown>);
-          storeSyncMetaLocally(normalized);
-        }
-      },
-      () => {
-        // Ignore transient offline/listener warnings; cached meta remains intact
+  const unsubManaged = realtimeListeners.subscribe<SyncMetaState>({
+    key: SYNC_META_CHANNEL_KEY,
+    isEqual: (prev, next) => isSameSyncMeta(prev, next),
+    attach: ({ onData }) => {
+      try {
+        return onSnapshot(
+          doc(db, SYNC_META_COLLECTION, SYNC_META_DOC_ID),
+          (snap) => {
+            if (snap.exists()) {
+              const normalized = normalizeSyncMeta(snap.data() as Record<string, unknown>);
+              onData(normalized);
+            }
+          },
+          () => {
+            // Ignore transient offline/listener warnings; cached meta remains intact
+          }
+        );
+      } catch {
+        return () => {};
       }
-    );
-  } catch {
-    // non-fatal
-  }
+    },
+    onData: (normalized) => {
+      storeSyncMetaLocally(normalized);
+    },
+  });
 
   return () => {
     syncMetaListeners.delete(listener);
-    unsubSnapshot?.();
+    unsubManaged();
   };
 }
 
@@ -191,7 +202,7 @@ export async function bumpSyncMetaSections(
   sections: SyncSectionKey[],
   deletedIdsBySection?: Partial<Record<SyncSectionKey, string[]>>
 ): Promise<SyncMetaState> {
-  const current = await fetchSyncMetaFromFirestore(3000).catch(() => getCachedSyncMeta());
+  const current = inMemorySyncMeta ?? getCachedSyncMeta();
   const next: SyncMetaState = {
     revision: (Number(current.revision) || 0) + 1,
     sections: { ...current.sections },
@@ -216,7 +227,7 @@ export async function bumpSyncMetaSections(
   storeSyncMetaLocally(next);
 
   if (!isClientOffline()) {
-    await setDoc(doc(db, SYNC_META_COLLECTION, SYNC_META_DOC_ID), next, { merge: true }).catch(
+    void setDoc(doc(db, SYNC_META_COLLECTION, SYNC_META_DOC_ID), next, { merge: true }).catch(
       () => {}
     );
   }

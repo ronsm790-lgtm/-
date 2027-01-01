@@ -2,6 +2,7 @@ import { deleteDoc, doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { ApiError } from './apiError.ts';
 import { auth, db, isClientOffline, resilientGetDoc, storage } from './firebase.ts';
+import { realtimeListeners } from './realtimeListenerManager.ts';
 import {
   DEFAULT_PRINT_TYPOGRAPHY_SETTINGS,
   canRoleEditPrintSettings,
@@ -155,32 +156,50 @@ export function subscribeToPrintTypographySettings(
     });
   };
 
-  const unsubGlobal = onSnapshot(
-    doc(db, PRINT_SETTINGS_COLLECTION, PRINT_SETTINGS_GLOBAL_DOC_ID),
-    (snap) => {
-      currentGlobal = snap.exists()
-        ? sanitizePrintTypographyDoc(snap.data(), PRINT_SETTINGS_GLOBAL_DOC_ID)
-        : null;
+  const unsubGlobal = realtimeListeners.subscribe<PrintTypographyDoc | null>({
+    key: `print_settings:${PRINT_SETTINGS_GLOBAL_DOC_ID}`,
+    attach: ({ onData, onError }) =>
+      onSnapshot(
+        doc(db, PRINT_SETTINGS_COLLECTION, PRINT_SETTINGS_GLOBAL_DOC_ID),
+        (snap) => {
+          onData(
+            snap.exists()
+              ? sanitizePrintTypographyDoc(snap.data(), PRINT_SETTINGS_GLOBAL_DOC_ID)
+              : null
+          );
+        },
+        (err) => onError(err)
+      ),
+    onData: (nextGlobal) => {
+      currentGlobal = nextGlobal;
       emit();
     },
-    () => {
+    onError: () => {
       // Keep cached fallback on transient network listener failure
-    }
-  );
+    },
+  });
 
   let unsubYear: (() => void) | null = null;
   if (typeof academicYearId === 'number' && Number.isFinite(academicYearId)) {
     const yearDocId = getPrintYearDocId(academicYearId);
-    unsubYear = onSnapshot(
-      doc(db, PRINT_SETTINGS_COLLECTION, yearDocId),
-      (snap) => {
-        currentYear = snap.exists() ? sanitizePrintTypographyDoc(snap.data(), yearDocId) : null;
+    unsubYear = realtimeListeners.subscribe<PrintTypographyDoc | null>({
+      key: `print_settings:${yearDocId}`,
+      attach: ({ onData, onError }) =>
+        onSnapshot(
+          doc(db, PRINT_SETTINGS_COLLECTION, yearDocId),
+          (snap) => {
+            onData(snap.exists() ? sanitizePrintTypographyDoc(snap.data(), yearDocId) : null);
+          },
+          (err) => onError(err)
+        ),
+      onData: (nextYear) => {
+        currentYear = nextYear;
         emit();
       },
-      () => {
+      onError: () => {
         // Keep cached fallback
-      }
-    );
+      },
+    });
   }
 
   // Also refresh cleanly when other tabs mutate localStorage cache

@@ -42,10 +42,6 @@ import {
 import { parseSpreadsheetBuffer } from '../../lib/spreadsheet.ts';
 import { normalizeArabicIndicDigits } from '../../lib/gradeRules.ts';
 import {
-  saveDailyAttendanceToFirestore,
-  saveDirectAttendanceBatchToFirestore,
-} from '../../lib/firestoreService.ts';
-import {
   buildAttendanceDailyCacheKey,
   buildAttendanceDirectCacheKey,
   buildAttendanceSummaryCacheKey,
@@ -53,6 +49,19 @@ import {
   saveOfflineScopedData,
 } from '../../lib/offlineCache.ts';
 import { saveWithOfflineFallback } from '../../lib/offlineSync.ts';
+import {
+  buildLocalDraftKey,
+  clearLocalDraftEntries,
+  clearLocalDraftKey,
+  diffModifiedDailyAttendanceRows,
+  diffModifiedDirectAttendanceRows,
+  flushLocalDraftSnapshot,
+  readLocalDraftMap,
+  rehydrateLocalDraftMapFromIndexedDB,
+  writeLocalDraftEntry,
+  type StoredDraftRecord,
+} from '../../lib/silentLocalDrafts.ts';
+import { useUnsavedDraftProtection } from '../../lib/useUnsavedDraftProtection.ts';
 import type {
   AcademicYear,
   AttendanceConfig,
@@ -70,6 +79,7 @@ import type {
 import { AttendanceReportCard, AttendanceRosterSheet } from '../AttendanceReportCard.tsx';
 import { ActionMenu } from '../ui/ActionMenu.tsx';
 import { UnifiedSubTabs } from '../ui/UnifiedSubTabs.tsx';
+import { PendingDraftBanner } from './PendingDraftBanner.tsx';
 import { SectionIconBadge } from './SectionIconBadge.tsx';
 
 interface AttendanceTabProps {
@@ -237,6 +247,41 @@ export function AttendanceTab({
   const [exportingKind, setExportingKind] = useState<string | null>(null);
 
   const rosterPageRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const [dailyRestoredDraft, setDailyRestoredDraft] = useState(false);
+  const [directRestoredDraft, setDirectRestoredDraft] = useState(false);
+
+  const dailySavedSnapshotRef = useRef<
+    Record<
+      number,
+      {
+        notes: string;
+        lessons: Array<{ lessonNumber: number; status: AttendanceLessonStatus; reason: string }>;
+      }
+    >
+  >({});
+  const directSavedSnapshotRef = useRef<
+    Record<
+      number,
+      {
+        studentId: number;
+        fullAbsentDays: number;
+        absentLessons: number;
+        leaveDays: number;
+        notes: string;
+      }
+    >
+  >({});
+  const dailyReqRef = useRef('');
+  const directReqRef = useRef('');
+  const dailyRowsRef = useRef<DailyRowState[]>([]);
+  const directRowsRef = useRef<DirectRowState[]>([]);
+
+  useEffect(() => {
+    dailyRowsRef.current = dailyRows;
+  }, [dailyRows]);
+  useEffect(() => {
+    directRowsRef.current = directRows;
+  }, [directRows]);
 
   const availableSections = useMemo(
     () => sections.filter((s) => Boolean(classId) && String(s.classId) === classId),
@@ -253,6 +298,60 @@ export function AttendanceTab({
       ),
     [classId, sectionId, availableSections]
   );
+
+  const dailyDraftKey = useMemo(
+    () =>
+      hasValidScope && selectedDate
+        ? buildLocalDraftKey({
+            kind: 'attendance_daily',
+            owner: 'admin',
+            yearId: selectedYearId,
+            classId,
+            sectionId,
+            extra: selectedDate,
+          })
+        : '',
+    [hasValidScope, selectedYearId, classId, sectionId, selectedDate]
+  );
+  const directDraftKey = useMemo(
+    () =>
+      hasValidScope
+        ? buildLocalDraftKey({
+            kind: 'attendance_direct',
+            owner: 'admin',
+            yearId: selectedYearId,
+            classId,
+            sectionId,
+          })
+        : '',
+    [hasValidScope, selectedYearId, classId, sectionId]
+  );
+  const dailyDraftKeyRef = useRef(dailyDraftKey);
+  const directDraftKeyRef = useRef(directDraftKey);
+  useEffect(() => {
+    dailyDraftKeyRef.current = dailyDraftKey;
+  }, [dailyDraftKey]);
+  useEffect(() => {
+    directDraftKeyRef.current = directDraftKey;
+  }, [directDraftKey]);
+
+  const dailyModifiedRows = useMemo(
+    () => diffModifiedDailyAttendanceRows(dailyRows, dailySavedSnapshotRef.current),
+    [dailyRows]
+  );
+  const directModifiedRows = useMemo(
+    () => diffModifiedDirectAttendanceRows(directRows, directSavedSnapshotRef.current),
+    [directRows]
+  );
+  const dailyPendingCount = dailyModifiedRows.length;
+  const directPendingCount = directModifiedRows.length;
+
+  useEffect(() => {
+    setDailyDirty(dailyPendingCount > 0);
+  }, [dailyPendingCount]);
+  useEffect(() => {
+    setDirectDirty(directPendingCount > 0);
+  }, [directPendingCount]);
 
   useEffect(() => {
     const next = resolveStrictAttendanceScope(classes, sections, classId, sectionId);
@@ -291,28 +390,98 @@ export function AttendanceTab({
   const loadDaily = useCallback(async () => {
     if (!hasValidScope) {
       setDailyRows([]);
+      dailySavedSnapshotRef.current = {};
+      setDailyRestoredDraft(false);
       setDailyDirty(false);
       setLoadingDaily(false);
       return;
     }
+    const reqKey = `${selectedYearId ?? 'curr'}_${selectedDate}_${classId}_${sectionId}_${Date.now()}`;
+    dailyReqRef.current = reqKey;
     setLoadingDaily(true);
+
+    type DailyDraftPayload = {
+      notes: string;
+      lessons: Array<{ lessonNumber: number; status: AttendanceLessonStatus; reason: string }>;
+    };
+
+    const mergeDailyDrafts = (
+      baseRows: DailyRowState[],
+      draftMap: Record<string, StoredDraftRecord<DailyDraftPayload>>
+    ): { merged: DailyRowState[]; restoredCount: number } => {
+      let restoredCount = 0;
+      const merged = baseRows.map((row) => {
+        const rec = draftMap[String(row.studentId)]?.value;
+        if (!rec) return row;
+        const candidate: DailyRowState = {
+          ...row,
+          notes: String(rec.notes ?? row.notes),
+          lessons: Array.isArray(rec.lessons)
+            ? row.lessons.map((l) => {
+                const dLesson = rec.lessons.find((dl) => dl.lessonNumber === l.lessonNumber);
+                return dLesson
+                  ? {
+                      lessonNumber: l.lessonNumber,
+                      status: dLesson.status,
+                      reason: String(dLesson.reason ?? ''),
+                    }
+                  : l;
+              })
+            : row.lessons,
+        };
+        if (diffModifiedDailyAttendanceRows([candidate], dailySavedSnapshotRef.current).length === 0) {
+          return row;
+        }
+        restoredCount += 1;
+        return candidate;
+      });
+      return { merged, restoredCount };
+    };
+
+    const buildDailySnapshot = (rows: DailyRowState[]) => {
+      const snap: Record<number, DailyDraftPayload> = {};
+      for (const r of rows) {
+        snap[r.studentId] = {
+          notes: r.notes || '',
+          lessons: (r.lessons || []).map((l) => ({
+            lessonNumber: l.lessonNumber,
+            status: l.status,
+            reason: l.reason || '',
+          })),
+        };
+      }
+      dailySavedSnapshotRef.current = snap;
+    };
+
     const cacheKey = buildAttendanceDailyCacheKey({
       yearId: selectedYearId,
       date: selectedDate,
       classId,
       sectionId,
     });
+    const targetDraftKey = buildLocalDraftKey({
+      kind: 'attendance_daily',
+      owner: 'admin',
+      yearId: selectedYearId,
+      classId,
+      sectionId,
+      extra: selectedDate,
+    });
+
     const cached = loadOfflineScopedData<{ config: AttendanceConfig; rows: DailyRowState[] }>(cacheKey);
     if (cached && Array.isArray(cached.rows)) {
+      const cachedNormalized = cached.rows
+        .filter((r) => String(r.classId) === classId && String(r.sectionId) === sectionId)
+        .map((r) => ({
+          ...r,
+          cumulative: r.cumulative || DEFAULT_CUMULATIVE,
+        }));
+      buildDailySnapshot(cachedNormalized);
+      const lsDrafts = readLocalDraftMap<DailyDraftPayload>(targetDraftKey);
+      const { merged, restoredCount } = mergeDailyDrafts(cachedNormalized, lsDrafts);
       setConfig(cached.config);
-      setDailyRows(
-        cached.rows
-          .filter((r) => String(r.classId) === classId && String(r.sectionId) === sectionId)
-          .map((r) => ({
-            ...r,
-            cumulative: r.cumulative || DEFAULT_CUMULATIVE,
-          }))
-      );
+      setDailyRows(merged);
+      setDailyRestoredDraft(restoredCount > 0);
     }
 
     try {
@@ -326,6 +495,7 @@ export function AttendanceTab({
         config: AttendanceConfig;
         rows: DailyRowState[];
       }>(`/api/admin/attendance/daily?${params.toString()}`);
+      if (dailyReqRef.current !== reqKey) return;
       setConfig(data.config);
       const normalized = (data.rows || [])
         .filter((r) => String(r.classId) === classId && String(r.sectionId) === sectionId)
@@ -338,15 +508,41 @@ export function AttendanceTab({
             reason: l.reason || '',
           })),
         }));
-      setDailyRows(normalized);
+      buildDailySnapshot(normalized);
       saveOfflineScopedData(cacheKey, { config: data.config, rows: normalized });
-      setDailyDirty(false);
+
+      const lsDrafts = readLocalDraftMap<DailyDraftPayload>(targetDraftKey);
+      const { merged, restoredCount } = mergeDailyDrafts(normalized, lsDrafts);
+      setDailyRows(merged);
+      setDailyRestoredDraft(restoredCount > 0);
+
+      void rehydrateLocalDraftMapFromIndexedDB<DailyDraftPayload>(targetDraftKey).then((idbDrafts) => {
+        if (dailyReqRef.current !== reqKey || Object.keys(idbDrafts).length === 0) return;
+        const { merged: idbMerged, restoredCount: idbRestored } = mergeDailyDrafts(
+          normalized,
+          idbDrafts
+        );
+        if (idbRestored > 0) {
+          setDailyRows((curr) =>
+            curr.map((row) => {
+              const idbRow = idbMerged.find((m) => m.studentId === row.studentId);
+              if (!idbRow) return row;
+              const isCurrModified =
+                diffModifiedDailyAttendanceRows([row], dailySavedSnapshotRef.current).length > 0;
+              return isCurrModified ? row : idbRow;
+            })
+          );
+          setDailyRestoredDraft(true);
+        }
+      });
     } catch (err: any) {
       if (!cached) {
         setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الغياب اليومي.' });
       }
     } finally {
-      setLoadingDaily(false);
+      if (dailyReqRef.current === reqKey) {
+        setLoadingDaily(false);
+      }
     }
   }, [hasValidScope, selectedYearId, selectedDate, classId, sectionId]);
 
@@ -422,28 +618,98 @@ export function AttendanceTab({
   const loadDirect = useCallback(async () => {
     if (!hasValidScope) {
       setDirectRows([]);
+      directSavedSnapshotRef.current = {};
       setDirectRawDrafts({});
+      setDirectRestoredDraft(false);
       setDirectDirty(false);
       setLoadingDirect(false);
       return;
     }
+    const reqKey = `${selectedYearId ?? 'curr'}_${classId}_${sectionId}_${Date.now()}`;
+    directReqRef.current = reqKey;
     setLoadingDirect(true);
+
+    type DirectDraftPayload = {
+      fullAbsentDays: number;
+      absentLessons: number;
+      leaveDays: number;
+      notes: string;
+    };
+
+    const mergeDirectDrafts = (
+      baseRows: DirectRowState[],
+      draftMap: Record<string, StoredDraftRecord<DirectDraftPayload>>
+    ): { merged: DirectRowState[]; restoredCount: number } => {
+      let restoredCount = 0;
+      const merged = baseRows.map((row) => {
+        const rec = draftMap[String(row.studentId)]?.value;
+        if (!rec) return row;
+        const candidate: DirectRowState = {
+          ...row,
+          fullAbsentDays: Number(rec.fullAbsentDays ?? row.fullAbsentDays),
+          absentLessons: Number(rec.absentLessons ?? row.absentLessons),
+          leaveDays: Number(rec.leaveDays ?? row.leaveDays),
+          notes: String(rec.notes ?? row.notes),
+        };
+        if (diffModifiedDirectAttendanceRows([candidate], directSavedSnapshotRef.current).length === 0) {
+          return row;
+        }
+        restoredCount += 1;
+        return candidate;
+      });
+      return { merged, restoredCount };
+    };
+
+    const buildDirectSnapshot = (rows: DirectRowState[]) => {
+      const snap: Record<
+        number,
+        {
+          studentId: number;
+          fullAbsentDays: number;
+          absentLessons: number;
+          leaveDays: number;
+          notes: string;
+        }
+      > = {};
+      for (const r of rows) {
+        snap[r.studentId] = {
+          studentId: r.studentId,
+          fullAbsentDays: r.fullAbsentDays || 0,
+          absentLessons: r.absentLessons || 0,
+          leaveDays: r.leaveDays || 0,
+          notes: r.notes || '',
+        };
+      }
+      directSavedSnapshotRef.current = snap;
+    };
+
     const cacheKey = buildAttendanceDirectCacheKey({
       yearId: selectedYearId,
       classId,
       sectionId,
     });
+    const targetDraftKey = buildLocalDraftKey({
+      kind: 'attendance_direct',
+      owner: 'admin',
+      yearId: selectedYearId,
+      classId,
+      sectionId,
+    });
+
     const cached = loadOfflineScopedData<{
       config: AttendanceConfig;
       rows: DirectRowState[];
     }>(cacheKey);
     if (cached) {
-      setConfig(cached.config);
-      setDirectRows(
-        (cached.rows || []).filter(
-          (r) => String(r.classId) === classId && String(r.sectionId) === sectionId
-        )
+      const cachedRows = (cached.rows || []).filter(
+        (r) => String(r.classId) === classId && String(r.sectionId) === sectionId
       );
+      buildDirectSnapshot(cachedRows);
+      const lsDrafts = readLocalDraftMap<DirectDraftPayload>(targetDraftKey);
+      const { merged, restoredCount } = mergeDirectDrafts(cachedRows, lsDrafts);
+      setConfig(cached.config);
+      setDirectRows(merged);
+      setDirectRestoredDraft(restoredCount > 0);
     }
 
     try {
@@ -455,20 +721,47 @@ export function AttendanceTab({
         config: AttendanceConfig;
         rows: DirectRowState[];
       }>(`/api/admin/attendance/direct?${params.toString()}`);
+      if (directReqRef.current !== reqKey) return;
       const scopedRows = (data.rows || []).filter(
         (r) => String(r.classId) === classId && String(r.sectionId) === sectionId
       );
       setConfig(data.config);
-      setDirectRows(scopedRows);
+      buildDirectSnapshot(scopedRows);
       saveOfflineScopedData(cacheKey, { config: data.config, rows: scopedRows });
       setDirectRawDrafts({});
-      setDirectDirty(false);
+
+      const lsDrafts = readLocalDraftMap<DirectDraftPayload>(targetDraftKey);
+      const { merged, restoredCount } = mergeDirectDrafts(scopedRows, lsDrafts);
+      setDirectRows(merged);
+      setDirectRestoredDraft(restoredCount > 0);
+
+      void rehydrateLocalDraftMapFromIndexedDB<DirectDraftPayload>(targetDraftKey).then((idbDrafts) => {
+        if (directReqRef.current !== reqKey || Object.keys(idbDrafts).length === 0) return;
+        const { merged: idbMerged, restoredCount: idbRestored } = mergeDirectDrafts(
+          scopedRows,
+          idbDrafts
+        );
+        if (idbRestored > 0) {
+          setDirectRows((curr) =>
+            curr.map((row) => {
+              const idbRow = idbMerged.find((m) => m.studentId === row.studentId);
+              if (!idbRow) return row;
+              const isCurrModified =
+                diffModifiedDirectAttendanceRows([row], directSavedSnapshotRef.current).length > 0;
+              return isCurrModified ? row : idbRow;
+            })
+          );
+          setDirectRestoredDraft(true);
+        }
+      });
     } catch (err: any) {
       if (!cached) {
         setFeedback({ type: 'error', message: err?.message || 'تعذر تحميل سجل الرفع المباشر.' });
       }
     } finally {
-      setLoadingDirect(false);
+      if (directReqRef.current === reqKey) {
+        setLoadingDirect(false);
+      }
     }
   }, [hasValidScope, selectedYearId, classId, sectionId]);
 
@@ -518,14 +811,26 @@ export function AttendanceTab({
     return scoped.filter((r) => r.fullName.includes(q) || r.inquiryCode.includes(q));
   }, [hasValidScope, directRows, classId, sectionId, search]);
 
-  // Daily row lesson interactions
+  const syncDailyRowDraft = (nextRow: DailyRowState) => {
+    const key = dailyDraftKeyRef.current;
+    if (!key) return;
+    if (diffModifiedDailyAttendanceRows([nextRow], dailySavedSnapshotRef.current).length === 0) {
+      clearLocalDraftEntries(key, [nextRow.studentId]);
+    } else {
+      writeLocalDraftEntry(key, nextRow.studentId, {
+        notes: nextRow.notes,
+        lessons: nextRow.lessons,
+      });
+    }
+  };
+
+  // Daily row lesson interactions (pure local state + IndexedDB/localStorage draft — zero Firestore writes)
   const cycleLessonStatus = (studentId: number, lessonNumber: number) => {
     if (!canEdit) return;
-    setDailyDirty(true);
     setDailyRows((prev) =>
       prev.map((row) => {
         if (row.studentId !== studentId) return row;
-        return {
+        const nextRow: DailyRowState = {
           ...row,
           lessons: row.lessons.map((l) => {
             if (l.lessonNumber !== lessonNumber) return l;
@@ -540,6 +845,8 @@ export function AttendanceTab({
             return { ...l, status: nextStatus, reason: nextReason };
           }),
         };
+        syncDailyRowDraft(nextRow);
+        return nextRow;
       })
     );
   };
@@ -550,11 +857,10 @@ export function AttendanceTab({
     forcedReason?: string
   ) => {
     if (!canEdit) return;
-    setDailyDirty(true);
     setDailyRows((prev) =>
       prev.map((row) => {
         if (row.studentId !== studentId) return row;
-        return {
+        const nextRow: DailyRowState = {
           ...row,
           lessons: row.lessons.map((l) => ({
             ...l,
@@ -568,6 +874,8 @@ export function AttendanceTab({
                     : quickReason || l.reason),
           })),
         };
+        syncDailyRowDraft(nextRow);
+        return nextRow;
       })
     );
   };
@@ -576,11 +884,10 @@ export function AttendanceTab({
     studentId: number,
     patch: { primaryReason?: string; notes?: string }
   ) => {
-    setDailyDirty(true);
     setDailyRows((prev) =>
       prev.map((row) => {
         if (row.studentId !== studentId) return row;
-        return {
+        const nextRow: DailyRowState = {
           ...row,
           notes: patch.notes !== undefined ? patch.notes : row.notes,
           lessons:
@@ -590,19 +897,73 @@ export function AttendanceTab({
                 )
               : row.lessons,
         };
+        syncDailyRowDraft(nextRow);
+        return nextRow;
       })
     );
   };
 
+  const handleDiscardDailyDraft = () => {
+    if (dailyDraftKeyRef.current) {
+      clearLocalDraftKey(dailyDraftKeyRef.current);
+    }
+    setDailyRows((prev) =>
+      prev.map((row) => {
+        const snap = dailySavedSnapshotRef.current[row.studentId];
+        if (!snap) return row;
+        return {
+          ...row,
+          notes: snap.notes,
+          lessons: snap.lessons.map((l) => ({ ...l })),
+        };
+      })
+    );
+    setDailyRestoredDraft(false);
+    setFeedback({
+      type: 'success',
+      message: 'تم تجاهل مسودة الغياب اليومي واستعادة آخر نسخة محفوظة.',
+    });
+  };
+
   const handleSaveDaily = async (publishNow: boolean) => {
     setFeedback(null);
+    const modifiedRows = diffModifiedDailyAttendanceRows(dailyRows, dailySavedSnapshotRef.current);
+    const modifiedIds = new Set(modifiedRows.map((r) => r.studentId));
+    const entriesToSend = publishNow
+      ? dailyRows.filter(
+          (r) =>
+            modifiedIds.has(r.studentId) ||
+            r.publishStatus === 'draft' ||
+            r.publishStatus === 'mixed'
+        )
+      : modifiedRows;
+
+    if (entriesToSend.length === 0) {
+      setFeedback({
+        type: 'success',
+        message: publishNow
+          ? 'جميع السجلات المسجلة لهذا اليوم محفوظة ومنشورة بالفعل.'
+          : 'جميع سجلات الغياب اليومي محفوظة بالفعل.',
+      });
+      return;
+    }
+
     setSavingDaily(true);
+    saveOfflineScopedData(
+      buildAttendanceDailyCacheKey({
+        yearId: selectedYearId,
+        date: selectedDate,
+        classId,
+        sectionId,
+      }),
+      { config, rows: dailyRows }
+    );
     try {
       const payload = {
         ...(selectedYearId ? { yearId: selectedYearId } : {}),
         date: selectedDate,
         publishNow,
-        entries: dailyRows.map((r) => ({
+        entries: entriesToSend.map((r) => ({
           studentId: r.studentId,
           notes: r.notes,
           lessons: r.lessons,
@@ -618,54 +979,25 @@ export function AttendanceTab({
         `حفظ سجل الغياب اليومي (${selectedDate})`
       );
 
-      saveOfflineScopedData(
-        buildAttendanceDailyCacheKey({
-          yearId: selectedYearId,
-          date: selectedDate,
-          classId,
-          sectionId,
-        }),
-        { config, rows: dailyRows }
-      );
-
       if (result.queued) {
-        setDailyDirty(false);
         setFeedback({
           type: 'success',
-          message: `تم حفظ سجل يوم ${getArabicDayName(selectedDate)} (${selectedDate}) محلياً وسيُزامن تلقائياً فور عودة الإنترنت.`,
+          message: `تم حفظ ${entriesToSend.length} سجل ليوم ${getArabicDayName(selectedDate)} (${selectedDate}) محلياً وسيُزامن تلقائياً فور عودة الإنترنت.`,
         });
         return;
       }
 
       const res = result.response!;
-      try {
-        const fsEntries = dailyRows.flatMap((r) =>
-          r.lessons
-            .filter((l) => l.status === 'absent' || l.status === 'leave')
-            .map((l) => ({
-              inquiryCode: r.inquiryCode,
-              studentName: r.fullName,
-              academicYearId: selectedYearId ?? 1,
-              date: selectedDate,
-              lessonNumber: l.lessonNumber,
-              status: l.status as 'absent' | 'leave',
-              reason: l.reason || '',
-              notes: r.notes || '',
-              publishStatus: (publishNow ? 'published' : 'draft') as 'draft' | 'published',
-            }))
-        );
-        if (fsEntries.length > 0) {
-          await saveDailyAttendanceToFirestore(fsEntries);
-        }
-      } catch {
-        // Backend REST already synced daily attendance to Cloud Firestore
+      if (dailyDraftKeyRef.current) {
+        clearLocalDraftKey(dailyDraftKeyRef.current);
       }
+      setDailyRestoredDraft(false);
       setDailyDirty(false);
       setFeedback({
         type: 'success',
-        message: `تم حفظ سجل يوم ${getArabicDayName(selectedDate)} (${selectedDate}) في Cloud Firestore (${res.updatedExceptions} حصة غياب/إجازة — ${publishNow ? 'منشور للطالب' : 'مسودة إدارية'}).`,
+        message: `تم حفظ ${entriesToSend.length} سجل ليوم ${getArabicDayName(selectedDate)} (${selectedDate}) في Cloud Firestore (${res.updatedExceptions} حصة غياب/إجازة — ${publishNow ? 'منشور للطالب' : 'مسودة إدارية'}).`,
       });
-      await loadDaily();
+      void loadDaily();
       onChanged();
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر حفظ سجل الغياب اليومي.' });
@@ -763,14 +1095,33 @@ export function AttendanceTab({
     }
   };
 
-  // Direct Days & Lessons Handlers
+  const syncDirectRowDraft = (nextRow: DirectRowState) => {
+    const key = directDraftKeyRef.current;
+    if (!key) return;
+    if (diffModifiedDirectAttendanceRows([nextRow], directSavedSnapshotRef.current).length === 0) {
+      clearLocalDraftEntries(key, [nextRow.studentId]);
+    } else {
+      writeLocalDraftEntry(key, nextRow.studentId, {
+        fullAbsentDays: nextRow.fullAbsentDays,
+        absentLessons: nextRow.absentLessons,
+        leaveDays: nextRow.leaveDays,
+        notes: nextRow.notes,
+      });
+    }
+  };
+
+  // Direct Days & Lessons Handlers (pure local state + IndexedDB/localStorage draft)
   const updateDirectField = (
     studentId: number,
     patch: Partial<Pick<DirectRowState, 'fullAbsentDays' | 'absentLessons' | 'leaveDays' | 'notes'>>
   ) => {
-    setDirectDirty(true);
     setDirectRows((prev) =>
-      prev.map((r) => (r.studentId === studentId ? { ...r, ...patch } : r))
+      prev.map((r) => {
+        if (r.studentId !== studentId) return r;
+        const nextRow = { ...r, ...patch };
+        syncDirectRowDraft(nextRow);
+        return nextRow;
+      })
     );
   };
 
@@ -802,14 +1153,66 @@ export function AttendanceTab({
     });
   };
 
+  const handleDiscardDirectDraft = () => {
+    if (directDraftKeyRef.current) {
+      clearLocalDraftKey(directDraftKeyRef.current);
+    }
+    setDirectRows((prev) =>
+      prev.map((r) => {
+        const snap = directSavedSnapshotRef.current[r.studentId];
+        if (!snap) return r;
+        return {
+          ...r,
+          fullAbsentDays: snap.fullAbsentDays,
+          absentLessons: snap.absentLessons,
+          leaveDays: snap.leaveDays,
+          notes: snap.notes,
+        };
+      })
+    );
+    setDirectRawDrafts({});
+    setDirectRestoredDraft(false);
+    setFeedback({
+      type: 'success',
+      message: 'تم تجاهل مسودة الغياب المباشر واستعادة آخر نسخة محفوظة.',
+    });
+  };
+
   const handleSaveDirect = async (publishNow: boolean) => {
     setFeedback(null);
+    const modifiedRows = diffModifiedDirectAttendanceRows(
+      directRows,
+      directSavedSnapshotRef.current
+    );
+    const modifiedIds = new Set(modifiedRows.map((r) => r.studentId));
+    const entriesToSend = publishNow
+      ? directRows.filter((r) => modifiedIds.has(r.studentId) || r.publishStatus === 'draft')
+      : modifiedRows;
+
+    if (entriesToSend.length === 0) {
+      setFeedback({
+        type: 'success',
+        message: publishNow
+          ? 'جميع أرصدة الغياب المباشر محفوظة ومنشورة بالفعل.'
+          : 'جميع أرصدة الغياب المباشر محفوظة بالفعل.',
+      });
+      return;
+    }
+
     setSavingDirect(true);
+    saveOfflineScopedData(
+      buildAttendanceDirectCacheKey({
+        yearId: selectedYearId,
+        classId,
+        sectionId,
+      }),
+      { config, rows: directRows }
+    );
     try {
       const payload = {
         ...(selectedYearId ? { yearId: selectedYearId } : {}),
         publishNow,
-        entries: directRows.map((r) => ({
+        entries: entriesToSend.map((r) => ({
           studentId: r.studentId,
           fullAbsentDays: r.fullAbsentDays,
           absentLessons: r.absentLessons,
@@ -827,51 +1230,28 @@ export function AttendanceTab({
         'حفظ الرصيد المباشر للغيابات'
       );
 
-      saveOfflineScopedData(
-        buildAttendanceDirectCacheKey({
-          yearId: selectedYearId,
-          classId,
-          sectionId,
-        }),
-        { config, rows: directRows }
-      );
-
       if (result.queued) {
-        setDirectDirty(false);
         setDirectRawDrafts({});
         setFeedback({
           type: 'success',
-          message:
-            'تم حفظ الرصيد المباشر للأيام والدروس محلياً وسيُزامن تلقائياً فور عودة الاتصال بالإنترنت.',
+          message: `تم حفظ الرصيد المباشر (${entriesToSend.length} طالب) محلياً وسيُزامن تلقائياً فور عودة الاتصال بالإنترنت.`,
         });
         return;
       }
 
       const res = result.response!;
-      try {
-        await saveDirectAttendanceBatchToFirestore(
-          directRows.map((r) => ({
-            inquiryCode: r.inquiryCode,
-            studentName: r.fullName,
-            academicYearId: selectedYearId ?? 1,
-            fullAbsentDays: r.fullAbsentDays,
-            absentLessons: r.absentLessons,
-            leaveDays: r.leaveDays,
-            notes: r.notes,
-            publishStatus: publishNow ? 'published' : 'draft',
-          }))
-        );
-      } catch {
-        // Backend REST already synced direct attendance to Cloud Firestore
+      if (directDraftKeyRef.current) {
+        clearLocalDraftKey(directDraftKeyRef.current);
       }
+      setDirectRestoredDraft(false);
       setDirectDirty(false);
       setDirectRawDrafts({});
       setFeedback({
         type: 'success',
-        message: `تم حفظ الرصيد المباشر للأيام والدروس في Cloud Firestore (${res.upsertedCount} طالب مضاف/محدث، ${res.clearedCount} مسحوب — ${publishNow ? 'منشور للبوابة العامة' : 'مسودة إدارية'}).`,
+        message: `تم حفظ الرصيد المباشر في Cloud Firestore (${res.upsertedCount} طالب مضاف/محدث، ${res.clearedCount} مسحوب — ${publishNow ? 'منشور للبوابة العامة' : 'مسودة إدارية'}).`,
       });
-      await loadDirect();
-      await loadSummary();
+      void loadDirect();
+      void loadSummary();
       onChanged();
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'تعذر حفظ الرصيد المباشر.' });
@@ -879,6 +1259,53 @@ export function AttendanceTab({
       setSavingDirect(false);
     }
   };
+
+  // Protect unsaved daily/direct attendance drafts strictly in local storage + IndexedDB (zero Firestore writes!)
+  useUnsavedDraftProtection({
+    hasPendingDrafts: canEdit && (dailyPendingCount > 0 || directPendingCount > 0),
+    onFlushLocalDraft: () => {
+      if (dailyDraftKeyRef.current && dailyRowsRef.current.length > 0) {
+        const modDaily = diffModifiedDailyAttendanceRows(
+          dailyRowsRef.current,
+          dailySavedSnapshotRef.current
+        );
+        if (modDaily.length > 0) {
+          const snap: Record<
+            string,
+            {
+              notes: string;
+              lessons: Array<{ lessonNumber: number; status: AttendanceLessonStatus; reason: string }>;
+            }
+          > = {};
+          for (const r of modDaily) {
+            snap[String(r.studentId)] = { notes: r.notes, lessons: r.lessons };
+          }
+          flushLocalDraftSnapshot(dailyDraftKeyRef.current, snap);
+        }
+      }
+      if (directDraftKeyRef.current && directRowsRef.current.length > 0) {
+        const modDirect = diffModifiedDirectAttendanceRows(
+          directRowsRef.current,
+          directSavedSnapshotRef.current
+        );
+        if (modDirect.length > 0) {
+          const snap: Record<
+            string,
+            { fullAbsentDays: number; absentLessons: number; leaveDays: number; notes: string }
+          > = {};
+          for (const r of modDirect) {
+            snap[String(r.studentId)] = {
+              fullAbsentDays: r.fullAbsentDays,
+              absentLessons: r.absentLessons,
+              leaveDays: r.leaveDays,
+              notes: r.notes,
+            };
+          }
+          flushLocalDraftSnapshot(directDraftKeyRef.current, snap);
+        }
+      }
+    },
+  });
 
   const handleDownloadDirectTemplate = async () => {
     if (!hasValidScope) {
@@ -1295,6 +1722,14 @@ export function AttendanceTab({
       {/* ===================================================================== */}
       {subTab === 'daily' && (
         <div className="space-y-4">
+          <PendingDraftBanner
+            pendingCount={dailyPendingCount}
+            restoredFromStorage={dailyRestoredDraft}
+            canPublish={canPublish}
+            busy={savingDaily}
+            onSaveAndPublishNow={() => void handleSaveDaily(canPublish)}
+            onDiscardDraft={handleDiscardDailyDraft}
+          />
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-2.5 items-end">
               <div className="min-w-0">
@@ -1405,7 +1840,7 @@ export function AttendanceTab({
               <div className="flex flex-wrap items-center gap-2">
                 {dailyDirty && (
                   <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-xs font-bold">
-                    تعديلات يومية غير محفوظة
+                    {dailyPendingCount} تعديل يومي غير محفوظ
                   </span>
                 )}
                 <ActionMenu
@@ -1443,7 +1878,11 @@ export function AttendanceTab({
                       className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Save className="w-3.5 h-3.5 text-[#C59B27]" />
-                      <span>{savingDaily ? 'جاري الحفظ...' : 'حفظ اليوم (مسودة)'}</span>
+                      <span>
+                        {savingDaily
+                          ? 'جاري الحفظ...'
+                          : `حفظ اليوم (مسودة)${dailyPendingCount > 0 ? ` (${dailyPendingCount})` : ''}`}
+                      </span>
                     </button>
                     {canPublish && (
                       <button
@@ -1847,6 +2286,14 @@ export function AttendanceTab({
       {/* ===================================================================== */}
       {subTab === 'direct' && (
         <div className="space-y-4">
+          <PendingDraftBanner
+            pendingCount={directPendingCount}
+            restoredFromStorage={directRestoredDraft}
+            canPublish={canPublish}
+            busy={savingDirect}
+            onSaveAndPublishNow={() => void handleSaveDirect(canPublish)}
+            onDiscardDraft={handleDiscardDirectDraft}
+          />
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3 items-end">
               <div className="min-w-0">
@@ -1925,7 +2372,7 @@ export function AttendanceTab({
               <div className="flex flex-wrap items-center gap-2">
                 {directDirty && (
                   <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-xs font-bold">
-                    تعديلات مباشرة غير محفوظة
+                    {directPendingCount} تعديل مباشر غير محفوظ
                   </span>
                 )}
                 <ActionMenu
@@ -1967,7 +2414,11 @@ export function AttendanceTab({
                       className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Save className="w-3.5 h-3.5 text-[#C59B27]" />
-                      <span>{savingDirect ? 'جاري الحفظ...' : 'حفظ الرصيد (مسودة)'}</span>
+                      <span>
+                        {savingDirect
+                          ? 'جاري الحفظ...'
+                          : `حفظ الرصيد (مسودة)${directPendingCount > 0 ? ` (${directPendingCount})` : ''}`}
+                      </span>
                     </button>
                     {canPublish && (
                       <button

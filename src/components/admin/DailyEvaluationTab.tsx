@@ -34,11 +34,16 @@ import type {
 } from '../../types/school.ts';
 import {
   buildLocalDraftKey,
+  clearLocalDraftEntries,
   clearLocalDraftKey,
+  diffModifiedDailyEvalEntries,
+  flushLocalDraftSnapshot,
   readLocalDraftMap,
+  rehydrateLocalDraftMapFromIndexedDB,
   writeLocalDraftBatch,
   writeLocalDraftEntry,
 } from '../../lib/silentLocalDrafts.ts';
+import { useUnsavedDraftProtection } from '../../lib/useUnsavedDraftProtection.ts';
 import {
   DAILY_EVAL_AUDIT_ACTION_LABELS,
   DAILY_EVAL_MONTH_LABELS,
@@ -75,6 +80,7 @@ import {
   type DailyEvalMatrixScale,
 } from './DailyEvaluationWorkspace.tsx';
 import { TeacherDailyEvalPanel } from './TeacherDailyEvalPanel.tsx';
+import { PendingDraftBanner } from './PendingDraftBanner.tsx';
 
 interface DailyEvaluationTabProps {
   currentAdmin: AdminUser;
@@ -184,9 +190,10 @@ export function DailyEvaluationTab({
   const [showAddPrepInput, setShowAddPrepInput] = useState(false);
   const [draftEntries, setDraftEntries] = useState<DailyStudentEvaluationEntry[]>([]);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [evalRestoredDraft, setEvalRestoredDraft] = useState(false);
   const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const autoSaveTimerRef = useRef<number | null>(null);
-  const autoSavingRef = useRef(false);
+  const savedEntriesSnapshotRef = useRef<Record<string, DailyStudentEvaluationEntry>>({});
+  const [snapshotVersion, setSnapshotVersion] = useState(0);
   const [busyAction, setBusyAction] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -352,8 +359,11 @@ export function DailyEvaluationTab({
   useEffect(() => {
     if (!activeSheet) {
       lastHydratedSheetRef.current = null;
+      savedEntriesSnapshotRef.current = {};
+      setSnapshotVersion((v) => v + 1);
       setDraftEntries([]);
       setHasUnsavedChanges(false);
+      setEvalRestoredDraft(false);
       setIsFullscreen(false);
       return;
     }
@@ -370,6 +380,13 @@ export function DailyEvaluationTab({
       existingEntries: entries,
       actorUsername: currentAdmin.username,
     });
+    const savedSnap: Record<string, DailyStudentEvaluationEntry> = {};
+    for (const row of built) {
+      savedSnap[row.studentNationalId] = row;
+    }
+    savedEntriesSnapshotRef.current = savedSnap;
+    setSnapshotVersion((v) => v + 1);
+
     const draftKey = buildLocalDraftKey({
       kind: 'daily_eval',
       owner: currentAdmin.username,
@@ -379,45 +396,77 @@ export function DailyEvaluationTab({
       subjectId: activeSheet.subjectId,
       extra: activeSheet.id,
     });
+    const applyStoredMap = (
+      sourceMap: Record<string, { value: Partial<DailyStudentEvaluationEntry> }>
+    ) => {
+      let restoredAny = false;
+      const merged = built.map((row) => {
+        const saved = sourceMap[row.studentNationalId]?.value;
+        if (!saved) return row;
+        restoredAny = true;
+        return {
+          ...row,
+          ...saved,
+          prepRatings: saved.prepRatings
+            ? { ...row.prepRatings, ...saved.prepRatings }
+            : row.prepRatings,
+          generalRatings: saved.generalRatings
+            ? { ...row.generalRatings, ...saved.generalRatings }
+            : row.generalRatings,
+          directGeneralScore:
+            saved.directGeneralScore !== undefined
+              ? saved.directGeneralScore
+              : row.directGeneralScore ?? null,
+          directGeneralLevelId:
+            saved.directGeneralLevelId !== undefined
+              ? saved.directGeneralLevelId
+              : row.directGeneralLevelId ?? null,
+          manualOverallScore:
+            saved.manualOverallScore !== undefined
+              ? saved.manualOverallScore
+              : row.manualOverallScore ?? null,
+          manualOverallLevelId:
+            saved.manualOverallLevelId !== undefined
+              ? saved.manualOverallLevelId
+              : row.manualOverallLevelId ?? null,
+        };
+      });
+      return { merged, restoredAny };
+    };
+
     const storedDrafts = readLocalDraftMap<Partial<DailyStudentEvaluationEntry>>(draftKey);
-    let restoredAny = false;
-    const merged = built.map((row) => {
-      const saved = storedDrafts[row.studentNationalId]?.value;
-      if (!saved) return row;
-      restoredAny = true;
-      return {
-        ...row,
-        ...saved,
-        prepRatings: saved.prepRatings
-          ? { ...row.prepRatings, ...saved.prepRatings }
-          : row.prepRatings,
-        generalRatings: saved.generalRatings
-          ? { ...row.generalRatings, ...saved.generalRatings }
-          : row.generalRatings,
-        directGeneralScore:
-          saved.directGeneralScore !== undefined
-            ? saved.directGeneralScore
-            : row.directGeneralScore ?? null,
-        directGeneralLevelId:
-          saved.directGeneralLevelId !== undefined
-            ? saved.directGeneralLevelId
-            : row.directGeneralLevelId ?? null,
-        manualOverallScore:
-          saved.manualOverallScore !== undefined
-            ? saved.manualOverallScore
-            : row.manualOverallScore ?? null,
-        manualOverallLevelId:
-          saved.manualOverallLevelId !== undefined
-            ? saved.manualOverallLevelId
-            : row.manualOverallLevelId ?? null,
-      };
-    });
+    const { merged, restoredAny } = applyStoredMap(storedDrafts);
+    const initialDirty = diffModifiedDailyEvalEntries(merged, savedSnap).length > 0;
     lastHydratedSheetRef.current = activeSheet.id;
     setDraftEntries(merged);
-    if (sheetChanged) {
-      setHasUnsavedChanges(restoredAny);
+    if (sheetChanged || restoredAny) {
+      setHasUnsavedChanges(initialDirty);
+      setEvalRestoredDraft(restoredAny && initialDirty);
+    } else {
+      setHasUnsavedChanges(false);
+      setEvalRestoredDraft(false);
     }
-  }, [activeSheet, entries, students, currentAdmin.username, hasUnsavedChanges]);
+
+    if (isTeacher && !isTeacherReadOnly) {
+      const targetSheetId = activeSheet.id;
+      void rehydrateLocalDraftMapFromIndexedDB<Partial<DailyStudentEvaluationEntry>>(draftKey).then(
+        (idbMap) => {
+          if (
+            lastHydratedSheetRef.current !== targetSheetId ||
+            Object.keys(idbMap).length === 0
+          ) {
+            return;
+          }
+          const rehydrated = applyStoredMap(idbMap);
+          if (!rehydrated.restoredAny) return;
+          const hasDiff = diffModifiedDailyEvalEntries(rehydrated.merged, savedSnap).length > 0;
+          setDraftEntries(rehydrated.merged);
+          setHasUnsavedChanges(hasDiff);
+          setEvalRestoredDraft(hasDiff);
+        }
+      );
+    }
+  }, [activeSheet, entries, students, currentAdmin.username, hasUnsavedChanges, isTeacher, isTeacherReadOnly]);
 
   // Keep selected prep column valid for teacher's active sheet
   useEffect(() => {
@@ -673,102 +722,100 @@ export function DailyEvaluationTab({
     noteVisibleToStudent: row.noteVisibleToStudent,
   });
 
-  const handlePrepCellChange = (studentNationalId: string, colId: string, val: string) => {
-    setDraftEntries((prev) => {
-      const next = prev.map((row) =>
-        row.studentNationalId === studentNationalId
-          ? {
-              ...row,
-              prepRatings: {
-                ...row.prepRatings,
-                [colId]: val || null,
-              },
-            }
-          : row
-      );
-      const updated = next.find((r) => r.studentNationalId === studentNationalId);
-      const dKey = getActiveDailyDraftKey();
-      if (dKey && updated) {
-        writeLocalDraftEntry(dKey, studentNationalId, serializeEntryDraftPayload(updated));
+  const syncSingleRowLocalDraft = (
+    updatedRow: DailyStudentEvaluationEntry | undefined,
+    nextAllEntries: DailyStudentEvaluationEntry[]
+  ) => {
+    const dKey = getActiveDailyDraftKey();
+    if (dKey && updatedRow) {
+      const isRowDirty =
+        diffModifiedDailyEvalEntries([updatedRow], savedEntriesSnapshotRef.current).length > 0;
+      if (isRowDirty) {
+        writeLocalDraftEntry(dKey, updatedRow.studentNationalId, serializeEntryDraftPayload(updatedRow));
+      } else {
+        clearLocalDraftEntries(dKey, [updatedRow.studentNationalId]);
       }
-      return next;
-    });
-    setHasUnsavedChanges(true);
+    }
+    const anyDirty =
+      diffModifiedDailyEvalEntries(nextAllEntries, savedEntriesSnapshotRef.current).length > 0;
+    setHasUnsavedChanges(anyDirty);
+    if (!anyDirty) {
+      setEvalRestoredDraft(false);
+    }
+  };
+
+  const handlePrepCellChange = (studentNationalId: string, colId: string, val: string) => {
+    const next = draftEntries.map((row) =>
+      row.studentNationalId === studentNationalId
+        ? {
+            ...row,
+            prepRatings: {
+              ...row.prepRatings,
+              [colId]: val || null,
+            },
+          }
+        : row
+    );
+    setDraftEntries(next);
+    const updated = next.find((r) => r.studentNationalId === studentNationalId);
+    syncSingleRowLocalDraft(updated, next);
   };
 
   const handleGeneralCellChange = (studentNationalId: string, critId: string, val: string) => {
-    setDraftEntries((prev) => {
-      const next = prev.map((row) =>
-        row.studentNationalId === studentNationalId
-          ? {
-              ...row,
-              generalRatings: {
-                ...row.generalRatings,
-                [critId]: val || null,
-              },
-            }
-          : row
-      );
-      const updated = next.find((r) => r.studentNationalId === studentNationalId);
-      const dKey = getActiveDailyDraftKey();
-      if (dKey && updated) {
-        writeLocalDraftEntry(dKey, studentNationalId, serializeEntryDraftPayload(updated));
-      }
-      return next;
-    });
-    setHasUnsavedChanges(true);
+    const next = draftEntries.map((row) =>
+      row.studentNationalId === studentNationalId
+        ? {
+            ...row,
+            generalRatings: {
+              ...row.generalRatings,
+              [critId]: val || null,
+            },
+          }
+        : row
+    );
+    setDraftEntries(next);
+    const updated = next.find((r) => r.studentNationalId === studentNationalId);
+    syncSingleRowLocalDraft(updated, next);
   };
 
   const handleDirectGeneralChange = (
     studentNationalId: string,
     patch: { levelId?: string | null; score?: number | null }
   ) => {
-    setDraftEntries((prev) => {
-      const next = prev.map((row) =>
-        row.studentNationalId === studentNationalId
-          ? {
-              ...row,
-              directGeneralLevelId:
-                patch.levelId !== undefined ? patch.levelId : row.directGeneralLevelId ?? null,
-              directGeneralScore:
-                patch.score !== undefined ? patch.score : row.directGeneralScore ?? null,
-            }
-          : row
-      );
-      const updated = next.find((r) => r.studentNationalId === studentNationalId);
-      const dKey = getActiveDailyDraftKey();
-      if (dKey && updated) {
-        writeLocalDraftEntry(dKey, studentNationalId, serializeEntryDraftPayload(updated));
-      }
-      return next;
-    });
-    setHasUnsavedChanges(true);
+    const next = draftEntries.map((row) =>
+      row.studentNationalId === studentNationalId
+        ? {
+            ...row,
+            directGeneralLevelId:
+              patch.levelId !== undefined ? patch.levelId : row.directGeneralLevelId ?? null,
+            directGeneralScore:
+              patch.score !== undefined ? patch.score : row.directGeneralScore ?? null,
+          }
+        : row
+    );
+    setDraftEntries(next);
+    const updated = next.find((r) => r.studentNationalId === studentNationalId);
+    syncSingleRowLocalDraft(updated, next);
   };
 
   const handleManualOverallChange = (
     studentNationalId: string,
     patch: { levelId?: string | null; score?: number | null }
   ) => {
-    setDraftEntries((prev) => {
-      const next = prev.map((row) =>
-        row.studentNationalId === studentNationalId
-          ? {
-              ...row,
-              manualOverallLevelId:
-                patch.levelId !== undefined ? patch.levelId : row.manualOverallLevelId ?? null,
-              manualOverallScore:
-                patch.score !== undefined ? patch.score : row.manualOverallScore ?? null,
-            }
-          : row
-      );
-      const updated = next.find((r) => r.studentNationalId === studentNationalId);
-      const dKey = getActiveDailyDraftKey();
-      if (dKey && updated) {
-        writeLocalDraftEntry(dKey, studentNationalId, serializeEntryDraftPayload(updated));
-      }
-      return next;
-    });
-    setHasUnsavedChanges(true);
+    const next = draftEntries.map((row) =>
+      row.studentNationalId === studentNationalId
+        ? {
+            ...row,
+            manualOverallLevelId:
+              patch.levelId !== undefined ? patch.levelId : row.manualOverallLevelId ?? null,
+            manualOverallScore:
+              patch.score !== undefined ? patch.score : row.manualOverallScore ?? null,
+          }
+        : row
+    );
+    setDraftEntries(next);
+    const updated = next.find((r) => r.studentNationalId === studentNationalId);
+    syncSingleRowLocalDraft(updated, next);
   };
 
   const handleBulkFillColumn = (params: {
@@ -780,6 +827,7 @@ export function DailyEvaluationTab({
   }) => {
     let updatedCount = 0;
     const bulkDrafts: Record<string, Partial<DailyStudentEvaluationEntry>> = {};
+    const revertedIds: string[] = [];
     const nextEntries = draftEntries.map((row) => {
       if (params.targetKind === 'prep') {
         const existing = row.prepRatings?.[params.targetId] || null;
@@ -793,7 +841,13 @@ export function DailyEvaluationTab({
             [params.targetId]: params.value,
           },
         };
-        bulkDrafts[row.studentNationalId] = serializeEntryDraftPayload(updatedRow);
+        if (
+          diffModifiedDailyEvalEntries([updatedRow], savedEntriesSnapshotRef.current).length > 0
+        ) {
+          bulkDrafts[row.studentNationalId] = serializeEntryDraftPayload(updatedRow);
+        } else {
+          revertedIds.push(row.studentNationalId);
+        }
         return updatedRow;
       }
       const existing = row.generalRatings?.[params.targetId] || null;
@@ -807,20 +861,34 @@ export function DailyEvaluationTab({
           [params.targetId]: params.value,
         },
       };
-      bulkDrafts[row.studentNationalId] = serializeEntryDraftPayload(updatedRow);
+      if (
+        diffModifiedDailyEvalEntries([updatedRow], savedEntriesSnapshotRef.current).length > 0
+      ) {
+        bulkDrafts[row.studentNationalId] = serializeEntryDraftPayload(updatedRow);
+      } else {
+        revertedIds.push(row.studentNationalId);
+      }
       return updatedRow;
     });
 
     if (updatedCount > 0) {
       const dKey = getActiveDailyDraftKey();
       if (dKey) {
-        writeLocalDraftBatch(dKey, bulkDrafts);
+        if (Object.keys(bulkDrafts).length > 0) {
+          writeLocalDraftBatch(dKey, bulkDrafts);
+        }
+        if (revertedIds.length > 0) {
+          clearLocalDraftEntries(dKey, revertedIds);
+        }
       }
+      const anyDirty =
+        diffModifiedDailyEvalEntries(nextEntries, savedEntriesSnapshotRef.current).length > 0;
       setDraftEntries(nextEntries);
-      setHasUnsavedChanges(true);
+      setHasUnsavedChanges(anyDirty);
+      if (!anyDirty) setEvalRestoredDraft(false);
       setBannerMsg({
         type: 'ok',
-        text: `تم تحديث ${params.targetLabel} لـ ${updatedCount} طالب وسيتم الحفظ تلقائياً في الخلفية.`,
+        text: `تم تحديث ${params.targetLabel} لـ ${updatedCount} طالب في المسودة المحلية (اضغط «حفظ» لاعتماد التغييرات).`,
       });
     } else {
       setBannerMsg({
@@ -830,83 +898,108 @@ export function DailyEvaluationTab({
     }
   };
 
-  const handleSaveEntries = async (silent = false) => {
-    if (!activeTeacherSheet || autoSavingRef.current) return null;
-    autoSavingRef.current = true;
+  const modifiedEvalEntries = useMemo(() => {
+    void snapshotVersion;
+    return diffModifiedDailyEvalEntries(draftEntries, savedEntriesSnapshotRef.current);
+  }, [draftEntries, snapshotVersion]);
+
+  const evalPendingCount =
+    isTeacher && !isTeacherReadOnly && Boolean(activeTeacherSheet)
+      ? modifiedEvalEntries.length
+      : 0;
+
+  const evalCompletenessForBanner = useMemo(() => {
+    if (!activeTeacherSheet) return false;
+    return (
+      evaluateSheetEvalCompleteness({
+        sheet: activeTeacherSheet,
+        entries: draftEntries,
+      }).incompleteCount === 0
+    );
+  }, [activeTeacherSheet, draftEntries]);
+
+  useUnsavedDraftProtection({
+    hasPendingDrafts: evalPendingCount > 0,
+    onFlushLocalDraft: () => {
+      if (!activeTeacherSheet || modifiedEvalEntries.length === 0) return;
+      const dKey = getActiveDailyDraftKey();
+      if (!dKey) return;
+      const payloadMap: Record<string, Partial<DailyStudentEvaluationEntry>> = {};
+      for (const row of modifiedEvalEntries) {
+        payloadMap[row.studentNationalId] = serializeEntryDraftPayload(row);
+      }
+      flushLocalDraftSnapshot(dKey, payloadMap);
+    },
+  });
+
+  const handleSaveEntries = async () => {
+    if (!activeTeacherSheet || busyAction) return null;
     const dKey = getActiveDailyDraftKey();
-    if (!silent) {
-      setAutoSaveState('saving');
-      setBusyAction(true);
-      setBannerMsg(null);
+    const dirtyRows = diffModifiedDailyEvalEntries(draftEntries, savedEntriesSnapshotRef.current);
+    if (dirtyRows.length === 0) {
+      if (dKey) clearLocalDraftKey(dKey);
+      setHasUnsavedChanges(false);
+      setEvalRestoredDraft(false);
+      setAutoSaveState('saved');
+      setBannerMsg({ type: 'ok', text: 'لا توجد تعديلات جديدة لإرسالها إلى السحابة.' });
+      return null;
     }
+
+    setAutoSaveState('saving');
+    setBusyAction(true);
+    setBannerMsg(null);
     try {
       const res = await saveDailyEvalSheetEntries({
         admin: currentAdmin,
         sheet: activeTeacherSheet,
-        entriesDraft: draftEntries,
+        entriesDraft: dirtyRows,
       });
+      const updatedSnap = { ...savedEntriesSnapshotRef.current };
+      for (const savedRow of res.entries) {
+        updatedSnap[savedRow.studentNationalId] = savedRow;
+      }
+      savedEntriesSnapshotRef.current = updatedSnap;
+      setSnapshotVersion((v) => v + 1);
       if (dKey) {
         clearLocalDraftKey(dKey);
       }
       setHasUnsavedChanges(false);
+      setEvalRestoredDraft(false);
       setAutoSaveState('saved');
-      if (!silent) {
-        setBannerMsg({ type: 'ok', text: 'تم حفظ التقييمات والملاحظات بنجاح.' });
-      }
+      setBannerMsg({
+        type: 'ok',
+        text: `تم حفظ التقييمات والملاحظات بنجاح (${dirtyRows.length} سجل معدّل).`,
+      });
       return res;
     } catch (err) {
-      setAutoSaveState(silent ? 'saved' : 'error');
-      if (!silent) {
-        setBannerMsg({
-          type: 'err',
-          text: err instanceof Error ? err.message : 'تعذر حفظ التقييمات.',
-        });
-      }
+      setAutoSaveState('error');
+      setBannerMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'تعذر حفظ التقييمات.',
+      });
       return null;
     } finally {
-      autoSavingRef.current = false;
-      if (!silent) setBusyAction(false);
+      setBusyAction(false);
     }
   };
 
-  // Silent background debounced save on every daily evaluation edit (never auto-publishes or disrupts input)
-  useEffect(() => {
-    if (!hasUnsavedChanges || !activeTeacherSheet || isTeacherReadOnly) return;
-    if (autoSaveTimerRef.current !== null) {
-      window.clearTimeout(autoSaveTimerRef.current);
+  const handleDiscardEvalDraft = () => {
+    if (!activeTeacherSheet) return;
+    const dKey = getActiveDailyDraftKey();
+    if (dKey) {
+      clearLocalDraftKey(dKey);
     }
-    autoSaveTimerRef.current = window.setTimeout(() => {
-      void handleSaveEntries(true);
-    }, 900);
-    return () => {
-      if (autoSaveTimerRef.current !== null) {
-        window.clearTimeout(autoSaveTimerRef.current);
-      }
-    };
-  }, [hasUnsavedChanges, draftEntries, activeTeacherSheet, isTeacherReadOnly]);
-
-  // Flush daily evaluation silently on app close / tab switch
-  useEffect(() => {
-    if (!activeTeacherSheet || isTeacherReadOnly) return;
-    const flushDaily = () => {
-      if (autoSaveTimerRef.current !== null) {
-        window.clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      if (hasUnsavedChanges) {
-        void handleSaveEntries(true);
-      }
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') flushDaily();
-    };
-    window.addEventListener('pagehide', flushDaily);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.removeEventListener('pagehide', flushDaily);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [activeTeacherSheet, isTeacherReadOnly, hasUnsavedChanges]);
+    setDraftEntries((prev) =>
+      prev.map((row) => savedEntriesSnapshotRef.current[row.studentNationalId] ?? row)
+    );
+    setHasUnsavedChanges(false);
+    setEvalRestoredDraft(false);
+    setAutoSaveState('idle');
+    setBannerMsg({
+      type: 'ok',
+      text: 'تم تجاهل المسودة المحلية واستعادة آخر نسخة محفوظة.',
+    });
+  };
 
   const handlePublishStatus = async (targetStatus: 'approved' | 'published') => {
     if (!activeTeacherSheet) return;
@@ -923,20 +1016,38 @@ export function DailyEvaluationTab({
     }
     setBusyAction(true);
     setBannerMsg(null);
+    const dKey = getActiveDailyDraftKey();
     try {
       let currentSheet = activeTeacherSheet;
       let currentEntries = draftEntries;
-      if (hasUnsavedChanges) {
+      const dirtyRows = diffModifiedDailyEvalEntries(draftEntries, savedEntriesSnapshotRef.current);
+      if (dirtyRows.length > 0) {
         const saved = await saveDailyEvalSheetEntries({
           admin: currentAdmin,
           sheet: activeTeacherSheet,
-          entriesDraft: draftEntries,
+          entriesDraft: dirtyRows,
           summaryNote: 'حفظ التغييرات قبل الاعتماد والنشر',
         });
         currentSheet = saved.sheet;
-        currentEntries = saved.entries;
-        setHasUnsavedChanges(false);
+        const savedByNationalId = new Map(
+          saved.entries.map((e) => [e.studentNationalId, e])
+        );
+        currentEntries = draftEntries.map(
+          (row) => savedByNationalId.get(row.studentNationalId) ?? row
+        );
+        const updatedSnap = { ...savedEntriesSnapshotRef.current };
+        for (const s of saved.entries) {
+          updatedSnap[s.studentNationalId] = s;
+        }
+        savedEntriesSnapshotRef.current = updatedSnap;
+        setSnapshotVersion((v) => v + 1);
       }
+
+      if (dKey) {
+        clearLocalDraftKey(dKey);
+      }
+      setHasUnsavedChanges(false);
+      setEvalRestoredDraft(false);
 
       await approveAndPublishDailyEvalSheet({
         admin: currentAdmin,
@@ -945,6 +1056,7 @@ export function DailyEvaluationTab({
         entries: currentEntries,
       });
 
+      setAutoSaveState('saved');
       setBannerMsg({
         type: 'ok',
         text:
@@ -959,6 +1071,14 @@ export function DailyEvaluationTab({
       });
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleSaveAndPublishEvalNow = async () => {
+    if (evalCompletenessForBanner) {
+      await handlePublishStatus('published');
+    } else {
+      await handleSaveEntries();
     }
   };
 
@@ -1015,8 +1135,9 @@ export function DailyEvaluationTab({
 
   const handleSaveStudentNote = async () => {
     if (!noteModalStudent || !activeTeacherSheet) return;
+    const targetId = noteModalStudent.studentNationalId;
     const updatedDraft = draftEntries.map((row) =>
-      row.studentNationalId === noteModalStudent.studentNationalId
+      row.studentNationalId === targetId
         ? {
             ...row,
             teacherNote: noteDraftText.trim(),
@@ -1024,23 +1145,44 @@ export function DailyEvaluationTab({
           }
         : row
     );
+    const updatedStudentRow = updatedDraft.find((r) => r.studentNationalId === targetId);
+    if (!updatedStudentRow) return;
     setDraftEntries(updatedDraft);
     setNoteModalStudent(null);
 
     setBusyAction(true);
     try {
-      await saveDailyEvalSheetEntries({
+      const savedRes = await saveDailyEvalSheetEntries({
         admin: currentAdmin,
         sheet: activeTeacherSheet,
-        entriesDraft: updatedDraft,
+        entriesDraft: [updatedStudentRow],
         summaryNote: `تحديث ملاحظة الطالب ${noteModalStudent.studentFullName}`,
       });
-      setHasUnsavedChanges(false);
+      const updatedSnap = { ...savedEntriesSnapshotRef.current };
+      for (const s of savedRes.entries) {
+        updatedSnap[s.studentNationalId] = s;
+      }
+      savedEntriesSnapshotRef.current = updatedSnap;
+      setSnapshotVersion((v) => v + 1);
+
+      const dKey = getActiveDailyDraftKey();
+      if (dKey) {
+        clearLocalDraftEntries(dKey, [targetId]);
+      }
+      const stillDirty = diffModifiedDailyEvalEntries(updatedDraft, updatedSnap).length > 0;
+      setHasUnsavedChanges(stillDirty);
+      if (!stillDirty) {
+        setEvalRestoredDraft(false);
+      }
       setBannerMsg({
         type: 'ok',
         text: `تم حفظ ملاحظة الطالب ${noteModalStudent.studentFullName}.`,
       });
     } catch (err) {
+      const dKey = getActiveDailyDraftKey();
+      if (dKey) {
+        writeLocalDraftEntry(dKey, targetId, serializeEntryDraftPayload(updatedStudentRow));
+      }
       setHasUnsavedChanges(true);
       setBannerMsg({
         type: 'err',
@@ -1291,38 +1433,51 @@ export function DailyEvaluationTab({
                   )}
                 </div>
               ) : (
-                <TeacherDailyEvalPanel
-                  sheet={activeTeacherSheet}
-                  entries={draftEntries}
-                  readOnly={isTeacherReadOnly}
-                  busy={busyAction}
-                  autoSaveState={autoSaveState}
-                  hasUnsavedChanges={hasUnsavedChanges}
-                  selectedPrepId={selectedPrepId}
-                  onSelectPrepId={setSelectedPrepId}
-                  showAddPrepInput={showAddPrepInput}
-                  newPrepTopic={newPrepTopic}
-                  onShowAddPrepInputChange={setShowAddPrepInput}
-                  onNewPrepTopicChange={setNewPrepTopic}
-                  onAddPrepColumn={() => void handleAddPrepColumn()}
-                  onRemovePrepColumn={(colId, label) => void handleRemovePrepColumn(colId, label)}
-                  onPrepChange={handlePrepCellChange}
-                  onGeneralChange={handleGeneralCellChange}
-                  onDirectGeneralChange={handleDirectGeneralChange}
-                  onManualOverallChange={handleManualOverallChange}
-                  onBulkFillColumn={handleBulkFillColumn}
-                  onSaveEntries={() => void handleSaveEntries(false)}
-                  onApproveOrPublish={(status) => void handlePublishStatus(status)}
-                  onOpenSettings={handleOpenSettingsModal}
-                  onEditNote={(entry) => {
-                    setNoteModalStudent(entry);
-                    setNoteDraftText(entry.teacherNote || '');
-                    setNoteDraftVisible(entry.noteVisibleToStudent !== false);
-                  }}
-                  onViewStudentReport={(entry, metrics) =>
-                    setDetailModalData({ sheet: activeTeacherSheet, entry, metrics })
-                  }
-                />
+                <div className="space-y-2.5">
+                  {!isTeacherReadOnly && (
+                    <PendingDraftBanner
+                      pendingCount={evalPendingCount}
+                      restoredFromStorage={evalRestoredDraft}
+                      canPublish={evalCompletenessForBanner}
+                      busy={busyAction}
+                      onSaveAndPublishNow={() => void handleSaveAndPublishEvalNow()}
+                      onDiscardDraft={handleDiscardEvalDraft}
+                    />
+                  )}
+                  <TeacherDailyEvalPanel
+                    sheet={activeTeacherSheet}
+                    entries={draftEntries}
+                    readOnly={isTeacherReadOnly}
+                    busy={busyAction}
+                    autoSaveState={autoSaveState}
+                    hasUnsavedChanges={hasUnsavedChanges}
+                    pendingCount={evalPendingCount}
+                    selectedPrepId={selectedPrepId}
+                    onSelectPrepId={setSelectedPrepId}
+                    showAddPrepInput={showAddPrepInput}
+                    newPrepTopic={newPrepTopic}
+                    onShowAddPrepInputChange={setShowAddPrepInput}
+                    onNewPrepTopicChange={setNewPrepTopic}
+                    onAddPrepColumn={() => void handleAddPrepColumn()}
+                    onRemovePrepColumn={(colId, label) => void handleRemovePrepColumn(colId, label)}
+                    onPrepChange={handlePrepCellChange}
+                    onGeneralChange={handleGeneralCellChange}
+                    onDirectGeneralChange={handleDirectGeneralChange}
+                    onManualOverallChange={handleManualOverallChange}
+                    onBulkFillColumn={handleBulkFillColumn}
+                    onSaveEntries={() => void handleSaveEntries()}
+                    onApproveOrPublish={(status) => void handlePublishStatus(status)}
+                    onOpenSettings={handleOpenSettingsModal}
+                    onEditNote={(entry) => {
+                      setNoteModalStudent(entry);
+                      setNoteDraftText(entry.teacherNote || '');
+                      setNoteDraftVisible(entry.noteVisibleToStudent !== false);
+                    }}
+                    onViewStudentReport={(entry, metrics) =>
+                      setDetailModalData({ sheet: activeTeacherSheet, entry, metrics })
+                    }
+                  />
+                </div>
               )}
             </>
           )}

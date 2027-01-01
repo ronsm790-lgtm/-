@@ -18,10 +18,16 @@ import {
   db,
   firestoreCommitOfflineSafe,
   isClientOffline,
+  isFirestoreOfflineError,
   resilientGetDoc,
   resilientGetDocs,
   uploadAnnouncementMediaFile,
 } from './firebase.ts';
+import {
+  areValuesStructurallyEqual,
+  executeOptimisticMutation,
+  realtimeListeners,
+} from './realtimeListenerManager.ts';
 import {
   listStoredAdmins,
   loadSchoolStructure,
@@ -359,9 +365,18 @@ export function subscribeToStudentInquiries(
   onThreads: (threads: PrivateInquiryThread[]) => void
 ): Unsubscribe {
   let disposed = false;
+  let lastEmitted: PrivateInquiryThread[] | null = null;
+
+  const deliverIfChanged = (threads: PrivateInquiryThread[]) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, threads)) return;
+    lastEmitted = threads;
+    onThreads(threads);
+  };
+
   const emitLocal = () => {
     const local = loadOfflinePrivateInquiries();
-    onThreads(filterInquiryInboxForActor(actor, local));
+    deliverIfChanged(filterInquiryInboxForActor(actor, local));
   };
 
   emitLocal();
@@ -370,38 +385,128 @@ export function subscribeToStudentInquiries(
     window.addEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
   }
 
-  let unsubLive: Unsubscribe | null = null;
   const cleanId = actor.kind === 'student' ? String(actor.nationalId || '').trim() : '';
-  if (!isClientOffline() && auth.currentUser && cleanId) {
-    unsubLive = onSnapshot(
-      query(
-        collection(db, 'private_inquiries'),
-        where('studentNationalId', '==', cleanId),
-        limit(100)
+  const canAttachLive = !isClientOffline() && Boolean(auth.currentUser) && Boolean(cleanId);
+  const unsubLive = realtimeListeners.subscribe<PrivateInquiryThread[]>({
+    key: `inquiries:student:${cleanId || 'anon'}`,
+    enabled: canAttachLive,
+    attach: ({ onData, onError }) =>
+      onSnapshot(
+        query(
+          collection(db, 'private_inquiries'),
+          where('studentNationalId', '==', cleanId),
+          limit(100)
+        ),
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const remote: PrivateInquiryThread[] = [];
+          snap.forEach((d) => {
+            remote.push(normalizeThread(d.id, d.data() as Record<string, unknown>));
+          });
+          onData(remote);
+        },
+        (err) => onError(err)
       ),
-      (snap) => {
-        if (disposed) return;
-        if (snap.metadata.fromCache && snap.empty) return;
-        const remote: PrivateInquiryThread[] = [];
-        snap.forEach((d) => {
-          remote.push(normalizeThread(d.id, d.data() as Record<string, unknown>));
-        });
-        const merged = mergeThreads(loadOfflinePrivateInquiries(), remote);
-        saveOfflinePrivateInquiries(merged);
-        onThreads(filterInquiryInboxForActor(actor, merged));
-      },
-      () => {
-        // fallback cleanly to cached + sync_meta updates
-      }
-    );
-  }
+    onData: (remote) => {
+      if (disposed) return;
+      const merged = mergeThreads(loadOfflinePrivateInquiries(), remote);
+      saveOfflinePrivateInquiries(merged);
+      deliverIfChanged(filterInquiryInboxForActor(actor, merged));
+    },
+    onError: () => {
+      // keep cached data on transient snapshot error
+    },
+  });
 
   return () => {
     disposed = true;
     if (typeof window !== 'undefined') {
       window.removeEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
     }
-    unsubLive?.();
+    unsubLive();
+  };
+}
+
+export function subscribeToStaffInquiries(
+  actor: InquiryActor,
+  onThreads: (threads: PrivateInquiryThread[]) => void
+): Unsubscribe {
+  let disposed = false;
+  let lastEmitted: PrivateInquiryThread[] | null = null;
+
+  const deliverIfChanged = (threads: PrivateInquiryThread[]) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, threads)) return;
+    lastEmitted = threads;
+    onThreads(threads);
+  };
+
+  const emitLocal = () => {
+    const local = loadOfflinePrivateInquiries();
+    deliverIfChanged(filterInquiryInboxForActor(actor, local));
+  };
+
+  emitLocal();
+  const onChanged = () => emitLocal();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
+  }
+
+  const isMgmt = actor.kind === 'management';
+  const teacherUsername = actor.kind === 'teacher' ? String(actor.username || '').trim() : '';
+  const canAttachLive =
+    !isClientOffline() &&
+    Boolean(auth.currentUser) &&
+    (isMgmt || Boolean(teacherUsername));
+  const channelKey = isMgmt
+    ? 'inquiries:staff:admin'
+    : `inquiries:staff:teacher:${teacherUsername || 'anon'}`;
+
+  const unsubLive = realtimeListeners.subscribe<PrivateInquiryThread[]>({
+    key: channelKey,
+    enabled: canAttachLive,
+    attach: ({ onData, onError }) => {
+      const q = isMgmt
+        ? query(
+            collection(db, 'private_inquiries'),
+            where('recipientType', '==', 'administration'),
+            limit(100)
+          )
+        : query(
+            collection(db, 'private_inquiries'),
+            where('teacherUsername', '==', teacherUsername),
+            limit(100)
+          );
+      return onSnapshot(
+        q,
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const remote: PrivateInquiryThread[] = [];
+          snap.forEach((d) => {
+            remote.push(normalizeThread(d.id, d.data() as Record<string, unknown>));
+          });
+          onData(remote);
+        },
+        (err) => onError(err)
+      );
+    },
+    onData: (remote) => {
+      if (disposed) return;
+      const merged = mergeThreads(loadOfflinePrivateInquiries(), remote);
+      saveOfflinePrivateInquiries(merged);
+      deliverIfChanged(filterInquiryInboxForActor(actor, merged));
+    },
+    onError: () => {
+      // keep cached data cleanly
+    },
+  });
+
+  return () => {
+    disposed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
+    }
+    unsubLive();
   };
 }
 
@@ -410,8 +515,17 @@ export function subscribeToInquiryMessages(
   onMessages: (messages: PrivateInquiryMessage[]) => void
 ): Unsubscribe {
   let disposed = false;
+  let lastEmitted: PrivateInquiryMessage[] | null = null;
+
+  const deliverIfChanged = (msgs: PrivateInquiryMessage[]) => {
+    if (disposed) return;
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, msgs)) return;
+    lastEmitted = msgs;
+    onMessages(msgs);
+  };
+
   const emitLocal = () => {
-    onMessages(loadOfflinePrivateInquiryMessages(inquiryId));
+    deliverIfChanged(loadOfflinePrivateInquiryMessages(inquiryId));
   };
 
   emitLocal();
@@ -420,37 +534,44 @@ export function subscribeToInquiryMessages(
     window.addEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
   }
 
-  let unsubLive: Unsubscribe | null = null;
-  if (!isClientOffline() && auth.currentUser && inquiryId) {
-    unsubLive = onSnapshot(
-      query(
-        collection(db, 'private_inquiry_messages'),
-        where('inquiryId', '==', inquiryId),
-        limit(200)
+  const canAttachLive = !isClientOffline() && Boolean(auth.currentUser) && Boolean(inquiryId);
+  const unsubLive = realtimeListeners.subscribe<PrivateInquiryMessage[]>({
+    key: `inquiries:messages:${inquiryId || 'none'}`,
+    enabled: canAttachLive,
+    attach: ({ onData, onError }) =>
+      onSnapshot(
+        query(
+          collection(db, 'private_inquiry_messages'),
+          where('inquiryId', '==', inquiryId),
+          limit(200)
+        ),
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const remote: PrivateInquiryMessage[] = [];
+          snap.forEach((d) => {
+            remote.push(normalizeMessage(d.id, d.data() as Record<string, unknown>));
+          });
+          onData(remote);
+        },
+        (err) => onError(err)
       ),
-      (snap) => {
-        if (disposed) return;
-        if (snap.metadata.fromCache && snap.empty) return;
-        const remote: PrivateInquiryMessage[] = [];
-        snap.forEach((d) => {
-          remote.push(normalizeMessage(d.id, d.data() as Record<string, unknown>));
-        });
-        const merged = mergeMessages(loadOfflinePrivateInquiryMessages(inquiryId), remote);
-        saveOfflinePrivateInquiryMessages(inquiryId, merged);
-        onMessages(merged);
-      },
-      () => {
-        // non-blocking fallback
-      }
-    );
-  }
+    onData: (remote) => {
+      if (disposed) return;
+      const merged = mergeMessages(loadOfflinePrivateInquiryMessages(inquiryId), remote);
+      saveOfflinePrivateInquiryMessages(inquiryId, merged);
+      deliverIfChanged(merged);
+    },
+    onError: () => {
+      // non-blocking fallback
+    },
+  });
 
   return () => {
     disposed = true;
     if (typeof window !== 'undefined') {
       window.removeEventListener(PRIVATE_INQUIRIES_EVENT, onChanged);
     }
-    unsubLive?.();
+    unsubLive();
   };
 }
 
@@ -641,51 +762,69 @@ export async function createPrivateInquiry(params: {
     createdAt: now,
   };
 
-  const prevThreads = loadOfflinePrivateInquiries();
-  saveOfflinePrivateInquiries([thread, ...prevThreads]);
-  saveOfflinePrivateInquiryMessages(inquiryId, [firstMessage]);
-  dispatchInquiriesChanged();
-
   try {
-    await firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread));
-    await firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage));
+    await executeOptimisticMutation({
+      snapshotPrev: () => ({
+        threads: loadOfflinePrivateInquiries(),
+        messages: loadOfflinePrivateInquiryMessages(inquiryId),
+      }),
+      applyOptimistic: () => {
+        saveOfflinePrivateInquiries([thread, ...loadOfflinePrivateInquiries()]);
+        saveOfflinePrivateInquiryMessages(inquiryId, [firstMessage]);
+        dispatchInquiriesChanged();
+      },
+      commit: async () => {
+        await Promise.all([
+          firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread)),
+          firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage)),
+        ]);
+      },
+      rollback: (prev) => {
+        saveOfflinePrivateInquiries(prev.threads);
+        saveOfflinePrivateInquiryMessages(inquiryId, prev.messages);
+        dispatchInquiriesChanged();
+      },
+      shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+    });
   } catch (err) {
     const classified = classifyFirestoreError(err, 'private_inquiries');
     throw new Error(classified.userMessage);
   }
-  bumpSyncMetaSection('inquiries');
+  void bumpSyncMetaSection('inquiries').catch(() => {});
 
-  try {
-    if (params.recipientType === 'administration') {
-      await emitAppNotification({
-        recipientKey: 'admin',
-        recipientRole: 'admin',
-        targetKeys: ['admin'],
-        category: 'inquiry_new',
-        title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
-        body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
-        isRead: false,
-        navigationTarget: 'inquiries',
-        navigationMeta: { inquiryId },
-        createdBy: actor.fullName,
-      });
-    } else if (matchedTeacher?.teacherUsername) {
-      await emitAppNotification({
-        recipientKey: matchedTeacher.teacherUsername,
-        recipientRole: 'teacher',
-        targetKeys: [`teacher:${matchedTeacher.teacherUsername}`],
-        category: 'inquiry_new',
-        title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
-        body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
-        isRead: false,
-        navigationTarget: 'inquiries',
-        navigationMeta: { inquiryId },
-        createdBy: actor.fullName,
-      });
+  void (async () => {
+    try {
+      if (params.recipientType === 'administration') {
+        await emitAppNotification({
+          recipientKey: 'admin',
+          recipientRole: 'admin',
+          targetKeys: ['admin'],
+          category: 'inquiry_new',
+          title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+          body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+          isRead: false,
+          navigationTarget: 'inquiries',
+          navigationMeta: { inquiryId },
+          createdBy: actor.fullName,
+        });
+      } else if (matchedTeacher?.teacherUsername) {
+        await emitAppNotification({
+          recipientKey: matchedTeacher.teacherUsername,
+          recipientRole: 'teacher',
+          targetKeys: [`teacher:${matchedTeacher.teacherUsername}`],
+          category: 'inquiry_new',
+          title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+          body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+          isRead: false,
+          navigationTarget: 'inquiries',
+          navigationMeta: { inquiryId },
+          createdBy: actor.fullName,
+        });
+      }
+    } catch {
+      // non-blocking notification
     }
-  } catch {
-    // non-blocking notification
-  }
+  })();
 
   return { inquiry: thread, message: firstMessage };
 }
@@ -777,38 +916,48 @@ export async function createStaffPrivateInquiryToStudent(params: {
     createdAt: now,
   };
 
-  const prevThreads = loadOfflinePrivateInquiries();
-  saveOfflinePrivateInquiries([thread, ...prevThreads]);
-  saveOfflinePrivateInquiryMessages(inquiryId, [firstMessage]);
-  dispatchInquiriesChanged();
-
   try {
-    await Promise.all([
-      firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread)),
-      firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage)),
-    ]);
+    await executeOptimisticMutation({
+      snapshotPrev: () => ({
+        threads: loadOfflinePrivateInquiries(),
+        messages: loadOfflinePrivateInquiryMessages(inquiryId),
+      }),
+      applyOptimistic: () => {
+        saveOfflinePrivateInquiries([thread, ...loadOfflinePrivateInquiries()]);
+        saveOfflinePrivateInquiryMessages(inquiryId, [firstMessage]);
+        dispatchInquiriesChanged();
+      },
+      commit: async () => {
+        await Promise.all([
+          firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiries', inquiryId), thread)),
+          firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), firstMessage)),
+        ]);
+      },
+      rollback: (prev) => {
+        saveOfflinePrivateInquiries(prev.threads);
+        saveOfflinePrivateInquiryMessages(inquiryId, prev.messages);
+        dispatchInquiriesChanged();
+      },
+      shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+    });
   } catch (err) {
     const classified = classifyFirestoreError(err, 'private_inquiries');
     throw new Error(classified.userMessage);
   }
-  bumpSyncMetaSection('inquiries');
+  void bumpSyncMetaSection('inquiries').catch(() => {});
 
-  try {
-    await emitAppNotification({
-      recipientKey: cleanNationalId,
-      recipientRole: 'student',
-      targetKeys: [`student:${cleanNationalId}`],
-      category: 'inquiry_reply',
-      title: getGenericNotificationTitle({ category: 'inquiry_reply', navigationTarget: 'inquiries' }),
-      body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
-      isRead: false,
-      navigationTarget: 'inquiries',
-      navigationMeta: { inquiryId },
-      createdBy: actor.fullName,
-    });
-  } catch {
-    // non-blocking notification
-  }
+  void emitAppNotification({
+    recipientKey: cleanNationalId,
+    recipientRole: 'student',
+    targetKeys: [`student:${cleanNationalId}`],
+    category: 'inquiry_reply',
+    title: getGenericNotificationTitle({ category: 'inquiry_reply', navigationTarget: 'inquiries' }),
+    body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+    isRead: false,
+    navigationTarget: 'inquiries',
+    navigationMeta: { inquiryId },
+    createdBy: actor.fullName,
+  }).catch(() => {});
 
   return { inquiry: thread, message: firstMessage };
 }
@@ -900,69 +1049,86 @@ export async function sendPrivateInquiryMessage(
   };
 
   const nextMessages = [...existingMessages, newMessage];
-  saveOfflinePrivateInquiryMessages(inquiryId, nextMessages);
-  saveOfflinePrivateInquiries(mergeThreads(loadOfflinePrivateInquiries(), [updatedThread]));
-  dispatchInquiriesChanged();
-
   try {
-    await Promise.all([
-      firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), newMessage)),
-      firestoreCommitOfflineSafe(
-        setDoc(doc(db, 'private_inquiries', inquiryId), updatedThread, { merge: true })
-      ),
-    ]);
+    await executeOptimisticMutation({
+      snapshotPrev: () => ({
+        threads: loadOfflinePrivateInquiries(),
+        messages: loadOfflinePrivateInquiryMessages(inquiryId),
+      }),
+      applyOptimistic: () => {
+        saveOfflinePrivateInquiryMessages(inquiryId, nextMessages);
+        saveOfflinePrivateInquiries(mergeThreads(loadOfflinePrivateInquiries(), [updatedThread]));
+        dispatchInquiriesChanged();
+      },
+      commit: async () => {
+        await Promise.all([
+          firestoreCommitOfflineSafe(setDoc(doc(db, 'private_inquiry_messages', msgId), newMessage)),
+          firestoreCommitOfflineSafe(
+            setDoc(doc(db, 'private_inquiries', inquiryId), updatedThread, { merge: true })
+          ),
+        ]);
+      },
+      rollback: (prev) => {
+        saveOfflinePrivateInquiries(prev.threads);
+        saveOfflinePrivateInquiryMessages(inquiryId, prev.messages);
+        dispatchInquiriesChanged();
+      },
+      shouldPreserveOnError: (err) => isFirestoreOfflineError(err),
+    });
   } catch (err) {
     const classified = classifyFirestoreError(err, 'private_inquiry_messages');
     throw new Error(classified.userMessage);
   }
-  bumpSyncMetaSection('inquiries');
+  void bumpSyncMetaSection('inquiries').catch(() => {});
 
-  try {
-    if (actor.kind !== 'student' && existingThread.studentNationalId) {
-      await emitAppNotification({
-        recipientKey: existingThread.studentNationalId,
-        recipientRole: 'student',
-        targetKeys: [`student:${existingThread.studentNationalId}`],
-        category: 'inquiry_reply',
-        title: getGenericNotificationTitle({ category: 'inquiry_reply', navigationTarget: 'inquiries' }),
-        body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
-        isRead: false,
-        navigationTarget: 'inquiries',
-        navigationMeta: { inquiryId },
-        createdBy: actor.fullName,
-      });
-    } else if (actor.kind === 'student') {
-      if (existingThread.recipientType === 'administration') {
+  void (async () => {
+    try {
+      if (actor.kind !== 'student' && existingThread.studentNationalId) {
         await emitAppNotification({
-          recipientKey: 'admin',
-          recipientRole: 'admin',
-          targetKeys: ['admin'],
-          category: 'inquiry_new',
-          title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+          recipientKey: existingThread.studentNationalId,
+          recipientRole: 'student',
+          targetKeys: [`student:${existingThread.studentNationalId}`],
+          category: 'inquiry_reply',
+          title: getGenericNotificationTitle({ category: 'inquiry_reply', navigationTarget: 'inquiries' }),
           body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
           isRead: false,
           navigationTarget: 'inquiries',
           navigationMeta: { inquiryId },
           createdBy: actor.fullName,
         });
-      } else if (existingThread.teacherUsername) {
-        await emitAppNotification({
-          recipientKey: existingThread.teacherUsername,
-          recipientRole: 'teacher',
-          targetKeys: [`teacher:${existingThread.teacherUsername}`],
-          category: 'inquiry_new',
-          title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
-          body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
-          isRead: false,
-          navigationTarget: 'inquiries',
-          navigationMeta: { inquiryId },
-          createdBy: actor.fullName,
-        });
+      } else if (actor.kind === 'student') {
+        if (existingThread.recipientType === 'administration') {
+          await emitAppNotification({
+            recipientKey: 'admin',
+            recipientRole: 'admin',
+            targetKeys: ['admin'],
+            category: 'inquiry_new',
+            title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+            body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+            isRead: false,
+            navigationTarget: 'inquiries',
+            navigationMeta: { inquiryId },
+            createdBy: actor.fullName,
+          });
+        } else if (existingThread.teacherUsername) {
+          await emitAppNotification({
+            recipientKey: existingThread.teacherUsername,
+            recipientRole: 'teacher',
+            targetKeys: [`teacher:${existingThread.teacherUsername}`],
+            category: 'inquiry_new',
+            title: getGenericNotificationTitle({ category: 'inquiry_new', navigationTarget: 'inquiries' }),
+            body: GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+            isRead: false,
+            navigationTarget: 'inquiries',
+            navigationMeta: { inquiryId },
+            createdBy: actor.fullName,
+          });
+        }
       }
+    } catch {
+      // non-blocking notification
     }
-  } catch {
-    // non-blocking notification
-  }
+  })();
 
   return { inquiry: updatedThread, message: newMessage };
 }

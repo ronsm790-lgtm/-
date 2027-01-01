@@ -44,6 +44,7 @@ import {
   verifyAnnouncementPublishAccess,
 } from '../lib/announcementsService.ts';
 import { auth } from '../lib/firebase.ts';
+import { mergeSilentCollection } from '../lib/realtimeListenerManager.ts';
 import {
   formatFirestorePermissionErrorArabic,
   type PublishReadinessResult,
@@ -238,7 +239,7 @@ export function HomeFeedSection({
   useEffect(() => {
     const unsub = subscribeToHomeAnnouncements(
       cacheScopeKey,
-      (list) => setAnnouncements(list),
+      (list) => setAnnouncements((prev) => mergeSilentCollection({ prev, next: list })),
       initialAnnouncementsRef.current,
       roleScope
     );

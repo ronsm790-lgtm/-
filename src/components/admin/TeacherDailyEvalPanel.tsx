@@ -42,6 +42,7 @@ interface TeacherDailyEvalPanelProps {
   busy: boolean;
   autoSaveState: 'idle' | 'saving' | 'saved' | 'error';
   hasUnsavedChanges: boolean;
+  pendingCount?: number;
   selectedPrepId: string;
   onSelectPrepId: (id: string) => void;
   showAddPrepInput: boolean;
@@ -98,6 +99,7 @@ export function TeacherDailyEvalPanel({
   busy,
   autoSaveState,
   hasUnsavedChanges,
+  pendingCount = 0,
   selectedPrepId,
   onSelectPrepId,
   showAddPrepInput,
@@ -235,9 +237,13 @@ export function TeacherDailyEvalPanel({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {autoSaveState === 'saving' || hasUnsavedChanges ? (
+          {autoSaveState === 'saving' ? (
             <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-[#1E4E8C] dark:text-blue-200 border border-blue-200 dark:border-blue-800 text-[10px] font-bold">
               جارٍ الحفظ...
+            </span>
+          ) : hasUnsavedChanges ? (
+            <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-[10px] font-bold">
+              مسودة محلية{pendingCount > 0 ? ` (${pendingCount})` : ''}
             </span>
           ) : autoSaveState === 'error' ? (
             <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800 text-[10px] font-bold">
@@ -249,7 +255,7 @@ export function TeacherDailyEvalPanel({
             </span>
           ) : (
             <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] font-bold">
-              محفوظ محلياً
+              متزامن
             </span>
           )}
           {!readOnly && (
@@ -260,7 +266,7 @@ export function TeacherDailyEvalPanel({
               className="h-7 inline-flex items-center gap-1 px-2.5 rounded-lg bg-[#0B1F3A] hover:bg-[#1E4E8C] text-white text-[10.5px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <Save className="w-3 h-3 text-[#E3B946]" />
-              <span>حفظ</span>
+              <span>حفظ{pendingCount > 0 ? ` (${pendingCount})` : ''}</span>
             </button>
           )}
         </div>

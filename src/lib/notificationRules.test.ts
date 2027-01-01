@@ -5,14 +5,26 @@ import {
   buildGradeNotificationDraft,
   buildObjectionNotificationDraft,
   buildScheduleNotificationDraft,
+  buildStudentPublishedGradeNotifications,
   classifySchoolInquiry,
   countUnreadNotifications,
+  formatPublishedGradesNotificationText,
   GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
   getGenericNotificationTitle,
+  hasEnteredGradeScore,
   resolveNotificationNavigationTarget,
 } from './notificationRules.ts';
 
-test('grade and objection notification drafts enforce published visibility, fixed generic titles, and route properly without leaking scores', () => {
+test('grade and objection notification drafts enforce published visibility, empty-score rejection, exact wording, and route properly without leaking numeric scores', () => {
+  assert.equal(hasEnteredGradeScore(null), false);
+  assert.equal(hasEnteredGradeScore(undefined), false);
+  assert.equal(hasEnteredGradeScore(''), false);
+  assert.equal(hasEnteredGradeScore('   '), false);
+  assert.equal(hasEnteredGradeScore(Number.NaN), false);
+  assert.equal(hasEnteredGradeScore(0), true);
+  assert.equal(hasEnteredGradeScore('0'), true);
+  assert.equal(hasEnteredGradeScore(88), true);
+
   const unpublishedGrade = buildGradeNotificationDraft({
     studentNationalId: '199912345678',
     studentName: 'حسين علي',
@@ -27,11 +39,25 @@ test('grade and objection notification drafts enforce published visibility, fixe
   });
   assert.equal(unpublishedGrade, null);
 
-  const publishedGrade = buildGradeNotificationDraft({
+  const emptyScorePublishedGrade = buildGradeNotificationDraft({
     studentNationalId: '199912345678',
     studentName: 'حسين علي',
     subjectId: 5,
     subjectName: 'الرياضيات',
+    examId: 2,
+    examName: 'نصف السنة',
+    score: null,
+    status: 'published',
+    actorName: 'المدير',
+    action: 'published',
+  });
+  assert.equal(emptyScorePublishedGrade, null);
+
+  const publishedGrade = buildGradeNotificationDraft({
+    studentNationalId: '199912345678',
+    studentName: 'حسين علي',
+    subjectId: 5,
+    subjectName: 'الإسلامية',
     examId: 2,
     examName: 'نصف السنة',
     score: 88,
@@ -43,12 +69,12 @@ test('grade and objection notification drafts enforce published visibility, fixe
   assert.equal(publishedGrade.category, 'grade_published');
   assert.equal(publishedGrade.navigationTarget, 'grades');
   assert.equal(publishedGrade.recipientKey, '199912345678');
-  assert.equal(publishedGrade.title, 'تم نشر درجتك');
-  assert.equal(publishedGrade.body, GENERIC_NOTIFICATION_PLACEHOLDER_BODY);
+  assert.equal(
+    publishedGrade.body,
+    'تم نشر درجتك في مادة الإسلامية لامتحان نصف السنة'
+  );
   assert.equal(publishedGrade.title.includes('88'), false);
   assert.equal(publishedGrade.body.includes('88'), false);
-  assert.equal(publishedGrade.title.includes('الرياضيات'), false);
-  assert.equal(publishedGrade.body.includes('الرياضيات'), false);
 
   const unresolvedObjection = buildObjectionNotificationDraft({
     studentNationalId: '199912345678',
@@ -86,6 +112,304 @@ test('grade and objection notification drafts enforce published visibility, fixe
   assert.equal(publishedObjection.body, GENERIC_NOTIFICATION_PLACEHOLDER_BODY);
   assert.equal(publishedObjection.body.includes('92'), false);
   assert.equal(publishedObjection.body.includes('تصحيح الجمع'), false);
+});
+
+test('buildStudentPublishedGradeNotifications filters empty scores, formats single/multiple/all subjects accurately, and deduplicates unless scores change', () => {
+  assert.equal(
+    formatPublishedGradesNotificationText({
+      examName: 'نصف السنة',
+      subjectNames: ['الإسلامية'],
+      allSubjectsPublished: false,
+    }).body,
+    'تم نشر درجتك في مادة الإسلامية لامتحان نصف السنة'
+  );
+  assert.equal(
+    formatPublishedGradesNotificationText({
+      examName: 'نصف السنة',
+      subjectNames: ['الرياضيات', 'الفيزياء'],
+      allSubjectsPublished: false,
+    }).body,
+    'تم نشر درجاتك في المواد: الرياضيات، الفيزياء لامتحان نصف السنة'
+  );
+  assert.equal(
+    formatPublishedGradesNotificationText({
+      examName: 'نصف السنة',
+      subjectNames: ['الإسلامية', 'العربية', 'الرياضيات'],
+      allSubjectsPublished: true,
+    }).body,
+    'تم نشر درجتك في جميع المواد لامتحان نصف السنة'
+  );
+
+  // Batch publish across all subjects (3 published subjects in exam):
+  // - Student A: has all 3 subjects (including score 0) -> "جميع المواد"
+  // - Student B: has only 2 subjects -> "المواد: العربية، الفيزياء"
+  // - Student C: has only 1 subject -> "مادة الكيمياء"
+  // - Student D: has null / empty / whitespace scores only -> excluded completely (0 notifications)
+  const batchPlan = buildStudentPublishedGradeNotifications({
+    actorName: 'المدير',
+    action: 'published',
+    isAllSubjectsBatch: true,
+    publishedSubjectCount: 3,
+    nowIso: '2027-01-01T10:00:00.000Z',
+    items: [
+      {
+        studentNationalId: '1001',
+        studentName: 'أحمد',
+        subjectId: 1,
+        subjectName: 'الإسلامية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 95,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1001',
+        studentName: 'أحمد',
+        subjectId: 2,
+        subjectName: 'العربية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 0,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1001',
+        studentName: 'أحمد',
+        subjectId: 3,
+        subjectName: 'الرياضيات',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 88,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1002',
+        studentName: 'باقر',
+        subjectId: 2,
+        subjectName: 'العربية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 77,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1002',
+        studentName: 'باقر',
+        subjectId: 4,
+        subjectName: 'الفيزياء',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 81,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1002',
+        studentName: 'باقر',
+        subjectId: 1,
+        subjectName: 'الإسلامية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: '   ',
+        status: 'published',
+      },
+      {
+        studentNationalId: '1003',
+        studentName: 'جعفر',
+        subjectId: 5,
+        subjectName: 'الكيمياء',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 64,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1004',
+        studentName: 'حسن',
+        subjectId: 1,
+        subjectName: 'الإسلامية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: null,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1004',
+        studentName: 'حسن',
+        subjectId: 2,
+        subjectName: 'العربية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: '',
+        status: 'published',
+      },
+    ],
+  });
+
+  assert.equal(batchPlan.length, 3);
+  const byStudent = new Map(batchPlan.map((p) => [p.notification.recipientKey, p]));
+  assert.equal(byStudent.has('1004'), false);
+  assert.equal(
+    byStudent.get('1001')?.notification.body,
+    'تم نشر درجتك في جميع المواد لامتحان نصف السنة'
+  );
+  assert.equal(
+    byStudent.get('1002')?.notification.body,
+    'تم نشر درجاتك في المواد: العربية، الفيزياء لامتحان نصف السنة'
+  );
+  assert.equal(
+    byStudent.get('1003')?.notification.body,
+    'تم نشر درجتك في مادة الكيمياء لامتحان نصف السنة'
+  );
+  assert.equal(byStudent.get('1001')?.operation, 'create');
+
+  // Re-pressing Publish with identical scores -> 0 notifications emitted
+  const existingNotifications = batchPlan.map((p) => p.notification);
+  const repeatUnchanged = buildStudentPublishedGradeNotifications({
+    actorName: 'المدير',
+    action: 'published',
+    isAllSubjectsBatch: true,
+    publishedSubjectCount: 3,
+    existingNotifications,
+    nowIso: '2027-01-01T10:05:00.000Z',
+    items: [
+      {
+        studentNationalId: '1001',
+        studentName: 'أحمد',
+        subjectId: 1,
+        subjectName: 'الإسلامية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 95,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1001',
+        studentName: 'أحمد',
+        subjectId: 2,
+        subjectName: 'العربية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 0,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1001',
+        studentName: 'أحمد',
+        subjectId: 3,
+        subjectName: 'الرياضيات',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 88,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1003',
+        studentName: 'جعفر',
+        subjectId: 5,
+        subjectName: 'الكيمياء',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 64,
+        status: 'published',
+      },
+    ],
+  });
+  assert.equal(repeatUnchanged.length, 0);
+
+  // Single-subject publish check against already-published batch: if score unchanged -> skip; if changed -> update
+  const singleUnchanged = buildStudentPublishedGradeNotifications({
+    actorName: 'المدير',
+    action: 'published',
+    existingNotifications,
+    items: [
+      {
+        studentNationalId: '1001',
+        studentName: 'أحمد',
+        subjectId: 3,
+        subjectName: 'الرياضيات',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 88,
+        status: 'published',
+      },
+    ],
+  });
+  assert.equal(singleUnchanged.length, 0);
+
+  // Updating student 1001's math score from 88 -> 93 and re-publishing -> emits notification!
+  const singleChanged = buildStudentPublishedGradeNotifications({
+    actorName: 'المدير',
+    action: 'published',
+    existingNotifications,
+    nowIso: '2027-01-01T10:10:00.000Z',
+    items: [
+      {
+        studentNationalId: '1001',
+        studentName: 'أحمد',
+        subjectId: 3,
+        subjectName: 'الرياضيات',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 93,
+        status: 'published',
+      },
+    ],
+  });
+  assert.equal(singleChanged.length, 1);
+  assert.equal(
+    singleChanged[0].notification.body,
+    'تم نشر درجتك في مادة الرياضيات لامتحان نصف السنة'
+  );
+  assert.equal(singleChanged[0].notification.isRead, false);
+
+  // Re-pressing Publish All when student 1002 score changed from 77 -> 82 -> emits update operation reusing existing doc ID
+  const batchChanged = buildStudentPublishedGradeNotifications({
+    actorName: 'المدير',
+    action: 'published',
+    isAllSubjectsBatch: true,
+    publishedSubjectCount: 3,
+    existingNotifications,
+    nowIso: '2027-01-01T10:15:00.000Z',
+    items: [
+      {
+        studentNationalId: '1002',
+        studentName: 'باقر',
+        subjectId: 2,
+        subjectName: 'العربية',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 82,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1002',
+        studentName: 'باقر',
+        subjectId: 4,
+        subjectName: 'الفيزياء',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 81,
+        status: 'published',
+      },
+      {
+        studentNationalId: '1003',
+        studentName: 'جعفر',
+        subjectId: 5,
+        subjectName: 'الكيمياء',
+        examId: 5,
+        examName: 'نصف السنة',
+        score: 64,
+        status: 'published',
+      },
+    ],
+  });
+  assert.equal(batchChanged.length, 1);
+  assert.equal(batchChanged[0].operation, 'update');
+  assert.equal(batchChanged[0].notification.recipientKey, '1002');
+  assert.equal(
+    batchChanged[0].notification.id,
+    byStudent.get('1002')!.notification.id
+  );
 });
 
 test('schedule notification draft scopes students to exact class/section, uses generic titles, and deep-links to schedules', () => {

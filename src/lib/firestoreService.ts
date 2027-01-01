@@ -3,19 +3,27 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
+  onSnapshot,
   query,
   setDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import {
   auth,
   db,
   handleFirestoreError,
+  isClientOffline,
   OperationType,
   resilientGetDoc,
   resilientGetDocs,
 } from './firebase.ts';
+import {
+  areValuesStructurallyEqual,
+  realtimeListeners,
+} from './realtimeListenerManager.ts';
 import {
   isPlaceholderStudentName,
   normalizeNationalIdInput,
@@ -451,6 +459,70 @@ export async function fetchGradesForStudentFromFirestore(
 }
 
 /**
+ * Subscribes silently in real time to published grades for a specific student via
+ * the deduplicated, visibility-aware listener registry.
+ */
+export function subscribeToStudentPublishedGrades(
+  nationalId: string,
+  yearId: number | null | undefined,
+  onGrades: (grades: FirestoreGradeDoc[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const code = normalizeCompactId(nationalId) || normalizeNationalIdInput(nationalId);
+  if (!code) return () => {};
+
+  let disposed = false;
+  let lastEmitted: FirestoreGradeDoc[] | null = null;
+
+  return realtimeListeners.subscribe<FirestoreGradeDoc[]>({
+    key: `grades:student:${code}`,
+    enabled: !isClientOffline(),
+    attach: ({ onData, onError: pushError }) =>
+      onSnapshot(
+        query(collection(db, 'grades'), where('inquiryCode', '==', code), limit(200)),
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const all: FirestoreGradeDoc[] = [];
+          snap.forEach((d) => {
+            const data = d.data() as FirestoreGradeDoc;
+            const docYearId = Number(data.academicYearId) || 1;
+            all.push({
+              ...data,
+              inquiryCode: String(data.inquiryCode || code),
+              academicYearId: docYearId,
+              subjectId: Number(data.subjectId),
+              examId: Number(data.examId),
+              score: data.score !== null && data.score !== undefined ? Number(data.score) : null,
+              status: (data.status as GradeStatus) || 'draft',
+            });
+          });
+          all.sort((a, b) =>
+            a.subjectId !== b.subjectId
+              ? a.subjectId - b.subjectId
+              : a.examId - b.examId
+          );
+          onData(all);
+        },
+        (err) => pushError(err)
+      ),
+    onData: (allGrades) => {
+      if (disposed) return;
+      const filtered = allGrades.filter((g) => {
+        if (g.status !== 'published') return false;
+        if (yearId && Number(g.academicYearId || 1) !== yearId) return false;
+        return true;
+      });
+      if (lastEmitted && areValuesStructurallyEqual(lastEmitted, filtered)) return;
+      lastEmitted = filtered;
+      onGrades(filtered);
+    },
+    onError: (err) => {
+      onError?.(err);
+    },
+  });
+}
+
+/**
  * Saves multiple grades into Cloud Firestore
  */
 export async function saveGradesToFirestore(
@@ -507,7 +579,7 @@ export async function saveGradesToFirestore(
       }
       await batch.commit();
     }
-    await bumpSyncMetaSection('grades').catch(() => {});
+    void bumpSyncMetaSection('grades').catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'grades');
   }
@@ -592,6 +664,120 @@ export async function fetchAttendanceForStudentFromFirestore(
 }
 
 /**
+ * Subscribes silently in real time to both direct and daily attendance records for a student.
+ */
+export function subscribeToStudentAttendance(
+  nationalId: string,
+  yearId: number | null | undefined,
+  onAttendance: (payload: {
+    direct: FirestoreAttendanceDirectDoc | null;
+    dailyLessons: FirestoreAttendanceLessonDoc[];
+  }) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const code = normalizeCompactId(nationalId) || normalizeNationalIdInput(nationalId);
+  if (!code) return () => {};
+
+  let disposed = false;
+  let directReady = false;
+  let dailyReady = false;
+  let directDocs: Array<{ id: string; data: FirestoreAttendanceDirectDoc }> = [];
+  let lessonDocs: FirestoreAttendanceLessonDoc[] = [];
+  let lastEmitted: {
+    direct: FirestoreAttendanceDirectDoc | null;
+    dailyLessons: FirestoreAttendanceLessonDoc[];
+  } | null = null;
+
+  const emitCombined = () => {
+    if (disposed || (!directReady && !dailyReady)) return;
+
+    const preferredId = yearId && yearId > 1 ? `y${yearId}_${code}` : code;
+    const matchingDirect = directDocs.filter(
+      (item) => !yearId || Number(item.data.academicYearId || 1) === yearId
+    );
+    const chosenDirectEntry =
+      matchingDirect.find((item) => item.id === preferredId) ??
+      [...matchingDirect].sort((a, b) =>
+        String(b.data.updatedAt || '').localeCompare(String(a.data.updatedAt || ''))
+      )[0] ??
+      null;
+
+    const filteredLessons = lessonDocs.filter(
+      (item) => !yearId || Number(item.academicYearId || 1) === yearId
+    );
+
+    const payload = {
+      direct: chosenDirectEntry ? chosenDirectEntry.data : null,
+      dailyLessons: filteredLessons,
+    };
+    if (lastEmitted && areValuesStructurallyEqual(lastEmitted, payload)) return;
+    lastEmitted = payload;
+    onAttendance(payload);
+  };
+
+  const unsubDirect = realtimeListeners.subscribe<
+    Array<{ id: string; data: FirestoreAttendanceDirectDoc }>
+  >({
+    key: `attendance_direct:student:${code}`,
+    enabled: !isClientOffline(),
+    attach: ({ onData, onError: pushError }) =>
+      onSnapshot(
+        query(collection(db, 'attendance_direct'), where('inquiryCode', '==', code), limit(10)),
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const items: Array<{ id: string; data: FirestoreAttendanceDirectDoc }> = [];
+          snap.forEach((d) => {
+            items.push({ id: d.id, data: d.data() as FirestoreAttendanceDirectDoc });
+          });
+          onData(items);
+        },
+        (err) => pushError(err)
+      ),
+    onData: (items) => {
+      directDocs = items;
+      directReady = true;
+      emitCombined();
+    },
+    onError: (err) => onError?.(err),
+  });
+
+  const unsubDaily = realtimeListeners.subscribe<FirestoreAttendanceLessonDoc[]>({
+    key: `attendance:student:${code}`,
+    enabled: !isClientOffline(),
+    attach: ({ onData, onError: pushError }) =>
+      onSnapshot(
+        query(collection(db, 'attendance'), where('inquiryCode', '==', code), limit(150)),
+        (snap) => {
+          if (snap.metadata.fromCache && snap.empty) return;
+          const items: FirestoreAttendanceLessonDoc[] = [];
+          snap.forEach((d) => {
+            items.push(d.data() as FirestoreAttendanceLessonDoc);
+          });
+          items.sort((a, b) =>
+            a.date !== b.date
+              ? String(b.date || '').localeCompare(String(a.date || ''))
+              : Number(a.lessonNumber || 0) - Number(b.lessonNumber || 0)
+          );
+          onData(items);
+        },
+        (err) => pushError(err)
+      ),
+    onData: (items) => {
+      lessonDocs = items;
+      dailyReady = true;
+      emitCombined();
+    },
+    onError: (err) => onError?.(err),
+  });
+
+  return () => {
+    disposed = true;
+    unsubDirect();
+    unsubDaily();
+  };
+}
+
+/**
  * Saves direct attendance (days and lessons) for a student to Cloud Firestore
  */
 export async function saveDirectAttendanceToFirestore(
@@ -611,7 +797,7 @@ export async function saveDirectAttendanceToFirestore(
       },
       { merge: true }
     );
-    await bumpSyncMetaSection('attendance').catch(() => {});
+    void bumpSyncMetaSection('attendance').catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `attendance_direct/${code}`);
   }
@@ -642,7 +828,7 @@ export async function saveDirectAttendanceBatchToFirestore(
       );
     }
     await batch.commit();
-    await bumpSyncMetaSection('attendance').catch(() => {});
+    void bumpSyncMetaSection('attendance').catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'attendance_direct');
   }
@@ -677,7 +863,7 @@ export async function saveDailyAttendanceToFirestore(
       }
       await batch.commit();
     }
-    await bumpSyncMetaSection('attendance').catch(() => {});
+    void bumpSyncMetaSection('attendance').catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'attendance');
   }

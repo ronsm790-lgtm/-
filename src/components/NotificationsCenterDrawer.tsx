@@ -3,6 +3,8 @@ import { Bell, BellRing, Check, CheckCheck, X } from 'lucide-react';
 import {
   APP_NOTIFICATION_CATEGORY_LABELS,
   countUnreadNotifications,
+  GENERIC_NOTIFICATION_PLACEHOLDER_BODY,
+  GENERIC_PUSH_PLACEHOLDER_BODY,
   getGenericNotificationTitle,
   resolveNotificationNavigationTarget,
 } from '../lib/notificationRules.ts';
@@ -246,8 +248,14 @@ export function NotificationsCenterDrawer({
                       : ''}
                   </span>
                 </div>
-                <p className="text-xs font-bold text-[#0B1F3A]">
-                  {getGenericNotificationTitle(n)}
+                <p className="text-xs font-bold text-[#0B1F3A] leading-relaxed">
+                  {n.category === 'grade_published' &&
+                  n.body &&
+                  n.body.trim() &&
+                  n.body !== GENERIC_NOTIFICATION_PLACEHOLDER_BODY &&
+                  n.body !== GENERIC_PUSH_PLACEHOLDER_BODY
+                    ? n.body
+                    : getGenericNotificationTitle(n)}
                 </p>
                 <div className="flex items-center justify-between pt-1 text-[10px] text-slate-400">
                   <span>{n.createdBy}</span>

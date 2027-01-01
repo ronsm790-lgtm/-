@@ -3608,7 +3608,52 @@ async function startServer() {
     });
     triggerAutoBackupSnapshot();
 
-    res.json({ ok: true, updatedCount: info.changes });
+    const publishedItems =
+      targetStatus === 'published'
+        ? ((
+            isAllSections
+              ? db
+                  .prepare(
+                    `SELECT st.inquiry_code as studentNationalId, st.full_name as studentName,
+                            g.subject_id as subjectId, sub.name as subjectName,
+                            g.exam_id as examId, ex.name as examName,
+                            g.score as score
+                     FROM grades g
+                     JOIN students st ON st.id = g.student_id
+                     JOIN subjects sub ON sub.id = g.subject_id
+                     JOIN exams ex ON ex.id = g.exam_id
+                     WHERE g.academic_year_id = ? AND g.exam_id = ? AND g.subject_id = ?
+                       AND g.score IS NOT NULL AND g.status = 'published'
+                       AND st.class_id = ? AND st.is_active = 1`
+                  )
+                  .all(yearId, examId, subjectId, classId)
+              : db
+                  .prepare(
+                    `SELECT st.inquiry_code as studentNationalId, st.full_name as studentName,
+                            g.subject_id as subjectId, sub.name as subjectName,
+                            g.exam_id as examId, ex.name as examName,
+                            g.score as score
+                     FROM grades g
+                     JOIN students st ON st.id = g.student_id
+                     JOIN subjects sub ON sub.id = g.subject_id
+                     JOIN exams ex ON ex.id = g.exam_id
+                     WHERE g.academic_year_id = ? AND g.exam_id = ? AND g.subject_id = ?
+                       AND g.score IS NOT NULL AND g.status = 'published'
+                       AND st.class_id = ? AND st.section_id = ? AND st.is_active = 1`
+                  )
+                  .all(yearId, examId, subjectId, classId, sectionId)
+          ) as Array<{
+            studentNationalId: string;
+            studentName: string;
+            subjectId: number;
+            subjectName: string;
+            examId: number;
+            examName: string;
+            score: number;
+          }>).filter((row) => row.score !== null && Number.isFinite(Number(row.score)))
+        : [];
+
+    res.json({ ok: true, updatedCount: info.changes, publishedItems });
   });
 
   app.post('/api/admin/grades/publish-all-subjects', requireAdmin, requireManager, requirePerm('publishGrades'), async (req: AdminRequest, res) => {
@@ -3663,6 +3708,53 @@ async function startServer() {
             .get(yearId, examId, yearId, classId, sectionId)
     ) as { c: number };
 
+    const publishedItems =
+      targetStatus === 'published'
+        ? ((
+            isAllSections
+              ? db
+                  .prepare(
+                    `SELECT st.inquiry_code as studentNationalId, st.full_name as studentName,
+                            g.subject_id as subjectId, sub.name as subjectName,
+                            g.exam_id as examId, ex.name as examName,
+                            g.score as score
+                     FROM grades g
+                     JOIN students st ON st.id = g.student_id
+                     JOIN subjects sub ON sub.id = g.subject_id
+                     JOIN exams ex ON ex.id = g.exam_id
+                     WHERE g.academic_year_id = ? AND g.exam_id = ?
+                       AND g.score IS NOT NULL AND g.status = 'published'
+                       AND st.class_id = ? AND st.is_active = 1
+                     ORDER BY sub.display_order ASC, sub.id ASC`
+                  )
+                  .all(yearId, examId, classId)
+              : db
+                  .prepare(
+                    `SELECT st.inquiry_code as studentNationalId, st.full_name as studentName,
+                            g.subject_id as subjectId, sub.name as subjectName,
+                            g.exam_id as examId, ex.name as examName,
+                            g.score as score
+                     FROM grades g
+                     JOIN students st ON st.id = g.student_id
+                     JOIN subjects sub ON sub.id = g.subject_id
+                     JOIN exams ex ON ex.id = g.exam_id
+                     WHERE g.academic_year_id = ? AND g.exam_id = ?
+                       AND g.score IS NOT NULL AND g.status = 'published'
+                       AND st.class_id = ? AND st.section_id = ? AND st.is_active = 1
+                     ORDER BY sub.display_order ASC, sub.id ASC`
+                  )
+                  .all(yearId, examId, classId, sectionId)
+          ) as Array<{
+            studentNationalId: string;
+            studentName: string;
+            subjectId: number;
+            subjectName: string;
+            examId: number;
+            examName: string;
+            score: number;
+          }>).filter((row) => row.score !== null && Number.isFinite(Number(row.score)))
+        : [];
+
     await pushSqliteGradesToFirestore(db, {
       yearId,
       examId,
@@ -3693,6 +3785,8 @@ async function startServer() {
       ok: true,
       updatedCount: info.changes,
       subjectCount: subjectCountRow.c,
+      publishedSubjectCount: subjectCountRow.c,
+      publishedItems,
     });
   });
 
@@ -3779,6 +3873,32 @@ async function startServer() {
     });
     tx();
 
+    const stuById = new Map(scopedStudents.map((s) => [s.id, s]));
+    const subById = new Map(scopedSubjects.map((s) => [s.id, s]));
+    const exById = new Map(activeExams.map((e) => [e.id, e]));
+    const publishedItems =
+      requestedStatus === 'published'
+        ? calc.entries
+            .map((entry) => {
+              const st = stuById.get(entry.studentId);
+              const sub = subById.get(entry.subjectId);
+              const ex = exById.get(entry.examId);
+              if (!st || !sub || !ex || entry.score === null || entry.score === undefined || !Number.isFinite(Number(entry.score))) {
+                return null;
+              }
+              return {
+                studentNationalId: st.inquiryCode,
+                studentName: st.fullName,
+                subjectId: sub.id,
+                subjectName: sub.name,
+                examId: ex.id,
+                examName: ex.name,
+                score: Number(entry.score),
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        : [];
+
     if (calc.entries.length > 0) {
       await pushSqliteGradesToFirestore(db, {
         yearId,
@@ -3805,6 +3925,7 @@ async function startServer() {
       subjectId,
       summary: `احتساب تلقائي للدرجات (${calc.targetExamNames.join('، ')}) لعدد ${calc.entries.length} درجة (${GRADE_STATUS_LABELS[requestedStatus]})`,
     });
+    triggerAutoBackupSnapshot();
 
     res.json({
       ok: true,
@@ -3812,6 +3933,8 @@ async function startServer() {
       skippedIncompleteCount: calc.skippedIncompleteCount,
       targetExamNames: calc.targetExamNames,
       status: requestedStatus,
+      publishedSubjectCount: isAllSubjects ? scopedSubjects.length : 1,
+      publishedItems,
     });
   });
 
